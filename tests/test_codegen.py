@@ -126,8 +126,12 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("batch_agrees result bytes =", specs)
         self.assertIn("(well_formed bytes ≡ false) → (result ≡ Err 4)", specs)
         self.assertNotIn("result ≤", specs)
-        self.assertIn("vec![0u8; nrows * 4]", source)
-        self.assertIn("store_i32(&mut out, row * 4, out_val)", source)
+        self.assertIn("vec![0u8; 13 + vlen + nrows * 4]", source)
+        self.assertIn("store_i32(encoded.as_mut_slice(), 13 + vlen + row * 4, out_val)", source)
+        self.assertIn("split_at_unchecked", source)
+        self.assertIn("get_unchecked", source)
+        self.assertNotIn("RefSlice::split_at(", source)
+        self.assertNotIn("MutSlice::split_at_mut(", source)
         self.assertIn("<[u8; 4]>::try_from(window)", source)
 
     def test_boolean_and_contract_matches_spark_nulls(self):
@@ -142,8 +146,9 @@ class CodegenTests(unittest.TestCase):
         )
         specs = generate_specs(project)
         source = generate_program(project)
-        self.assertIn("store_bool(&mut out, row, out_val)", source)
-        self.assertIn("vec![0u8; nrows * 1]", source)
+        self.assertIn("store_bool(encoded.as_mut_slice(), 13 + vlen + row, out_val)", source)
+        self.assertIn("vec![0u8; 13 + vlen + nrows * 1]", source)
+        self.assertIn("get_unchecked_mut", source)
         # NULL AND NULL is NULL, and NULL AND FALSE is FALSE.
         self.assertIn(
             "cond (e2_null a_null a_val b_null b_val) true (cond (e2_val a_null a_val b_null b_val) (cond (e1_null a_null a_val b_null b_val) true false) false)",

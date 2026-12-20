@@ -347,14 +347,14 @@ def _harness(project: Project, out_dtype: DataType) -> str:
         call_args.append(f"{field.name}_val")
     out_width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[out_dtype]
     value_push = {
-        DataType.BOOL: "            store_bool(&mut out, row, out_val);",
-        DataType.INT32: "            store_i32(&mut out, row * 4, out_val);",
-        DataType.INT64: "            store_i64(&mut out, row * 8, out_val);",
+        DataType.BOOL: "                store_bool(encoded.as_mut_slice(), 13 + vlen + row, out_val);",
+        DataType.INT32: "                store_i32(encoded.as_mut_slice(), 13 + vlen + row * 4, out_val);",
+        DataType.INT64: "                store_i64(encoded.as_mut_slice(), 13 + vlen + row * 8, out_val);",
     }[out_dtype]
     store_requires = (
-        "        prove! { row < length out };"
+        "        prove! { 13 + vlen + row < length encoded };"
         if out_dtype is DataType.BOOL
-        else f"        prove! {{ row * {out_width} + {out_width} ≤ length out }};"
+        else f"        prove! {{ 13 + vlen + row * {out_width} + {out_width} ≤ length encoded }};"
     )
     load_requires = []
     for field in project.inputs:
@@ -375,14 +375,34 @@ fn read_byte(bytes: &[u8], at: usize) -> u8
     requires {{ at < length bytes.now }}
     ensures {{ result ≡ specs.byte_at bytes.now at }}
 {{
-    bytes[at]
+    *unsafe {{ core::slice::RefSlice::get_unchecked(bytes, at) }}
+}}
+
+fn window4(bytes: &[u8], at: usize) -> &[u8]
+    requires {{ at + 4 ≤ length bytes.now }}
+    ensures {{ result.now ≡ specs.window bytes.now at 4 }}
+{{
+    prove! {{ at ≤ length bytes.now }};
+    let rest = unsafe {{ core::slice::RefSlice::split_at_unchecked(bytes, at) }}.1;
+    prove! {{ 4 ≤ length rest.now }};
+    unsafe {{ core::slice::RefSlice::split_at_unchecked(rest, 4) }}.0
+}}
+
+fn window8(bytes: &[u8], at: usize) -> &[u8]
+    requires {{ at + 8 ≤ length bytes.now }}
+    ensures {{ result.now ≡ specs.window bytes.now at 8 }}
+{{
+    prove! {{ at ≤ length bytes.now }};
+    let rest = unsafe {{ core::slice::RefSlice::split_at_unchecked(bytes, at) }}.1;
+    prove! {{ 8 ≤ length rest.now }};
+    unsafe {{ core::slice::RefSlice::split_at_unchecked(rest, 8) }}.0
 }}
 
 fn read_u32(bytes: &[u8], at: usize) -> u32
     requires {{ at + 4 ≤ length bytes.now }}
     ensures {{ result ≡ specs.le32 bytes.now at }}
 {{
-    let window = &bytes[at..at + 4];
+    let window = window4(bytes, at);
     match <[u8; 4]>::try_from(window) {{
         Ok(word) => u32::from_le_bytes(word),
         Err(_) => 0u32,
@@ -393,7 +413,7 @@ fn load_i32(bytes: &[u8], at: usize) -> i32
     requires {{ at + 4 ≤ length bytes.now }}
     ensures {{ result ≡ specs.i32_at bytes.now at }}
 {{
-    let window = &bytes[at..at + 4];
+    let window = window4(bytes, at);
     match <[u8; 4]>::try_from(window) {{
         Ok(word) => i32::from_le_bytes(word),
         Err(_) => 0i32,
@@ -404,7 +424,7 @@ fn load_i64(bytes: &[u8], at: usize) -> i64
     requires {{ at + 8 ≤ length bytes.now }}
     ensures {{ result ≡ specs.i64_at bytes.now at }}
 {{
-    let window = &bytes[at..at + 8];
+    let window = window8(bytes, at);
     match <[u8; 8]>::try_from(window) {{
         Ok(word) => i64::from_le_bytes(word),
         Err(_) => 0i64,
@@ -416,7 +436,11 @@ fn store_i32(out: &mut [u8], at: usize, value: i32)
     ensures {{ out.new ≡ specs.put_i32 out.old at value }}
 {{
     let word = value.to_le_bytes();
-    let slot = &mut out[at..at + 4];
+    prove! {{ at ≤ length out.old }};
+    let opened = unsafe {{ core::slice::MutSlice::split_at_mut_unchecked(out, at) }};
+    let rest = opened.1;
+    prove! {{ 4 ≤ length rest.old }};
+    let slot = unsafe {{ core::slice::MutSlice::split_at_mut_unchecked(rest, 4) }}.0;
     slot.copy_from_slice(&word);
 }}
 
@@ -425,7 +449,11 @@ fn store_i64(out: &mut [u8], at: usize, value: i64)
     ensures {{ out.new ≡ specs.put_i64 out.old at value }}
 {{
     let word = value.to_le_bytes();
-    let slot = &mut out[at..at + 8];
+    prove! {{ at ≤ length out.old }};
+    let opened = unsafe {{ core::slice::MutSlice::split_at_mut_unchecked(out, at) }};
+    let rest = opened.1;
+    prove! {{ 8 ≤ length rest.old }};
+    let slot = unsafe {{ core::slice::MutSlice::split_at_mut_unchecked(rest, 8) }}.0;
     slot.copy_from_slice(&word);
 }}
 
@@ -433,7 +461,7 @@ fn store_bool(out: &mut [u8], at: usize, value: bool)
     requires {{ at < length out.old }}
     ensures {{ out.new ≡ specs.put_bool out.old at value }}
 {{
-    out[at] = if value {{ 1u8 }} else {{ 0u8 }};
+    *unsafe {{ core::slice::MutSlice::get_unchecked_mut(out, at) }} = if value {{ 1u8 }} else {{ 0u8 }};
 }}
 
 fn load_bool(bytes: &[u8], at: usize) -> bool
@@ -456,7 +484,36 @@ fn set_bit(bytes: &mut [u8], index: usize)
     ensures {{ bytes.new ≡ specs.with_bit bytes.old index }}
 {{
     let slot = index / 8;
-    bytes[slot] |= 1u8 << (index % 8);
+    let cell = unsafe {{ core::slice::MutSlice::get_unchecked_mut(bytes, slot) }};
+    *cell |= 1u8 << (index % 8);
+}}
+
+fn put_byte(out: &mut [u8], at: usize, value: u8)
+    requires {{ at < length out.old }}
+    ensures {{ out.new ≡ specs.put_byte out.old at value }}
+{{
+    *unsafe {{ core::slice::MutSlice::get_unchecked_mut(out, at) }} = value;
+}}
+
+fn write_header(out: &mut [u8], nrows: u32)
+    requires {{ 13 ≤ length out.old }}
+    ensures {{ out.new ≡ specs.stamp_header out.old nrows }}
+{{
+    let status = 0u32.to_le_bytes();
+    let count = nrows.to_le_bytes();
+    put_byte(out, 0, b'R');
+    put_byte(out, 1, b'S');
+    put_byte(out, 2, b'O');
+    put_byte(out, 3, b'1');
+    put_byte(out, 4, *unsafe {{ core::slice::RefSlice::get_unchecked(&status, 0) }});
+    put_byte(out, 5, *unsafe {{ core::slice::RefSlice::get_unchecked(&status, 1) }});
+    put_byte(out, 6, *unsafe {{ core::slice::RefSlice::get_unchecked(&status, 2) }});
+    put_byte(out, 7, *unsafe {{ core::slice::RefSlice::get_unchecked(&status, 3) }});
+    put_byte(out, 8, *unsafe {{ core::slice::RefSlice::get_unchecked(&count, 0) }});
+    put_byte(out, 9, *unsafe {{ core::slice::RefSlice::get_unchecked(&count, 1) }});
+    put_byte(out, 10, *unsafe {{ core::slice::RefSlice::get_unchecked(&count, 2) }});
+    put_byte(out, 11, *unsafe {{ core::slice::RefSlice::get_unchecked(&count, 3) }});
+    put_byte(out, 12, {out_code}u8);
 }}
 
 fn overflow_bytes() -> Vec<u8>
@@ -485,8 +542,10 @@ fn run_batch(bytes: &[u8]) -> Result<Vec<u8>, u8>
     }}
     let vlen = (nrows + 7) / 8;
 {chr(10).join(parse_columns)}
-    let mut validity = vec![0u8; vlen];
-    let mut out = vec![0u8; nrows * {out_width}];
+    let mut encoded = vec![0u8; 13 + vlen + nrows * {out_width}];
+    prove! {{ 13 ≤ length encoded }};
+    write_header(encoded.as_mut_slice(), nrows as u32);
+    prove! {{ 13 + vlen ≤ length encoded }};
     for row in 0..nrows {{
 {chr(10).join(load_requires)}
 {store_requires}
@@ -495,8 +554,8 @@ fn run_batch(bytes: &[u8]) -> Result<Vec<u8>, u8>
             Ok((is_null, out_val)) => {{
                 let _: {out_ty} = out_val;
                 if !is_null {{
-                    prove! {{ row / 8 < length validity }};
-                    set_bit(&mut validity, row);
+                    prove! {{ (104 + row) / 8 < length encoded }};
+                    set_bit(encoded.as_mut_slice(), 104 + row);
                 }}
 {value_push}
             }}
@@ -505,13 +564,6 @@ fn run_batch(bytes: &[u8]) -> Result<Vec<u8>, u8>
             }}
         }}
     }}
-    let mut encoded = Vec::with_capacity(13 + vlen + nrows * {out_width});
-    encoded.extend_from_slice(b"RSO1");
-    encoded.extend_from_slice(&0u32.to_le_bytes());
-    encoded.extend_from_slice(&(nrows as u32).to_le_bytes());
-    encoded.push({out_code}u8);
-    encoded.extend_from_slice(&validity);
-    encoded.extend_from_slice(&out);
     Ok(encoded)
 }}
 

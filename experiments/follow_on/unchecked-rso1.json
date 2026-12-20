@@ -1,0 +1,56 @@
+{
+  "kernel": "Milestone 1 CASE, rattle verdict -O3, unchecked RSO1 writes",
+  "repeats": 9,
+  "warmup": 1,
+  "same_session_median_seconds": {
+    "shm_200k": {
+      "copy": 0.00158,
+      "fused_c": 0.00203,
+      "ebe6dfc6": 0.00227,
+      "proved": 0.00183
+    },
+    "disk_200k": {
+      "copy": 0.00237,
+      "fused_c": 0.00221,
+      "ebe6dfc6": 0.00293,
+      "proved": 0.00290
+    },
+    "shm_1m": {
+      "copy": 0.00599,
+      "fused_c": 0.00828,
+      "ebe6dfc6": 0.01026,
+      "proved": 0.00844
+    },
+    "disk_1m": {
+      "copy": 0.01306,
+      "fused_c": 0.01058,
+      "ebe6dfc6": 0.01326,
+      "proved": 0.01100
+    }
+  },
+  "spark_and_pyarrow_median_seconds": {
+    "rows_200k": {"spark_collect": 0.36908, "pyarrow": 0.00458},
+    "rows_1m": {"spark_collect": 1.87557, "pyarrow": 0.02149}
+  },
+  "differential_spark_and_fused_c": {
+    "kernels": ["case", "add-i32", "and-bool", "or-bool", "add-i64-ansi", "add-i64-legacy"],
+    "rows": [200000, 1000000],
+    "matched": true
+  },
+  "direct_cli_case_compile_seconds": {
+    "total": 5.261,
+    "theorem": 1.971,
+    "verdict": 2.602
+  },
+  "assembly": {
+    "kernel_main_panicking_abort": 0,
+    "row_loop_bounds_checks": false,
+    "row_loop_writes_rso1_buffer": true
+  },
+  "negative_mutations_rejected": [
+    "BOOL AND output byte flipped",
+    "BOOL OR validity bit left clear",
+    "INT64 ANSI output replaced with zero",
+    "INT64 legacy validity bit left clear"
+  ]
+}
