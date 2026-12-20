@@ -3,19 +3,30 @@
 ## Pipeline
 
 1. Spark analyzes a SQL query.
-2. The driver walks the analyzed Catalyst plan and either extracts a
-   `rattle-spark-ir/1` projection or falls back to Spark.
-3. The reference evaluator defines the IR semantics.
-4. The optimizer applies rewrites with explicit applicability conditions.
-5. The code generator emits a specialized Rattle program and full functional
-   contracts for `eval_row` and `run_batch`. The kernel body is produced by
-   walking the IR.
-6. Rattle compiles the program. An unproved build is the development path. A
-   proved build requires `rattle verdict` and fails if the verdict is missing.
-7. The driver materializes the input columns, encodes a columnar batch, runs
+2. The driver freezes a snapshot of the analyzed Catalyst tree, then extracts
+   a `rattle-spark-ir/1` projection or falls back to Spark.
+3. An independent checker interprets the frozen Catalyst snapshot and the
+   extracted IR on a bounded domain (NULL, signs, type bounds, and every
+   compare threshold). A disagreement is a hard extraction error, not a
+   Spark fallback. The checker is the `python3 -m rattle_spark.check`
+   command; it must finish in under 0.2s for the Milestone 1 CASE kernel
+   and the three known escape-class mutations.
+4. The reference evaluator defines the IR semantics.
+5. The optimizer applies rewrites with explicit applicability conditions.
+6. The code generator emits a specialized Rattle program from the optimized
+   IR. Subtrees larger than five operators become helper functions.
+   Helper-root `eN_null` / `eN_val` / `eN_over` are `unfoldable pub`.
+   Helper contracts are bound to the kernel body by structural identity in
+   the pre-optimization spec tree (F-025). The top-level `eval_row` /
+   `run_batch` root spec (`agrees`) stays on the original pre-optimization
+   expression so an optimizer rewrite cannot introduce a shared spec+impl
+   bug that passes `rattle theorem`.
+7. Rattle compiles the program. An unproved build is the development path. A
+8. The driver materializes the input columns, encodes a columnar batch, runs
    the Rattle executable, and returns the output column to the caller.
-8. The compiled executable is stored in a persistent cache keyed by the
-   canonical IR, overflow mode, proof mode, and compiler identity.
+9. The compiled executable is stored in a persistent cache keyed by the
+   implementation IR, the pre-opt spec IR, overflow mode, proof mode, and
+   compiler identity.
 
 ## Execution boundary
 
@@ -32,7 +43,9 @@ execroot is missing, the build asks Bazel for `rattle_binary` with
 MIR of that program, including the stated contracts on `eval_row` and
 `run_batch`. `main` uses unconfined file I/O, so it has no functional
 `ensures` clause. The verdict does not prove that Spark extraction or the
-optimizer match Spark SQL. Those claims remain differentially tested.
+optimizer match Spark SQL. Extraction is bounded-checked against a frozen
+Catalyst snapshot before compile. Optimizer preservation is the
+pre-optimization spec plus differential tests.
 
 ## Shared-library boundary
 
@@ -71,13 +84,16 @@ the Rattle proof.
 ## Fallback
 
 Unsupported expressions, unsupported plans, and a missing Rattle toolchain
-keep the original Spark execution path. A requested proved build that fails
-verification raises an error. It does not silently run an unproved binary.
+keep the original Spark execution path. A Catalyst-vs-IR checker mismatch
+is not a fallback; it is an extraction error. A requested proved build that
+fails verification raises an error. It does not silently run an unproved binary.
 
 ## Cache
 
 Cache entries live under the cache root and contain the generated source, the
 executable, the generated specs, and, for a proved build, `kernel.verdict`.
-A proved cache hit requires that verdict file. Unproved `.so` entries store
-`kernel.so`, `lib.rt`, and `abi.json`, and they are never treated as a
-verdict. `RSK1` fixtures live under `fixtures/` in the same cache root.
+A proved cache hit requires that verdict file. The cache key includes both
+the optimized implementation IR and the pre-optimization spec IR. Unproved
+`.so` entries store `kernel.so`, `lib.rt`, and `abi.json`, and they are
+never treated as a verdict. `RSK1` fixtures live under `fixtures/` in the
+same cache root.

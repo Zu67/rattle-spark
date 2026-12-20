@@ -62,7 +62,7 @@ class CacheEntry:
 
 class KernelCache:
     def __init__(self, root: Path | None = None):
-        self.root = root or default_cache_dir()
+        self.root = Path(root) if root is not None else default_cache_dir()
         self.root.mkdir(parents=True, exist_ok=True)
 
     def entry(self, key: str) -> CacheEntry:

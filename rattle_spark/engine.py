@@ -53,6 +53,7 @@ def explain_sql(spark: Any, sql: str) -> dict:
         }
     optimized = optimize(extracted.project)
     from rattle_spark.codegen import generate_program
+    from rattle_spark.specs import generate_specs
 
     return {
         "supported": True,
@@ -61,7 +62,11 @@ def explain_sql(spark: Any, sql: str) -> dict:
         "optimized_ir": optimized.project.canonical(),
         "optimizations": optimized.applied,
         "generated_source": generate_program(optimized.project),
+        "generated_specs": generate_specs(extracted.project),
+        "spec_from": "pre-optimization",
         "overflow": mode.value,
+        "extract_check_samples": None if extracted.check is None else extracted.check.samples,
+        "extract_check_seconds": None if extracted.check is None else extracted.check.elapsed,
     }
 
 
@@ -82,14 +87,24 @@ def execute_sql(
     except Unsupported as exc:
         return _spark_fallback(spark, sql, exc.reason)
     except Exception as exc:
+        from rattle_spark.check import ExtractionMismatch
+
+        if isinstance(exc, ExtractionMismatch):
+            raise
         return _spark_fallback(spark, sql, f"extraction failed: {exc}")
 
     if len(extracted.project.outputs) != 1:
         return _spark_fallback(spark, sql, "Milestone 1 executes one output column")
 
+    # Specs come from the pre-optimization IR. The kernel body is optimized.
     optimized = optimize(extracted.project)
     cache = cache or KernelCache()
-    compiled = compile_project(optimized.project, cache=cache, proved=proved)
+    compiled = compile_project(
+        optimized.project,
+        cache=cache,
+        proved=proved,
+        spec_project=extracted.project,
+    )
     payload, input_fields = _load_inputs(spark, extracted)
     started = time.perf_counter()
     values = _run_kernel(compiled, payload)

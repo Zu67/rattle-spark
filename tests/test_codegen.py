@@ -78,7 +78,7 @@ class CodegenTests(unittest.TestCase):
         )
         # The overflowing ELSE must sit under the not-taken guard.
         else_at = src.index("checked_add")
-        guard_at = src.rfind("if !taken", 0, else_at)
+        guard_at = max(src.rfind("if !t", 0, else_at), src.rfind("_taken", 0, else_at))
         self.assertGreater(guard_at, 0)
 
     def test_optimizer_changes_generated_source(self):
@@ -122,14 +122,21 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("fn run_batch(bytes: &[u8])", source)
         self.assertIn("artifact: static-pie", source)
         self.assertNotIn("rattle_run_buffers", source)
+        self.assertIn("abbrev pub e0_null", specs)
+        self.assertIn("abbrev pub e0_over", specs)
+        self.assertNotIn("unfoldable pub e0_null", specs)
         self.assertIn("(e0_over a_null a_val b_null b_val) → (result ≡ Err 1)", specs)
         self.assertIn("¬ e0_over a_null a_val b_null b_val", specs)
         self.assertIn("result ≡ Ok (e0_null a_null a_val b_null b_val, e0_val a_null a_val b_null b_val)", specs)
         self.assertIn("batch_agrees result bytes =", specs)
         self.assertIn("(well_formed bytes ≡ false) → (result ≡ Err 4)", specs)
         self.assertNotIn("result ≤", specs)
-        self.assertIn("vec![0u8; nrows * 4]", source)
-        self.assertIn("store_i32(&mut out, row * 4, out_val)", source)
+        self.assertIn("vec![0u8; 13 + vlen + nrows * 4]", source)
+        self.assertIn("store_i32(encoded.as_mut_slice(), 13 + vlen + row * 4, out_val)", source)
+        self.assertIn("split_at_unchecked", source)
+        self.assertIn("get_unchecked", source)
+        self.assertNotIn("RefSlice::split_at(", source)
+        self.assertNotIn("MutSlice::split_at_mut(", source)
         self.assertIn("<[u8; 4]>::try_from(window)", source)
 
     def test_boolean_and_contract_matches_spark_nulls(self):
@@ -144,8 +151,9 @@ class CodegenTests(unittest.TestCase):
         )
         specs = generate_specs(project)
         source = generate_program(project)
-        self.assertIn("store_bool(&mut out, row, out_val)", source)
-        self.assertIn("vec![0u8; nrows * 1]", source)
+        self.assertIn("store_bool(encoded.as_mut_slice(), 13 + vlen + row, out_val)", source)
+        self.assertIn("vec![0u8; 13 + vlen + nrows * 1]", source)
+        self.assertIn("get_unchecked_mut", source)
         # NULL AND NULL is NULL, and NULL AND FALSE is FALSE.
         self.assertIn(
             "cond (e2_null a_null a_val b_null b_val) true (cond (e2_val a_null a_val b_null b_val) (cond (e1_null a_null a_val b_null b_val) true false) false)",

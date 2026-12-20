@@ -1,12 +1,16 @@
 import unittest
 
-from pyspark.sql import SparkSession
+try:
+    from pyspark.sql import SparkSession
+except ImportError:  # pragma: no cover - optional Spark
+    SparkSession = None
 
 from rattle_spark.extract import Unsupported, extract_sql
 from rattle_spark.optimize import optimize
 from rattle_spark.types import OverflowMode
 
 
+@unittest.skipUnless(SparkSession is not None, "pyspark is required")
 class SparkExtractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

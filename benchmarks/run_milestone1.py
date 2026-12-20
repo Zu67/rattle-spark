@@ -193,10 +193,12 @@ def _proved_case(spark, cache: KernelCache, expected_rows) -> dict:
     warm = time.perf_counter() - warm_started
     if not again.cache_hit or not again.proved:
         raise SystemExit("proved cache miss")
+    extracted = extract_sql(spark, SQL, overflow_mode(spark))
     compiled = compile_project(
-        optimize(extract_sql(spark, SQL, overflow_mode(spark)).project).project,
+        optimize(extracted.project).project,
         cache=cache,
         proved=True,
+        spec_project=extracted.project,
     )
     return {
         "cold_end_to_end_seconds": elapsed,

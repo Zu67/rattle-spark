@@ -1,0 +1,195 @@
+{
+  "inputs": [
+    {
+      "dtype": "IntegerType",
+      "name": "a",
+      "nullable": true
+    },
+    {
+      "dtype": "IntegerType",
+      "name": "b",
+      "nullable": true
+    }
+  ],
+  "outputs": [
+    {
+      "expr": {
+        "attrs": {
+          "branches": 2,
+          "has_else": true
+        },
+        "children": [
+          {
+            "attrs": {},
+            "children": [
+              {
+                "attrs": {},
+                "children": [
+                  {
+                    "attrs": {
+                      "name": "a"
+                    },
+                    "children": [],
+                    "cls": "AttributeReference",
+                    "dtype": "IntegerType",
+                    "nullable": true
+                  }
+                ],
+                "cls": "IsNull",
+                "dtype": "BooleanType",
+                "nullable": false
+              },
+              {
+                "attrs": {},
+                "children": [
+                  {
+                    "attrs": {
+                      "name": "b"
+                    },
+                    "children": [],
+                    "cls": "AttributeReference",
+                    "dtype": "IntegerType",
+                    "nullable": true
+                  }
+                ],
+                "cls": "IsNull",
+                "dtype": "BooleanType",
+                "nullable": false
+              }
+            ],
+            "cls": "Or",
+            "dtype": "BooleanType",
+            "nullable": true
+          },
+          {
+            "attrs": {
+              "value": null
+            },
+            "children": [],
+            "cls": "Literal",
+            "dtype": "IntegerType",
+            "nullable": true
+          },
+          {
+            "attrs": {},
+            "children": [
+              {
+                "attrs": {},
+                "children": [
+                  {
+                    "attrs": {
+                      "name": "a"
+                    },
+                    "children": [],
+                    "cls": "AttributeReference",
+                    "dtype": "IntegerType",
+                    "nullable": true
+                  },
+                  {
+                    "attrs": {
+                      "value": 100
+                    },
+                    "children": [],
+                    "cls": "Literal",
+                    "dtype": "IntegerType",
+                    "nullable": false
+                  }
+                ],
+                "cls": "GreaterThan",
+                "dtype": "BooleanType",
+                "nullable": true
+              },
+              {
+                "attrs": {},
+                "children": [
+                  {
+                    "attrs": {
+                      "name": "b"
+                    },
+                    "children": [],
+                    "cls": "AttributeReference",
+                    "dtype": "IntegerType",
+                    "nullable": true
+                  },
+                  {
+                    "attrs": {
+                      "value": 50
+                    },
+                    "children": [],
+                    "cls": "Literal",
+                    "dtype": "IntegerType",
+                    "nullable": false
+                  }
+                ],
+                "cls": "LessThan",
+                "dtype": "BooleanType",
+                "nullable": true
+              }
+            ],
+            "cls": "And",
+            "dtype": "BooleanType",
+            "nullable": true
+          },
+          {
+            "attrs": {},
+            "children": [
+              {
+                "attrs": {
+                  "name": "a"
+                },
+                "children": [],
+                "cls": "AttributeReference",
+                "dtype": "IntegerType",
+                "nullable": true
+              },
+              {
+                "attrs": {
+                  "name": "b"
+                },
+                "children": [],
+                "cls": "AttributeReference",
+                "dtype": "IntegerType",
+                "nullable": true
+              }
+            ],
+            "cls": "Add",
+            "dtype": "IntegerType",
+            "nullable": true
+          },
+          {
+            "attrs": {},
+            "children": [
+              {
+                "attrs": {
+                  "name": "a"
+                },
+                "children": [],
+                "cls": "AttributeReference",
+                "dtype": "IntegerType",
+                "nullable": true
+              },
+              {
+                "attrs": {
+                  "name": "b"
+                },
+                "children": [],
+                "cls": "AttributeReference",
+                "dtype": "IntegerType",
+                "nullable": true
+              }
+            ],
+            "cls": "Subtract",
+            "dtype": "IntegerType",
+            "nullable": true
+          }
+        ],
+        "cls": "CaseWhen",
+        "dtype": "IntegerType",
+        "nullable": true
+      },
+      "name": "result"
+    }
+  ],
+  "overflow": "ansi",
+  "source": "SELECT CASE WHEN a IS NULL OR b IS NULL THEN NULL WHEN a > 100 AND b < 50 THEN a + b ELSE a - b END AS result FROM input"
+}
