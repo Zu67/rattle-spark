@@ -9,10 +9,24 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from rattle_spark.boundary import (
+    ARTIFACT_SHARED_LIBRARY,
+    PROOF_BOUNDARY_SO,
+    VERDICT_UNPROVED_SO,
+    reject_proved_shared_library,
+    so_is_not_a_verdict,
+)
 from rattle_spark.cache import CacheEntry, KernelCache, fingerprint
-from rattle_spark.codegen import generate_program
+from rattle_spark.codegen import generate_library, generate_program
 from rattle_spark.ir import IR_VERSION, Project
-from rattle_spark.toolchain import LIBRARY_CRATES, library_rti, rattle_bin, rattle_root
+from rattle_spark.toolchain import (
+    LIBRARY_CRATES,
+    library_rtc,
+    library_rti,
+    library_rto,
+    rattle_bin,
+    rattle_root,
+)
 
 
 @dataclass
@@ -26,6 +40,30 @@ class CompileResult:
     verify_seconds: float
     verdict: str
     log: str
+
+
+@dataclass
+class LibraryCompileResult:
+    """Result of linking an unproved C-ABI ``.so``.
+
+    ``proved`` is always False. This is not a ``rattle verdict`` artifact.
+    """
+
+    key: str
+    shared_object: Path
+    source: Path
+    abi_path: Path
+    cache_hit: bool
+    compile_seconds: float
+    log: str
+    proved: bool = False
+    verdict: str = VERDICT_UNPROVED_SO
+    proof_boundary: str = PROOF_BOUNDARY_SO
+    artifact: str = ARTIFACT_SHARED_LIBRARY
+
+    def __post_init__(self) -> None:
+        if self.proved or self.verdict != VERDICT_UNPROVED_SO:
+            reject_proved_shared_library()
 
 
 def kernel_key(project: Project, proved: bool) -> str:
@@ -88,6 +126,213 @@ def compile_project(
         _meta_json(result, project)
     )
     return result
+
+
+def library_key(project: Project) -> str:
+    return fingerprint(
+        {
+            "ir": IR_VERSION,
+            "canonical": project.canonical(),
+            "artifact": ARTIFACT_SHARED_LIBRARY,
+            "proved": False,
+            "link": PROOF_BOUNDARY_SO,
+            "rattle": _rattle_id(),
+            "compiler": "rattle-spark-abi-0.1",
+        }
+    )
+
+
+def compile_library(
+    project: Project,
+    cache: KernelCache | None = None,
+    proved: bool = False,
+) -> LibraryCompileResult:
+    """Link a C-ABI ``.so`` with ``rattle link --unproved --image``.
+
+    ``proved=True`` is rejected. Rattle does not accept these libraries under
+    ``rattle verdict`` or ``rattle verdict --image``.
+    """
+    if proved:
+        reject_proved_shared_library()
+    cache = cache or KernelCache()
+    key = library_key(project)
+    source_text = generate_library(project)
+    hit = cache.lookup_library(key)
+    if hit is not None and hit.library_source.read_text() == source_text:
+        meta = hit.meta.read_text()
+        if '"proved": true' in meta or VERDICT_UNPROVED_SO not in meta:
+            raise RuntimeError("refusing a library cache entry marked proved")
+        return LibraryCompileResult(
+            key=key,
+            shared_object=hit.shared_object,
+            source=hit.library_source,
+            abi_path=hit.abi,
+            cache_hit=True,
+            compile_seconds=0.0,
+            log="",
+        )
+
+    entry = cache.entry(key)
+    entry.library_source.write_text(source_text)
+    _write_abi_json(entry, project)
+    started = time.perf_counter()
+    log = _link_unproved_so(entry)
+    elapsed = time.perf_counter() - started
+    entry.meta.write_text(
+        json_dumps(
+            {
+                "key": key,
+                "proved": False,
+                "verdict": VERDICT_UNPROVED_SO,
+                "artifact": ARTIFACT_SHARED_LIBRARY,
+                "proof_boundary": PROOF_BOUNDARY_SO,
+                "not_a_verdict": so_is_not_a_verdict(),
+                "canonical": project.canonical(),
+                "cache_hit": False,
+            }
+        )
+    )
+    return LibraryCompileResult(
+        key=key,
+        shared_object=entry.shared_object,
+        source=entry.library_source,
+        abi_path=entry.abi,
+        cache_hit=False,
+        compile_seconds=elapsed,
+        log=log,
+    )
+
+
+def json_dumps(payload: dict) -> str:
+    import json
+
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def _write_abi_json(entry: CacheEntry, project: Project) -> None:
+    import json
+
+    out_name, expr = project.outputs[0]
+    entry.abi.write_text(
+        json.dumps(
+            {
+                "artifact": ARTIFACT_SHARED_LIBRARY,
+                "proof_boundary": PROOF_BOUNDARY_SO,
+                "verdict": VERDICT_UNPROVED_SO,
+                "proved": False,
+                "symbol": "rattle_run_buffers",
+                "inputs": [
+                    {"name": field.name, "dtype": field.dtype.value}
+                    for field in project.inputs
+                ],
+                "output": {"name": out_name, "dtype": expr.dtype.value},
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+
+
+def _link_unproved_so(entry: CacheEntry) -> str:
+    """Reproduce the Phase Zero ``rattle link --unproved --image`` path."""
+    work = entry.directory / "so-build"
+    work.mkdir(exist_ok=True)
+    source = entry.library_source
+    rti = work / "libkernel.rti"
+    rtc = work / "libkernel.rtc"
+    rto = work / "libkernel.rto"
+    imports = work / "imports.o"
+    image = work / "image.so"
+    output = entry.shared_object
+    compiler = str(rattle_bin())
+    root = rattle_root()
+    below: list[str] = []
+    objects: list[str] = []
+    for crate in LIBRARY_CRATES:
+        below += [
+            "--interface",
+            str(library_rti(crate)),
+            "--codegen-interface",
+            str(library_rtc(crate)),
+        ]
+        objects.append(str(library_rto(crate)))
+    common = ["--library-crates", ",".join(LIBRARY_CRATES)]
+    logs: list[str] = []
+
+    def run(cmd: list[str]) -> None:
+        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        log = proc.stdout + proc.stderr
+        logs.append(log)
+        if proc.returncode != 0:
+            raise RuntimeError(f"unproved .so step failed ({proc.returncode}): {cmd[1]}\n{log}")
+
+    run(
+        [
+            compiler,
+            "interface",
+            "--crate-name",
+            "libkernel",
+            *below,
+            *common,
+            "--output",
+            str(rti),
+            "--codegen-output",
+            str(rtc),
+            str(source),
+        ]
+    )
+    run(
+        [
+            compiler,
+            "object",
+            "--baseline",
+            "--crate-name",
+            "libkernel",
+            *below,
+            *common,
+            "--output",
+            str(rto),
+            str(source),
+        ]
+    )
+    run(
+        [
+            compiler,
+            "imports",
+            "--crate-name",
+            "libkernel",
+            "--output",
+            str(imports),
+            *objects,
+            str(rto),
+        ]
+    )
+    gcc = subprocess.run(
+        ["gcc", "-shared", "-fPIC", "-Wl,-z,nodelete", "-o", str(image), str(imports), "-lc"],
+        capture_output=True,
+        text=True,
+    )
+    logs.append(gcc.stdout + gcc.stderr)
+    if gcc.returncode != 0:
+        raise RuntimeError(f"gcc -shared failed ({gcc.returncode}):\n{gcc.stdout}{gcc.stderr}")
+    run(
+        [
+            compiler,
+            "link",
+            "--unproved",
+            "--crate-name",
+            "libkernel",
+            "--output",
+            str(output),
+            "--image",
+            str(image),
+            *objects,
+            str(rto),
+        ]
+    )
+    if not output.is_file():
+        raise RuntimeError("unproved .so link produced no shared object")
+    return "\n".join(logs)
 
 
 def _compile_unproved(entry: CacheEntry) -> CompileResult:

@@ -32,16 +32,31 @@ def rattle_bin() -> Path:
     raise FileNotFoundError(f"Rattle compiler is not built at {built}")
 
 
-def library_rti(crate: str) -> Path:
+def library_artifact(crate: str, suffix: str) -> Path:
     root = rattle_root()
+    home = Path.home() / ".rattle"
     candidates = [
-        root / "bazel-bin" / "library" / crate / f"{crate}.rti",
-        root / "build" / "lib" / f"{crate}.rti",
+        root / "bazel-bin" / "library" / crate / f"{crate}.{suffix}",
+        root / "build" / "lib" / f"{crate}.{suffix}",
+        home / "lib" / crate / f"{crate}.{suffix}",
+        home / "library" / crate / f"{crate}.{suffix}",
     ]
     for path in candidates:
         if path.is_file():
             return path
-    raise FileNotFoundError(f"library interface for {crate} is not built")
+    raise FileNotFoundError(f"library {suffix} for {crate} is not built")
+
+
+def library_rti(crate: str) -> Path:
+    return library_artifact(crate, "rti")
+
+
+def library_rtc(crate: str) -> Path:
+    return library_artifact(crate, "rtc")
+
+
+def library_rto(crate: str) -> Path:
+    return library_artifact(crate, "rto")
 
 
 def libraries_ready() -> bool:

@@ -23,6 +23,7 @@ from pyspark.sql import SparkSession
 from rattle_spark.cache import KernelCache
 from rattle_spark.codec import decode_output, encode_arrow_table
 from rattle_spark.compile import compile_project
+from rattle_spark.fixtures import FixtureCache
 from rattle_spark.engine import execute_sql, overflow_mode
 from rattle_spark.extract import extract_sql
 from rattle_spark.optimize import optimize
@@ -63,7 +64,14 @@ def main() -> None:
     extracted = extract_sql(spark, SQL, overflow_mode(spark))
     optimized = optimize(extracted.project)
     table = spark.sql("SELECT a, b FROM bench").toArrow()
-    payload = encode_arrow_table(list(optimized.project.inputs), table)
+    fields = list(optimized.project.inputs)
+    fixtures = FixtureCache()
+    payload = fixtures.get_or_build(
+        name="milestone1-case-arrow",
+        fields=fields,
+        extra={"nrows": ROWS, "source": "spark.toArrow"},
+        builder=lambda: encode_arrow_table(fields, table),
+    ).payload
 
     native = HERE / "out" / "native_case"
     native.parent.mkdir(parents=True, exist_ok=True)
