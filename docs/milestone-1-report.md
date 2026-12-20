@@ -7,7 +7,10 @@ The published repository is the private Origin repo
 `https://origin.cursor.com/git/zubair-dev/rattle-spark.git`.
 
 Track B adds a pre-extraction Catalyst-vs-IR checker, pre-optimization
-`.antt` specs, and a sub-2s adversarial gate. It does not rerun the 200k/1M
+`.antt` specs, and a ~5 ms adversarial gate (2s budget). Both the checker
+and the gate are bounded differential semantic regression checks on sampled
+rows: they are not SMT checks and they do not run `rattle theorem`,
+`rattle verdict`, or compiled kernels. It does not rerun the 200k/1M
 row kernel sweeps.
 
 ## What works
@@ -28,9 +31,11 @@ compares evaluated unsigned (a negative row), and a dropped `b < 50`
 Generated AnTT root contracts (`agrees` / `batch_agrees`) come from the
 pre-optimization IR. The kernel body is still emitted from the optimized
 IR. Helper functions are planned on that body and bound to the pre-opt spec
-tree by structural identity, so a dead CASE fold does not drift `e3`/`e8`
-in the spec against `h_e2`/`h_e7` in the body (F-025). A rewrite that
-changed spec and impl together can no longer pass `rattle theorem`.
+tree by subtree origin (F-036) falling back to structural identity (F-025),
+so a dead CASE fold does not drift `e3`/`e8` in the spec against
+`h_e2`/`h_e7` in the body, and constant folding inside a surviving helper
+still maps onto the original spec node. A rewrite that changed spec and
+impl together can no longer pass `rattle theorem`.
 
 Each generated kernel contains `eval_row` and `run_batch`. `eval_row` keeps
 the biconditional row contract. `run_batch` parses the `RSK1` batch, walks
@@ -62,7 +67,8 @@ FALSE, and `NULL AND NULL` is NULL.
 Unit and differential tests passed, including the BOOL and INT64 cases.
 The six proved kernels also matched Spark and fused C on the 200,000-row
 and 1,000,000-row batches. The Catalyst-vs-IR checker and the adversarial
-gate run without Spark and without Rattle. Reproduction:
+gate are sampled-row differential checks; they run without Spark, without
+Rattle, and without compiling kernels. Reproduction:
 
 ```
 PYTHONPATH=. python3 -m rattle_spark.check
@@ -70,9 +76,10 @@ PYTHONPATH=. python3 -m rattle_spark.gate
 PYTHONPATH=. python3 scripts/prove_kernels.py
 ```
 
-The checker budget is 0.2s. The gate budget is 2s and covers negatives,
-INT64_MIN/INT64_MAX, exact `>` vs `>=` thresholds, NULL three-valued
-logic, and every CASE branch.
+The checker budget is 0.2s (a few milliseconds here). The gate budget is 2s
+and typically finishes in ~5 ms. Both cover sampled rows only. The gate
+exercises negatives, INT64_MIN/INT64_MAX, exact `>` vs `>=` thresholds, NULL
+three-valued logic, and every CASE branch.
 
 On this VM:
 

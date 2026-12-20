@@ -6,7 +6,12 @@ import time
 import unittest
 from pathlib import Path
 
-from rattle_spark.catalyst import CatalystSnapshot
+from rattle_spark.catalyst import (
+    CATALYST_INT,
+    CatalystField,
+    CatalystNode,
+    CatalystSnapshot,
+)
 from rattle_spark.check import (
     CHECK_BUDGET_SECONDS,
     check_extraction,
@@ -18,7 +23,9 @@ from rattle_spark.check import (
     mutate_signed_to_unsigned,
     run_escape_class_suite,
 )
+from rattle_spark.ir import Arith, Column, Project
 from rattle_spark.milestone import case_ir, case_snapshot
+from rattle_spark.types import DataType, Field, OverflowMode
 
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "case_snapshot.json"
@@ -68,6 +75,82 @@ class ExtractCheckTests(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertLess(elapsed, CHECK_BUDGET_SECONDS, f"checker took {elapsed:.4f}s")
 
+    def test_multi_output_compares_every_name_and_value(self):
+        snapshot, honest = _two_output_pair()
+        result = check_extraction(snapshot, honest)
+        self.assertTrue(result.equivalent, result.witness)
+
+        renamed = Project(
+            inputs=honest.inputs,
+            outputs=(honest.outputs[0], ("wrong", honest.outputs[1][1])),
+            overflow=honest.overflow,
+        )
+        names = check_extraction(snapshot, renamed)
+        self.assertFalse(names.equivalent)
+        self.assertIsNotNone(names.witness)
+        self.assertIn("output name mismatch", names.witness.note)
+
+        a = Column(dtype=DataType.INT32, nullable=True, name="a", index=0)
+        b = Column(dtype=DataType.INT32, nullable=True, name="b", index=1)
+        mutated_second = Project(
+            inputs=honest.inputs,
+            outputs=(
+                honest.outputs[0],
+                (
+                    "a_copy",
+                    Arith(
+                        dtype=DataType.INT32,
+                        nullable=True,
+                        op="add",
+                        left=a,
+                        right=b,
+                        overflow=OverflowMode.ANSI,
+                    ),
+                ),
+            ),
+            overflow=honest.overflow,
+        )
+        values = check_extraction(snapshot, mutated_second)
+        self.assertFalse(values.equivalent, "second-output mutation must be caught")
+        self.assertIsNotNone(values.witness)
+        self.assertIn("output a_copy", values.witness.note)
+
+
+def _two_output_pair():
+    a_attr = CatalystNode("AttributeReference", CATALYST_INT, True, attrs=(("name", "a"),))
+    b_attr = CatalystNode("AttributeReference", CATALYST_INT, True, attrs=(("name", "b"),))
+    add = CatalystNode("Add", CATALYST_INT, True, children=(a_attr, b_attr))
+    snapshot = CatalystSnapshot(
+        overflow=OverflowMode.ANSI,
+        inputs=(
+            CatalystField("a", CATALYST_INT, True),
+            CatalystField("b", CATALYST_INT, True),
+        ),
+        outputs=(("sum", add), ("a_copy", a_attr)),
+    )
+    a = Column(dtype=DataType.INT32, nullable=True, name="a", index=0)
+    b = Column(dtype=DataType.INT32, nullable=True, name="b", index=1)
+    honest = Project(
+        inputs=(Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        outputs=(
+            (
+                "sum",
+                Arith(
+                    dtype=DataType.INT32,
+                    nullable=True,
+                    op="add",
+                    left=a,
+                    right=b,
+                    overflow=OverflowMode.ANSI,
+                ),
+            ),
+            ("a_copy", a),
+        ),
+        overflow=OverflowMode.ANSI,
+    )
+    return snapshot, honest
+
 
 if __name__ == "__main__":
     unittest.main()
+

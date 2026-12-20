@@ -18,7 +18,9 @@ from rattle_spark.cache import KernelCache
 from rattle_spark.codegen import generate_library, generate_program
 from rattle_spark.compile import (
     _bazel_user,
+    _logic_args,
     _proof_lib,
+    _run_theorem_entry,
     compile_library,
     compile_project,
     proof_execroot,
@@ -77,6 +79,13 @@ class ProofBoundaryTests(unittest.TestCase):
         self.assertIn("_bazel_", inspect.getsource(proof_execroot))
         self.assertIn("bazel-bin", inspect.getsource(_proof_lib))
         self.assertIn("USER", inspect.getsource(_bazel_user))
+
+    def test_run_theorem_entry_uses_proof_lib_and_call_table_fallback(self):
+        theorem = inspect.getsource(_run_theorem_entry)
+        self.assertIn("_proof_lib(root)", theorem)
+        self.assertNotIn('root / "bazel-out/k8-fastbuild/bin/external/rattle+"', theorem)
+        logic = inspect.getsource(_logic_args)
+        self.assertIn("external/+call_table+call_table/src", logic)
 
 
 if __name__ == "__main__":

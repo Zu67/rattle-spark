@@ -1,8 +1,12 @@
 """Fast pre-push adversarial gate.
 
+A bounded differential semantic regression check on sampled rows through the
+reference evaluator and the Catalyst-vs-IR checker. Typical runtime is ~5 ms
+(budget 2 seconds). It is not an SMT check, and it does not run
+`rattle theorem`, `rattle verdict`, or compiled kernels.
+
 Exercises negatives, INT64_MIN/INT64_MAX, exact `>` vs `>=` thresholds, NULL
-three-valued logic, and every CASE branch combination through the reference
-evaluator and the Catalyst-vs-IR checker. Budget: 2 seconds.
+three-valued logic, and every CASE branch combination.
 """
 
 from __future__ import annotations
@@ -85,7 +89,12 @@ def run_gate() -> list[str]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Pre-push adversarial gate")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Bounded differential semantic regression gate on sampled rows "
+            "(~5 ms typical; not SMT; not rattle theorem/verdict)"
+        )
+    )
     parser.add_argument("--budget", type=float, default=GATE_BUDGET_SECONDS)
     args = parser.parse_args(argv)
     started = time.perf_counter()

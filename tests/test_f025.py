@@ -1,8 +1,9 @@
 """F-025 helper/spec index alignment and EXT-01 structural checks.
 
 When a dead CASE branch folds, helper functions are planned on the optimized
-body and bound to the pre-optimization spec tree by structural identity.
-`agrees` stays on the original CASE, including a dead overflowing THEN.
+body and bound to the pre-optimization spec tree by subtree origin (F-036)
+falling back to structural identity (F-025). `agrees` stays on the original
+CASE, including a dead overflowing THEN.
 """
 
 from __future__ import annotations

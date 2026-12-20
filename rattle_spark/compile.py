@@ -96,10 +96,11 @@ def contract_bundle(
 ) -> tuple[str, str, str, str]:
     """Kernel body from the implementation IR; root AnTT spec from pre-opt IR.
 
-    Helper contracts are bound to the body tree by structural identity in the
-    pre-opt spec tree (F-025). `agrees` / `batch_agrees` stay on the original
-    pre-optimization expression so an optimizer rewrite cannot hide in both
-    spec and impl. `variant` changes only the generated body.
+    Helper contracts are bound to the body tree by pre-opt subtree origin
+    (F-036) falling back to structural identity (F-025). `agrees` /
+    `batch_agrees` stay on the original pre-optimization expression so an
+    optimizer rewrite cannot hide in both spec and impl. `variant` changes
+    only the generated body.
     """
     from rattle_spark.specs import generate_invariants, generate_proofs, generate_specs
 
@@ -652,6 +653,10 @@ def _logic_args(root: Path, linux_host: bool) -> list[str]:
             path = root / "external/rattle++call_table+call_table/src"
             if not path.is_dir():
                 path = rattle / "external/rattle++call_table+call_table/src"
+            if not path.is_dir():
+                path = rattle / "external/+call_table+call_table/src"
+            if not path.is_dir():
+                path = root / "external/+call_table+call_table/src"
         else:
             path = rattle / rel
             if not path.is_dir() and rel.startswith("antt/"):
@@ -675,7 +680,9 @@ def _run_theorem_entry(entry: CacheEntry) -> tuple[bool, str, float]:
     root = proof_execroot()
     if root is None:
         return False, "no proof execroot (library theorems / checked logic missing)", 0.0
-    lib = root / "bazel-out/k8-fastbuild/bin/external/rattle+"
+    lib = _proof_lib(root)
+    if lib is None:
+        return False, "no proof execroot (library theorems / checked logic missing)", 0.0
     source = entry.directory / "src"
     source.mkdir(exist_ok=True)
     main = source / "main.rt"

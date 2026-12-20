@@ -45,13 +45,23 @@ def explain_sql(spark: Any, sql: str) -> dict:
     mode = overflow_mode(spark)
     try:
         extracted = extract_sql(spark, sql, mode)
+        optimized = optimize(extracted.project)
     except Unsupported as exc:
         return {
             "supported": False,
             "fallback_reason": exc.reason,
             "backend": "spark",
         }
-    optimized = optimize(extracted.project)
+    except Exception as exc:
+        from rattle_spark.check import ExtractionMismatch
+
+        if isinstance(exc, ExtractionMismatch):
+            raise
+        return {
+            "supported": False,
+            "fallback_reason": f"extraction failed: {exc}",
+            "backend": "spark",
+        }
     from rattle_spark.codegen import generate_program
     from rattle_spark.specs import generate_specs
 
@@ -84,6 +94,12 @@ def execute_sql(
     mode = overflow_mode(spark)
     try:
         extracted = extract_sql(spark, sql, mode)
+        if len(extracted.project.outputs) != 1:
+            return _spark_fallback(spark, sql, "Milestone 1 executes one output column")
+        # Specs come from the pre-optimization IR. The kernel body is optimized.
+        # Optimizer exceptions (including a runaway rewrite) must not crash
+        # the Spark job: fall back the same way extraction failures do.
+        optimized = optimize(extracted.project)
     except Unsupported as exc:
         return _spark_fallback(spark, sql, exc.reason)
     except Exception as exc:
@@ -93,11 +109,6 @@ def execute_sql(
             raise
         return _spark_fallback(spark, sql, f"extraction failed: {exc}")
 
-    if len(extracted.project.outputs) != 1:
-        return _spark_fallback(spark, sql, "Milestone 1 executes one output column")
-
-    # Specs come from the pre-optimization IR. The kernel body is optimized.
-    optimized = optimize(extracted.project)
     cache = cache or KernelCache()
     compiled = compile_project(
         optimized.project,

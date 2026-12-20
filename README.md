@@ -63,16 +63,18 @@ PYTHONPATH=. python3 -m unittest discover -s tests -v
 Fast pre-push commands, no Spark and no Rattle:
 
 ```
-PYTHONPATH=. python3 -m rattle_spark.check    # <0.2s Catalyst-vs-IR checker
-PYTHONPATH=. python3 -m rattle_spark.gate     # <2s adversarial gate
+PYTHONPATH=. python3 -m rattle_spark.check    # sampled-row Catalyst-vs-IR check (~ms, budget 0.2s)
+PYTHONPATH=. python3 -m rattle_spark.gate     # sampled-row adversarial gate (~5 ms, budget 2s)
 ```
 
-`check` freezes the Milestone 1 CASE Catalyst tree, checks it against the
-extracted IR, and rejects the three known escape classes with preserved
-witnesses (`a = 100` off-by-one, a negative signed/unsigned row, and
-`a = 101, b = 50` for a dropped `b < 50`). `gate` exercises negatives,
-`INT64_MIN`/`INT64_MAX`, `>` vs `>=` thresholds, NULL three-valued logic,
-and every CASE branch.
+`check` and `gate` are fast bounded differential semantic regression checks
+on sampled rows. They are not SMT checks and they do not run `rattle theorem`,
+`rattle verdict`, or compiled kernels. `check` freezes the Milestone 1 CASE
+Catalyst tree, compares every output's name and value to the extracted IR,
+and rejects the three known escape classes with preserved witnesses
+(`a = 100` off-by-one, a negative signed/unsigned row, and `a = 101, b = 50`
+for a dropped `b < 50`). `gate` exercises negatives, `INT64_MIN`/`INT64_MAX`,
+`>` vs `>=` thresholds, NULL three-valued logic, and every CASE branch.
 
 Proved Milestone 1 kernels, specs from pre-optimization IR (needs Rattle):
 

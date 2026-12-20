@@ -1,4 +1,4 @@
-"""Pre-push adversarial gate: negatives, bounds, thresholds, NULLs, branches."""
+"""Pre-push adversarial gate: sampled-row differential check, not SMT/theorem."""
 
 from __future__ import annotations
 

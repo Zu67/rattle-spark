@@ -44,6 +44,33 @@ def add_chain(ops: int, dtype=DataType.INT32, overflow=OverflowMode.ANSI) -> Pro
     )
 
 
+def add_chain_with_constant_fold(ops: int = 12, dtype=DataType.INT32) -> Project:
+    """12-add ANSI chain whose first add is `a + (1 + 2)` (constant-foldable).
+
+    After folding, helper roots no longer match the pre-opt tree by
+    `canonical()`; binding must use pre-opt subtree origin (F-036).
+    `ops` counts IR additions, including the inner `1+2`.
+    """
+    a = col("a", 0, dtype)
+    b = col("b", 1, dtype)
+    inner = ansi_add(lit(1, dtype), lit(2, dtype), dtype=dtype)
+    expr = ansi_add(a, inner, dtype=dtype)
+    for index in range(max(0, ops - 2)):
+        expr = Arith(
+            dtype=dtype,
+            nullable=True,
+            op="add",
+            left=expr,
+            right=b if index % 2 == 0 else a,
+            overflow=OverflowMode.ANSI,
+        )
+    return Project(
+        (Field("a", dtype, True), Field("b", dtype, True)),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
 def int32_ansi_add() -> Project:
     return add_chain(1)
 
