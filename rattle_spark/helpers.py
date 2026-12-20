@@ -19,6 +19,7 @@ from rattle_spark.ir import (
     Expr,
     Literal,
     Or,
+    origin_of,
 )
 
 MAX_INLINE_OPS = 5
@@ -48,7 +49,8 @@ class HelperPlan:
 
     `spec_index[i]` is the ident number of `nodes[i]` in the root-spec tree.
     Empty means identity (the plan *is* the spec tree). `-1` means the impl
-    node has no structural match in the spec tree (F-025: a folded root).
+    node has no origin or structural match in the spec tree (F-025/F-036:
+    a folded root with no surviving pre-opt subtree).
     """
 
     root: TNode
@@ -164,10 +166,27 @@ def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | N
             names.extend(spec_names_for(spec_plan.nodes[0].expr, spec_plan.ident(0)))
     else:
         names.append(f"{plan.ident(root_index)}_agrees")
+    mapped_spec: set[int] = set()
+    inlined_spec: list[int] = []
     for index in plan.inlined_indices(root_index):
-        if plan.spec_ident_of(index) is None and plan.spec_index:
+        spec_id = plan.spec_ident_of(index)
+        if spec_id is None and plan.spec_index:
             continue
-        names.extend(spec_names_for(plan.nodes[index].expr, plan.ident(index)))
+        if spec_plan is not None and spec_id is not None:
+            mapped_spec.add(spec_id)
+            inlined_spec.append(spec_id)
+            names.extend(spec_names_for(spec_plan.nodes[spec_id].expr, spec_plan.ident(spec_id)))
+        else:
+            names.extend(spec_names_for(plan.nodes[index].expr, plan.ident(index)))
+    # Spec descendants dropped by a semantics-preserving rewrite (F-036
+    # constant folding) still have to be opened so grind can see `1+2`.
+    if spec_plan is not None:
+        for spec_id in inlined_spec:
+            for desc in _spec_descendants(spec_plan, spec_id):
+                if desc in mapped_spec:
+                    continue
+                mapped_spec.add(desc)
+                names.extend(spec_names_for(spec_plan.nodes[desc].expr, spec_plan.ident(desc)))
     # Unique, stable order.
     seen: set[str] = set()
     ordered: list[str] = []
@@ -176,6 +195,18 @@ def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | N
             seen.add(name)
             ordered.append(name)
     return ordered
+
+
+def _spec_descendants(spec_plan: HelperPlan, spec_id: int) -> list[int]:
+    found: list[int] = []
+
+    def rec(node: TNode) -> None:
+        for child in node.children:
+            found.append(child.index)
+            rec(child)
+
+    rec(spec_plan.nodes[spec_id])
+    return found
 
 
 def all_expression_spec_names(plan: HelperPlan) -> list[str]:
@@ -200,31 +231,51 @@ def number_nodes(expr: Expr) -> tuple[TNode, ...]:
 
 
 def match_spec_indices(impl_nodes: tuple[TNode, ...], spec_nodes: tuple[TNode, ...]) -> tuple[int, ...]:
-    """Bind each impl node to a spec node of the same canonical form.
+    """Bind each impl node to a pre-opt spec node.
 
-    First-unused in spec-order, so a live else-chain matches the else-chain
-    in a pre-opt CASE that still contains a dead overflowing THEN.
+    Prefer `_origin` stamped before optimization (F-036) so a semantics-
+    preserving rewrite inside a surviving helper (constant folding `1+2`
+    to `3`) still maps onto the original subtree. Fall back to canonical
+    form, first-unused in spec-order, so a live else-chain matches the
+    else-chain in a pre-opt CASE that still contains a dead overflowing
+    THEN (F-025).
     """
     unused = list(range(len(spec_nodes)))
+    by_origin: dict[int, list[int]] = {}
+    for spec_i, spec_node in enumerate(spec_nodes):
+        origin = origin_of(spec_node.expr)
+        if origin is not None:
+            by_origin.setdefault(origin, []).append(spec_i)
     mapped: list[int] = []
     for node in impl_nodes:
-        target = node.expr.canonical()
         found = -1
-        for pos, spec_i in enumerate(unused):
-            if spec_nodes[spec_i].expr.canonical() == target:
-                found = spec_i
-                unused.pop(pos)
-                break
+        origin = origin_of(node.expr)
+        if origin is not None:
+            for spec_i in by_origin.get(origin, ()):
+                if spec_i in unused:
+                    found = spec_i
+                    unused.remove(spec_i)
+                    break
+        if found < 0:
+            target = node.expr.canonical()
+            for pos, spec_i in enumerate(unused):
+                if spec_nodes[spec_i].expr.canonical() == target:
+                    found = spec_i
+                    unused.pop(pos)
+                    break
         mapped.append(found)
     return tuple(mapped)
 
 
 def aligned_plans(impl_expr: Expr, spec_expr: Expr) -> tuple[HelperPlan, HelperPlan]:
-    """Helpers from the body tree, bound to the root-spec tree by structure.
+    """Helpers from the body tree, bound to the root-spec tree by origin.
 
     Helper functions are planned on `impl_expr` (the kernel body). Their
     `eN` ident numbers are the matching nodes in `spec_expr`, which is the
-    frozen pre-optimization tree used for `agrees` / `run_batch`.
+    frozen pre-optimization tree used for `agrees` / `run_batch`. Binding
+    uses pre-opt subtree origin when present so constant folding inside a
+    helper still agrees with the original spec node (F-036); otherwise
+    structural identity (F-025).
     """
     impl = plan_helpers(impl_expr)
     if impl_expr.canonical() == spec_expr.canonical():

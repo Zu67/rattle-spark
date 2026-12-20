@@ -1,9 +1,12 @@
 """Pre-extraction Catalyst-vs-IR checker.
 
-The checker interprets a frozen Catalyst snapshot independently of extraction
-and compares that result to the extracted IR on a bounded domain of interesting
-values. It is meant to finish in well under 0.2s for Milestone 1 kernels, and
-to emit a concrete witness for the known extractor escape classes:
+A fast bounded differential semantic regression check on sampled rows: it
+interprets a frozen Catalyst snapshot independently of extraction and
+compares every output's name and value to the extracted IR on a bounded
+domain of interesting values. It is not an SMT check, and it does not run
+`rattle theorem`, `rattle verdict`, or compiled kernels. Typical runtime is
+a few milliseconds (budget 0.2s for Milestone 1). It emits a concrete
+witness for the known extractor escape classes:
 
 1. boundary off-by-one (`GreaterThan` extracted as `>=`, witness `a = 100`)
 2. signed compared as unsigned (witness a negative value)
@@ -94,12 +97,41 @@ def check_extraction(snapshot: CatalystSnapshot, project: Project) -> CheckResul
     domain = preferred + [row for row in domain if row not in seen]
     for row in domain:
         assignment = {name: value for name, value in zip(names, row)}
-        cat = _capture(lambda: eval_snapshot(snapshot, row)[0])
-        ir = _capture(lambda: eval_expr(project.outputs[0][1], row))
-        if cat != ir:
-            note = _classify(assignment, cat, ir)
-            witness = Witness(assignment=assignment, catalyst=cat, ir=ir, note=note)
-            return CheckResult(False, time.perf_counter() - started, domain.index(row) + 1, witness)
+        cat_vals = _capture(lambda: tuple(eval_snapshot(snapshot, row)))
+        ir_vals = _capture(
+            lambda: tuple(eval_expr(expr, row) for _, expr in project.outputs)
+        )
+        if cat_vals == "overflow" or ir_vals == "overflow":
+            if cat_vals != ir_vals:
+                note = _classify(assignment, cat_vals, ir_vals)
+                witness = Witness(
+                    assignment=assignment, catalyst=cat_vals, ir=ir_vals, note=note
+                )
+                return CheckResult(
+                    False, time.perf_counter() - started, domain.index(row) + 1, witness
+                )
+            continue
+        for (snap_name, _), (ir_name, _), cat, ir in zip(
+            snapshot.outputs, project.outputs, cat_vals, ir_vals
+        ):
+            if snap_name != ir_name:
+                witness = Witness(
+                    assignment=assignment,
+                    catalyst=snap_name,
+                    ir=ir_name,
+                    note="output name mismatch",
+                )
+                return CheckResult(
+                    False, time.perf_counter() - started, domain.index(row) + 1, witness
+                )
+            if cat != ir:
+                note = _classify(assignment, cat, ir)
+                if len(project.outputs) > 1:
+                    note = f"output {ir_name}: {note}"
+                witness = Witness(assignment=assignment, catalyst=cat, ir=ir, note=note)
+                return CheckResult(
+                    False, time.perf_counter() - started, domain.index(row) + 1, witness
+                )
     return CheckResult(True, time.perf_counter() - started, len(domain), None)
 
 
@@ -228,7 +260,12 @@ def run_escape_class_suite() -> list[str]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Catalyst-vs-IR pre-extraction checker")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Bounded differential Catalyst-vs-IR check on sampled rows "
+            "(not SMT; not rattle theorem/verdict)"
+        )
+    )
     parser.add_argument("--budget", type=float, default=CHECK_BUDGET_SECONDS)
     args = parser.parse_args(argv)
     started = time.perf_counter()
@@ -256,6 +293,9 @@ def _schema_mismatch(snapshot: CatalystSnapshot, project: Project) -> Optional[W
             return Witness({}, snap.name, ir.name, "input name mismatch")
         if dtype_from_catalyst(snap.dtype) is not ir.dtype:
             return Witness({snap.name: None}, snap.dtype, ir.dtype.value, "input type mismatch")
+    for (snap_name, _), (ir_name, _) in zip(snapshot.outputs, project.outputs):
+        if snap_name != ir_name:
+            return Witness({}, snap_name, ir_name, "output name mismatch")
     return None
 
 
@@ -265,10 +305,11 @@ def _domain(snapshot: CatalystSnapshot, project: Project) -> Iterable[tuple[SqlV
         for literal in catalyst_literals(expr):
             for field in snapshot.inputs:
                 extras[field.name].add(literal)
-    for node in walk(project.outputs[0][1]):
-        if isinstance(node, Literal) and isinstance(node.value, int):
-            for field in snapshot.inputs:
-                extras[field.name].add(int(node.value))
+    for _, expr in project.outputs:
+        for node in walk(expr):
+            if isinstance(node, Literal) and isinstance(node.value, int):
+                for field in snapshot.inputs:
+                    extras[field.name].add(int(node.value))
     axes = []
     for field, ir_field in zip(snapshot.inputs, project.inputs):
         axes.append(_interesting(ir_field.dtype, extras[field.name]))

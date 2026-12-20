@@ -83,10 +83,10 @@ def kernel_key(project: Project, proved: bool, spec_project: Project | None = No
 def contract_bundle(project: Project, spec_project: Project | None = None) -> tuple[str, str, str, str]:
     """Kernel body from the implementation IR; root AnTT spec from pre-opt IR.
 
-    Helper contracts are bound to the body tree by structural identity in the
-    pre-opt spec tree (F-025). `agrees` / `batch_agrees` stay on the original
-    pre-optimization expression so an optimizer rewrite cannot hide in both
-    spec and impl.
+    Helper contracts are bound to the body tree by pre-opt subtree origin
+    (F-036) falling back to structural identity (F-025). `agrees` /
+    `batch_agrees` stay on the original pre-optimization expression so an
+    optimizer rewrite cannot hide in both spec and impl.
     """
     from rattle_spark.specs import generate_invariants, generate_proofs, generate_specs
 

@@ -31,8 +31,8 @@ run here (`pyspark` is not installed).
 
 `rattle-run --proved --release` (`rattle verdict -O3`) after merging onto
 Track B pre-opt specs. Helpers are planned on the kernel body and bound to
-the pre-opt spec tree by structural identity (F-025). Times are wall-clock
-on this VM.
+the pre-opt spec tree by subtree origin (F-036) falling back to structural
+identity (F-025). Times are wall-clock on this VM.
 
 | Kernel | Ops | Helpers | Verdict `-O3` |
 |---|---|---|---|

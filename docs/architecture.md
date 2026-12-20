@@ -7,17 +7,24 @@
    a `rattle-spark-ir/1` projection or falls back to Spark.
 3. An independent checker interprets the frozen Catalyst snapshot and the
    extracted IR on a bounded domain (NULL, signs, type bounds, and every
-   compare threshold). A disagreement is a hard extraction error, not a
-   Spark fallback. The checker is the `python3 -m rattle_spark.check`
-   command; it must finish in under 0.2s for the Milestone 1 CASE kernel
-   and the three known escape-class mutations.
+   compare threshold), comparing every output's name and value. This is a
+   fast bounded differential semantic regression check on sampled rows, not
+   an SMT proof and not `rattle theorem` / `rattle verdict` or compiled
+   kernels. A disagreement is a hard extraction error, not a Spark fallback.
+   The checker is the `python3 -m rattle_spark.check` command; typical
+   runtime is a few milliseconds (budget 0.2s) for the Milestone 1 CASE
+   kernel and the three known escape-class mutations. The pre-push
+   adversarial gate (`python3 -m rattle_spark.gate`) is the same class of
+   check (~5 ms typical, 2s budget).
 4. The reference evaluator defines the IR semantics.
 5. The optimizer applies rewrites with explicit applicability conditions.
 6. The code generator emits a specialized Rattle program from the optimized
    IR. Subtrees larger than five operators become helper functions.
    Helper-root `eN_null` / `eN_val` / `eN_over` are `unfoldable pub`.
-   Helper contracts are bound to the kernel body by structural identity in
-   the pre-optimization spec tree (F-025). The top-level `eval_row` /
+   Helper contracts are bound to the kernel body by pre-opt subtree origin
+   (F-036) so a semantics-preserving rewrite such as constant folding
+   inside a surviving helper still maps onto the original spec node, falling
+   back to structural identity (F-025). The top-level `eval_row` /
    `run_batch` root spec (`agrees`) stays on the original pre-optimization
    expression so an optimizer rewrite cannot introduce a shared spec+impl
    bug that passes `rattle theorem`.

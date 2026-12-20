@@ -26,10 +26,12 @@ from rattle_spark.ir import (
     Project,
     bool_lit,
     can_overflow,
+    inherit_origin,
     int_lit,
     is_literal_false,
     is_literal_true,
     replace_children,
+    stamp_origins,
     walk,
 )
 from rattle_spark.types import DataType, OverflowError_
@@ -44,6 +46,9 @@ class OptResult:
 def optimize(project: Project) -> OptResult:
     applied: list[str] = []
     outputs = []
+    counter = [0]
+    for _, expr in project.outputs:
+        stamp_origins(expr, counter)
     for name, expr in project.outputs:
         optimized, notes = _optimize_expr(expr)
         applied.extend(notes)
@@ -64,14 +69,19 @@ def _optimize_expr(expr: Expr) -> tuple[Expr, list[str]]:
         new_child, child_notes = _optimize_expr(child)
         children.append(new_child)
         notes.extend(child_notes)
-    expr = replace_children(expr, children) if expr.children() else expr
+    if expr.children():
+        rebuilt = replace_children(expr, children)
+        inherit_origin(rebuilt, expr)
+        expr = rebuilt
     rewritten, note = _rewrite(expr)
+    inherit_origin(rewritten, expr)
     if note:
         notes.append(note)
         rewritten, more = _optimize_expr(rewritten)
         notes.extend(more)
         return rewritten, notes
     folded, fold_note = _fold(rewritten)
+    inherit_origin(folded, rewritten)
     if fold_note:
         notes.append(fold_note)
         return folded, notes
@@ -119,17 +129,18 @@ def _rewrite(expr: Expr) -> tuple[Expr, str | None]:
                 changed = True
                 continue
             if is_literal_true(cond):
-                # Remaining branches and ELSE are unreachable.
+                # Remaining WHEN branches and the old ELSE are unreachable.
+                # Promote this THEN to ELSE so a non-leading TRUE does not
+                # stay as `WHEN TRUE` and retrigger this rewrite forever.
                 if not kept:
                     return value, "conditional-simplification:case-true"
-                kept.append((cond, value))
-                changed = True
+                nullable = value.nullable or any(v.nullable for _, v in kept)
                 return (
                     CaseWhen(
                         dtype=expr.dtype,
-                        nullable=value.nullable or any(v.nullable for _, v in kept[:-1]),
+                        nullable=nullable,
                         branches=tuple(kept),
-                        otherwise=None,
+                        otherwise=value,
                     ),
                     "conditional-simplification:case-true-tail",
                 )

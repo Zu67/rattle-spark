@@ -33,6 +33,7 @@ from tests.kernels import (
     DEAD_CASE_KERNELS,
     MILESTONE_KERNELS,
     add_chain,
+    add_chain_with_constant_fold,
     dead_false_overflow_else_12add,
     nested_case_arith,
 )
@@ -208,6 +209,7 @@ def main() -> int:
         "add_chain_12": lambda: add_chain(12),
         "add_chain_20": lambda: add_chain(20),
         "nested_case": nested_case_arith,
+        "add_chain_12_inner_fold": lambda: add_chain_with_constant_fold(12),
         **DEAD_CASE_KERNELS,
     }
     only = os.environ.get("PROVE_KERNELS", "")
@@ -295,8 +297,35 @@ def main() -> int:
             if ok:
                 ok_all = False
             report["mutation"] = report["ext01"]["mutation"]
-        else:
+        elif not names or "dead_false_overflow_else_12add" in names:
             print("== EXT-01 skipped: dead_false_overflow_else_12add did not prove")
+            ok_all = False
+
+        print("== F-036 mutate live helper on 12-add with inner constant fold")
+        pre = add_chain_with_constant_fold(12)
+        optimized = optimize(pre)
+        source, specs, proofs, invariants = contract_bundle(
+            optimized.project, spec_project=pre
+        )
+        mutated = _mutate_first_helper(source)
+        ok, log, seconds = run_theorem(
+            optimized.project,
+            source_text=mutated,
+            work=HERE / ".rattle-cache" / "f036-mutation",
+            spec_project=pre,
+        )
+        report["f036_mutation"] = {
+            "rejected": not ok,
+            "seconds": round(seconds, 3),
+            "log_tail": log[-4000:],
+            "preopt_literals": "pos 1" in specs and "pos 2" in specs,
+            "folded_impl": "3i32" in source,
+        }
+        print(
+            f"   theorem {'rejected (good)' if not ok else 'ACCEPTED (bad)'} "
+            f"in {seconds:.2f}s"
+        )
+        if ok:
             ok_all = False
 
         report["elapsed_seconds"] = round(time.perf_counter() - started, 3)

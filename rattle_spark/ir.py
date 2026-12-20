@@ -248,6 +248,32 @@ def recompute_nullable(expr: Expr) -> bool:
     return expr.nullable
 
 
+def origin_of(expr: Expr) -> int | None:
+    """Tree-position id stamped before optimization (F-036). Not in `canonical()`."""
+    origin = getattr(expr, "_origin", None)
+    return origin if isinstance(origin, int) else None
+
+
+def inherit_origin(dst: Expr, src: Expr) -> Expr:
+    """Copy `_origin` onto a newly constructed node. Existing origins win."""
+    if origin_of(dst) is None:
+        origin = origin_of(src)
+        if origin is not None:
+            object.__setattr__(dst, "_origin", origin)
+    return dst
+
+
+def stamp_origins(expr: Expr, counter: list[int] | None = None) -> Expr:
+    """Assign unique origin ids on first visit. Shared leaves keep one id."""
+    counter = counter or [0]
+    if origin_of(expr) is None:
+        object.__setattr__(expr, "_origin", counter[0])
+        counter[0] += 1
+    for child in expr.children():
+        stamp_origins(child, counter)
+    return expr
+
+
 def replace_children(expr: Expr, children: Sequence[Expr]) -> Expr:
     if isinstance(expr, Column) or isinstance(expr, Literal) or isinstance(expr, CastNull):
         return expr

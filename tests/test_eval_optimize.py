@@ -11,6 +11,7 @@ from rattle_spark.ir import (
     Literal,
     Or,
     Project,
+    is_literal_true,
 )
 from rattle_spark.optimize import optimize
 from rattle_spark.types import DataType, Field, OverflowError_, OverflowMode
@@ -178,6 +179,92 @@ class OptimizeTests(unittest.TestCase):
         result = optimize(project)
         self.assertTrue(any("conditional-simplification" in note for note in result.applied))
         self.assertEqual(eval_project(result.project, [()]), [[7]])
+
+    def test_case_true_tail_becomes_else(self):
+        project = _case_true_tail(extra_when=False)
+        result = optimize(project)
+        self.assertIn("conditional-simplification:case-true-tail", result.applied)
+        folded = result.project.outputs[0][1]
+        self.assertIsInstance(folded, CaseWhen)
+        self.assertEqual(len(folded.branches), 1)
+        self.assertFalse(any(is_literal_true(cond) for cond, _ in folded.branches))
+        self.assertIsNotNone(folded.otherwise)
+        again = optimize(result.project)
+        self.assertEqual(again.project.canonical(), result.project.canonical())
+        self.assertEqual(
+            eval_project(result.project, [(1, 2), (-1, 4)]),
+            eval_project(project, [(1, 2), (-1, 4)]),
+        )
+
+    def test_case_true_tail_drops_later_when(self):
+        project = _case_true_tail(extra_when=True)
+        result = optimize(project)
+        self.assertIn("conditional-simplification:case-true-tail", result.applied)
+        folded = result.project.outputs[0][1]
+        self.assertIsInstance(folded, CaseWhen)
+        self.assertEqual(len(folded.branches), 1)
+        self.assertFalse(any(is_literal_true(cond) for cond, _ in folded.branches))
+        self.assertNotIn("lit:int32:3:0", folded.canonical())
+        again = optimize(result.project)
+        self.assertEqual(again.project.canonical(), result.project.canonical())
+        rows = [(1, 2), (-1, 4), (0, 1)]
+        self.assertEqual(eval_project(result.project, rows), eval_project(project, rows))
+
+
+def _case_true_tail(extra_when: bool) -> Project:
+    a = col("a", 0)
+    b = col("b", 1)
+    add_ab = Arith(
+        dtype=DataType.INT32,
+        nullable=True,
+        op="add",
+        left=a,
+        right=b,
+        overflow=OverflowMode.ANSI,
+    )
+    add_ba = Arith(
+        dtype=DataType.INT32,
+        nullable=True,
+        op="add",
+        left=b,
+        right=a,
+        overflow=OverflowMode.ANSI,
+    )
+    gt = Compare(
+        dtype=DataType.BOOL,
+        nullable=True,
+        op="gt",
+        left=a,
+        right=lit(0),
+    )
+    branches = [
+        (gt, add_ab),
+        (lit(True, DataType.BOOL), add_ba),
+    ]
+    if extra_when:
+        branches.append(
+            (
+                Compare(
+                    dtype=DataType.BOOL,
+                    nullable=True,
+                    op="lt",
+                    left=b,
+                    right=lit(3),
+                ),
+                add_ab,
+            )
+        )
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=tuple(branches),
+        otherwise=add_ba,
+    )
+    return Project(
+        inputs=(Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        outputs=(("result", expr),),
+        overflow=OverflowMode.ANSI,
+    )
 
 
 if __name__ == "__main__":
