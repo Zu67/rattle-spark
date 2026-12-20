@@ -12,6 +12,7 @@ This is research software. It is not production ready.
 - `docs/architecture.md` — compilation, verdict, and `.so` proof boundary
 - `docs/databricks-integration.md` — unmeasured Databricks and Photon constraints
 - `docs/milestone-1-report.md` — measured results for the vertical slice
+- `docs/helpers-5op.md` — 5-op helpers and opaque `unfoldable pub` specs
 - `rattle_spark/` — extractor, IR, optimizer, contract generator, cache, Spark driver
 - `experiments/phase_zero/` — reproducible Phase Zero probes
 - `benchmarks/` — Spark, PyArrow, fused C, and Rattle measurements
@@ -53,6 +54,26 @@ scripts/build_rattle_libraries.sh
 
 ```
 PYTHONPATH=. python3 -m unittest discover -s tests -v
+```
+
+Fast pre-push commands, no Spark and no Rattle:
+
+```
+PYTHONPATH=. python3 -m rattle_spark.check    # <0.2s Catalyst-vs-IR checker
+PYTHONPATH=. python3 -m rattle_spark.gate     # <2s adversarial gate
+```
+
+`check` freezes the Milestone 1 CASE Catalyst tree, checks it against the
+extracted IR, and rejects the three known escape classes with preserved
+witnesses (`a = 100` off-by-one, a negative signed/unsigned row, and
+`a = 101, b = 50` for a dropped `b < 50`). `gate` exercises negatives,
+`INT64_MIN`/`INT64_MAX`, `>` vs `>=` thresholds, NULL three-valued logic,
+and every CASE branch.
+
+Proved Milestone 1 kernels, specs from pre-optimization IR (needs Rattle):
+
+```
+PYTHONPATH=. python3 scripts/prove_kernels.py
 ```
 
 Differential Spark tests require PySpark and a built Rattle compiler.

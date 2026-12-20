@@ -3,8 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
+from rattle_spark.catalyst import (
+    CatalystSnapshot,
+    Unsupported,
+    freeze_plan,
+    simple_name,
+    spark_dtype_name,
+    strip_aliases,
+)
+
+if TYPE_CHECKING:
+    from rattle_spark.check import CheckResult
 from rattle_spark.ir import (
     And,
     Arith,
@@ -24,12 +35,6 @@ from rattle_spark.ir import (
 from rattle_spark.types import DataType, Field, OverflowMode
 
 
-class Unsupported(Exception):
-    def __init__(self, reason: str):
-        super().__init__(reason)
-        self.reason = reason
-
-
 COMPARE_OPS = {
     "EqualTo": "eq",
     "EqualNullSafe": None,
@@ -45,37 +50,44 @@ class Extracted:
     project: Project
     source: str
     plan: str
-
-
-def simple_name(obj: Any) -> str:
-    return obj.getClass().getSimpleName().rstrip("$")
+    snapshot: Optional[CatalystSnapshot] = None
+    check: Optional[CheckResult] = None
 
 
 def spark_dtype(java_type: Any) -> DataType:
-    name = simple_name(java_type)
-    if name == "BooleanType":
-        return DataType.BOOL
-    if name == "IntegerType":
-        return DataType.INT32
-    if name == "LongType":
-        return DataType.INT64
-    if name == "NullType":
-        return DataType.NULL
-    raise Unsupported(f"unsupported type {name}")
+    name = spark_dtype_name(java_type)
+    return {
+        "BooleanType": DataType.BOOL,
+        "IntegerType": DataType.INT32,
+        "LongType": DataType.INT64,
+        "NullType": DataType.NULL,
+    }[name]
 
 
 def extract_sql(spark: Any, sql: str, overflow: OverflowMode) -> Extracted:
     df = spark.sql(sql)
     analyzed = df._jdf.queryExecution().analyzed()
+    # Freeze the analyzed Catalyst tree before translation so the checker
+    # can verify extraction against an independent snapshot.
+    snapshot = freeze_plan(analyzed, overflow)
     project = extract_plan(analyzed, overflow)
-    return Extracted(project=project, source=sql, plan=analyzed.toString())
+    from rattle_spark.check import require_equivalent
+
+    checked = require_equivalent(snapshot, project)
+    return Extracted(
+        project=project,
+        source=sql,
+        plan=analyzed.toString(),
+        snapshot=snapshot,
+        check=checked,
+    )
 
 
 def extract_plan(plan: Any, overflow: OverflowMode) -> Project:
-    node = _strip(plan)
+    node = strip_aliases(plan)
     if simple_name(node) != "Project":
         raise Unsupported(f"plan root is {simple_name(node)}, not Project")
-    child = _strip(node.child())
+    child = strip_aliases(node.child())
     inputs = _input_fields(child, node)
     outputs = []
     project_list = node.projectList()
@@ -86,12 +98,6 @@ def extract_plan(plan: Any, overflow: OverflowMode) -> Project:
     if not outputs:
         raise Unsupported("projection is empty")
     return Project(inputs=tuple(inputs), outputs=tuple(outputs), overflow=overflow)
-
-
-def _strip(node: Any) -> Any:
-    while simple_name(node) in {"SubqueryAlias", "View"}:
-        node = node.child()
-    return node
 
 
 def _input_fields(child: Any, project: Any) -> list[Field]:

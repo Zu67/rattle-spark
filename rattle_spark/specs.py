@@ -8,6 +8,12 @@ a constant does not satisfy the contract.
 
 from __future__ import annotations
 
+from rattle_spark.helpers import (
+    HelperPlan,
+    aligned_plans,
+    all_expression_spec_names,
+    unfolding_names,
+)
 from rattle_spark.ir import (
     And,
     Arith,
@@ -40,7 +46,7 @@ from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from Rattle.core.specs.Numbers.Int use signed, unsigned
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.kernel.crate.needs use
-    load_i32-returns-goal, load_i64-returns-goal, read_u32-returns-goal,
+    eval_row-returns-goal, eval_row-returns-then-overflow-goal, load_i32-returns-goal, load_i64-returns-goal, read_u32-returns-goal,
     window4-returns-goal, window8-returns-goal,
     run_batch-loop-row-init-goal, run_batch-loop-row-preserved-goal,
     run_batch-returns-goal, run_batch-returns-in-Err-goal,
@@ -798,11 +804,16 @@ run_batch-returns known =
 """
 
 
-def generate_specs(project: Project) -> str:
+def generate_specs(project: Project, impl_project: Project | None = None) -> str:
     if len(project.outputs) != 1:
         raise ValueError("Milestone 1 contracts cover one output expression")
     _, expr = project.outputs[0]
+    impl_project = impl_project or project
+    if len(impl_project.outputs) != 1:
+        raise ValueError("Milestone 1 contracts cover one output expression")
+    _, impl_expr = impl_project.outputs[0]
     params = _params(project)
+    _impl_plan, plan = aligned_plans(impl_expr, expr)
     lines = [
         "from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌",
         "from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ, negsuc",
@@ -814,11 +825,25 @@ def generate_specs(project: Project) -> str:
         "from std.Bool use cond",
         "",
     ]
-    emitter = _Spec(params)
+    emitter = _Spec(params, plan)
     null_name, val_name, over_name = emitter.emit(expr)
     lines.extend(emitter.lines)
+    if emitter.next_id != len(plan.nodes):
+        raise RuntimeError("spec numbering drifted from the helper plan")
     result_ty = _result_type(expr.dtype)
     lines.append("")
+    for node in plan.extra_helpers():
+        ident = plan.ident(node.index)
+        helper_ty = _result_type(node.expr.dtype)
+        lines.append(
+            f"abbrev pub {ident}_agrees : Result (Bool × {helper_ty}) ℕ → {params.types} → Type 0"
+        )
+        lines.append(f"{ident}_agrees result {params.names} =")
+        lines.append(f"    (({ident}_over {params.names}) → (result ≡ Err 1))")
+        lines.append(
+            f"    × ((¬ {ident}_over {params.names}) → (result ≡ Ok ({ident}_null {params.names}, {ident}_val {params.names})))"
+        )
+        lines.append("")
     lines.append(f"abbrev pub agrees : Result (Bool × {result_ty}) ℕ → {params.types} → Type 0")
     lines.append(f"agrees result {params.names} =")
     lines.append(f"    (({over_name} {params.names}) → (result ≡ Err 1))")
@@ -845,13 +870,14 @@ class _Params:
 
 
 class _Spec:
-    def __init__(self, params: _Params):
+    def __init__(self, params: _Params, plan: HelperPlan):
         self.params = params
+        self.plan = plan
         self.lines: list[str] = []
         self.next_id = 0
 
     def fresh(self) -> str:
-        name = f"e{self.next_id}"
+        name = self.plan.ident(self.next_id)
         self.next_id += 1
         return name
 
@@ -1084,13 +1110,30 @@ class _Spec:
             rest_null, rest_val, rest_over = f"{prefix}_null", f"{prefix}_val", f"{prefix}_over"
 
         self._abbrev(f"{ident}_null", tys, "Bool", binders, f"{rest_null} {binders}")
-        self._abbrev(f"{ident}_val", tys, val_ty, binders, f"{rest_val} {binders}")
+        self._abbrev(
+            f"{ident}_val",
+            tys,
+            val_ty,
+            binders,
+            f"cond ({ident}_null {binders}) ({_zero(expr.dtype)}) ({rest_val} {binders})",
+        )
         self._abbrev(f"{ident}_over", tys, "Type 0", binders, f"{rest_over} {binders}")
 
     def _abbrev(self, name: str, tys: str, result: str, binders: str, body: str) -> None:
-        self.lines.append(f"abbrev pub {name} : {tys} → {result}")
+        # Helper-root null/val/over stay opaque to callers. Everything inlined
+        # into a function stays `abbrev` so auto-prover and `run_batch` can see
+        # a ≤5-op cone without a handwritten unfolding line on every lemma.
+        keyword = "unfoldable pub" if self._opaque_root(name) else "abbrev pub"
+        self.lines.append(f"{keyword} {name} : {tys} → {result}")
         self.lines.append(f"{name} {binders} = {body}")
         self.lines.append("")
+
+    def _opaque_root(self, name: str) -> bool:
+        for index in self.plan.helper_indices:
+            ident = self.plan.ident(index)
+            if name in (f"{ident}_null", f"{ident}_val", f"{ident}_over"):
+                return True
+        return False
 
 
 def _params(project: Project) -> _Params:
@@ -1290,8 +1333,9 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
     return lines
 
 
-def generate_proofs(project: Project) -> str:
+def generate_proofs(project: Project, spec_project: Project | None = None) -> str:
     """Specialize the batch proof to this kernel's input loads and output width."""
+    spec_project = spec_project or project
     text = PROOFS
     load_for = {
         DataType.BOOL: "load_bool",
@@ -1301,39 +1345,38 @@ def generate_proofs(project: Project) -> str:
     for field in project.inputs:
         text = text.replace(f"load_i32-{field.name}_val", f"{load_for[field.dtype]}-{field.name}_val")
     out = project.outputs[0][1].dtype
-    if out is DataType.INT32:
-        return text
-    width = {DataType.BOOL: 1, DataType.INT64: 8}[out]
-    helpers, marker, tail = text.partition("pub row-width")
-    if not marker:
-        raise ValueError("batch proof is missing row-width")
-    batch = marker + tail
-    if out is DataType.BOOL:
-        batch = batch.replace("known.store_i32", "known.store_bool")
-        batch = batch.replace("known.at-store_i32-requires", "known.at-store_bool-requires")
-        batch = batch.replace("unfolding put_i32", "unfolding put_bool")
-        batch = batch.replace("put_i32 known.", "put_bool known.")
-        batch = batch.replace(
-            "known.loop-row.row * 4",
-            "known.loop-row.row",
-        )
-        batch = batch.replace(
-            "length (values_upto known.args.bytes.now known.loop-row.row) ≡ known.loop-row.row",
-            "length (values_upto known.args.bytes.now known.loop-row.row) ≡ known.loop-row.row * 1",
-        )
-        batch = batch.replace(
-            "row_bytes known.args.bytes.now known.loop-row.row ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1)",
-            "row_bytes known.args.bytes.now known.loop-row.row ≡ cond known.in-Ok.field-0.1 (1 ∷ []) (0 ∷ [])",
-        )
-        batch = batch.replace(
-            """pub row-width : (bytes : List ℕ) (row : ℕ) → length (row_bytes bytes row) ≡ 4
+    if out is not DataType.INT32:
+        width = {DataType.BOOL: 1, DataType.INT64: 8}[out]
+        helpers, marker, tail = text.partition("pub row-width")
+        if not marker:
+            raise ValueError("batch proof is missing row-width")
+        batch = marker + tail
+        if out is DataType.BOOL:
+            batch = batch.replace("known.store_i32", "known.store_bool")
+            batch = batch.replace("known.at-store_i32-requires", "known.at-store_bool-requires")
+            batch = batch.replace("unfolding put_i32", "unfolding put_bool")
+            batch = batch.replace("put_i32 known.", "put_bool known.")
+            batch = batch.replace(
+                "known.loop-row.row * 4",
+                "known.loop-row.row",
+            )
+            batch = batch.replace(
+                "length (values_upto known.args.bytes.now known.loop-row.row) ≡ known.loop-row.row",
+                "length (values_upto known.args.bytes.now known.loop-row.row) ≡ known.loop-row.row * 1",
+            )
+            batch = batch.replace(
+                "row_bytes known.args.bytes.now known.loop-row.row ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1)",
+                "row_bytes known.args.bytes.now known.loop-row.row ≡ cond known.in-Ok.field-0.1 (1 ∷ []) (0 ∷ [])",
+            )
+            batch = batch.replace(
+                """pub row-width : (bytes : List ℕ) (row : ℕ) → length (row_bytes bytes row) ≡ 4
 unfolding row_bytes little_endian
 row-width bytes row =
   let zero : ℕ = 0 in
   let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 4 = refl in
   let encoded : length (little_endian 4 (unsigned 32 (row_val bytes row))) ≡ 4 = refl in
   grind only (zeros, encoded)""",
-            """pub row-width : (bytes : List ℕ) (row : ℕ) → length (row_bytes bytes row) ≡ 1
+                """pub row-width : (bytes : List ℕ) (row : ℕ) → length (row_bytes bytes row) ≡ 1
 unfolding row_bytes
 row-width bytes row =
   let zero : ℕ = 0 in
@@ -1341,53 +1384,88 @@ row-width bytes row =
   let zeros : length (zero ∷ []) ≡ 1 = refl in
   let ones : length (one ∷ []) ≡ 1 = refl in
   grind only (zeros, ones)""",
-        )
-    else:
-        batch = batch.replace("known.store_i32", "known.store_i64")
-        batch = batch.replace("known.at-store_i32-requires", "known.at-store_i64-requires")
-        batch = batch.replace("unfolding put_i32", "unfolding put_i64")
-        batch = batch.replace("put_i32 known.", "put_i64 known.")
-        batch = batch.replace(
-            "little_endian 4 (unsigned 32 known.in-Ok.field-0.1)",
-            "little_endian 8 (unsigned 64 known.in-Ok.field-0.1)",
-        )
-        batch = batch.replace(
-            """  let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 4 = refl in
+            )
+        else:
+            batch = batch.replace("known.store_i32", "known.store_i64")
+            batch = batch.replace("known.at-store_i32-requires", "known.at-store_i64-requires")
+            batch = batch.replace("unfolding put_i32", "unfolding put_i64")
+            batch = batch.replace("put_i32 known.", "put_i64 known.")
+            batch = batch.replace(
+                "little_endian 4 (unsigned 32 known.in-Ok.field-0.1)",
+                "little_endian 8 (unsigned 64 known.in-Ok.field-0.1)",
+            )
+            batch = batch.replace(
+                """  let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 4 = refl in
   let encoded : length (little_endian 4 (unsigned 32 (row_val bytes row))) ≡ 4 = refl in""",
-            """  let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 8 = refl in
+                """  let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 8 = refl in
   let encoded : length (little_endian 8 (unsigned 64 (row_val bytes row))) ≡ 8 = refl in""",
+            )
+            batch = batch.replace("length (row_bytes bytes row) ≡ 4", "length (row_bytes bytes row) ≡ 8")
+        batch = batch.replace(" * 4", f" * {width}")
+        batch = batch.replace(") + 4", f") + {width}")
+        batch = batch.replace("rest + 4", f"rest + {width}")
+        batch = batch.replace("length chunk ≡ 4", f"length chunk ≡ {width}")
+        batch = batch.replace("(length prefix) chunk) (rest + 4)", f"(length prefix) chunk) (rest + {width})")
+        batch = batch.replace("drop-drop 4 ", f"drop-drop {width} ")
+        batch = batch.replace("drop-replicate 4 ", f"drop-replicate {width} ")
+        batch = batch.replace("length prefix + 4", f"length prefix + {width}")
+        batch = batch.replace(
+            f"length (row_bytes known.args.bytes.now known.loop-row.row) ≡ 4",
+            f"length (row_bytes known.args.bytes.now known.loop-row.row) ≡ {width}",
         )
-        batch = batch.replace("length (row_bytes bytes row) ≡ 4", "length (row_bytes bytes row) ≡ 8")
-    batch = batch.replace(" * 4", f" * {width}")
-    batch = batch.replace(") + 4", f") + {width}")
-    batch = batch.replace("rest + 4", f"rest + {width}")
-    batch = batch.replace("length chunk ≡ 4", f"length chunk ≡ {width}")
-    batch = batch.replace("(length prefix) chunk) (rest + 4)", f"(length prefix) chunk) (rest + {width})")
-    batch = batch.replace("drop-drop 4 ", f"drop-drop {width} ")
-    batch = batch.replace("drop-replicate 4 ", f"drop-replicate {width} ")
-    batch = batch.replace("length prefix + 4", f"length prefix + {width}")
-    batch = batch.replace(
-        f"length (row_bytes known.args.bytes.now known.loop-row.row) ≡ 4",
-        f"length (row_bytes known.args.bytes.now known.loop-row.row) ≡ {width}",
+        text = helpers + batch
+    impl_expr = project.outputs[0][1]
+    spec_expr = spec_project.outputs[0][1]
+    plan, spec_plan = aligned_plans(impl_expr, spec_expr)
+    helper_goals: list[str] = []
+    for node in plan.extra_helpers():
+        fn = plan.helper_fn(node.index)
+        helper_goals.extend([f"{fn}-returns-goal", f"{fn}-returns-then-overflow-goal"])
+        helper_goals.extend(_err_goal_names(fn, plan.helper_call_count(node.index)))
+    if helper_goals:
+        text = text.replace(
+            "    eval_row-returns-goal, eval_row-returns-then-overflow-goal, load_i32-returns-goal,",
+            "    eval_row-returns-goal, eval_row-returns-then-overflow-goal, "
+            + ", ".join(helper_goals)
+            + ", load_i32-returns-goal,",
+        )
+    spec_names = all_expression_spec_names(spec_plan)
+    text = text.replace(
+        "    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,",
+        "    "
+        + ", ".join(spec_names)
+        + ",\n    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,",
     )
-    text = helpers + batch
-    if out is DataType.BOOL:
-        text = text.replace(
-            "    load_i32-returns-goal, load_i64-returns-goal, read_u32-returns-goal,",
-            "    eval_row-returns-goal, load_i32-returns-goal, load_i64-returns-goal, read_u32-returns-goal,",
-        )
-        text = text.replace(
-            "    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,",
-            "    agrees, batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes,\n"
-            "    e0_null, e0_over, e0_skip, e0_val, e1_null, e1_over, e1_val, e2_null, e2_over, e2_val,\n"
-            "    i32_at, i64_at, le32, le64,",
-        )
-        text += """
-pub eval_row-returns {𝓁} : eval_row-returns-goal {𝓁}
-unfolding agrees e0_null e0_val e0_over e0_skip e1_null e1_val e1_over e2_null e2_val e2_over
-eval_row-returns known = grind
-"""
+    text += _returns_proofs(plan, spec_plan)
     return text
+
+
+def _err_goal_names(fn: str, n_calls: int) -> list[str]:
+    names = []
+    for index in range(n_calls):
+        suffix = "returns-in-Err" if index == 0 else f"returns-in-Err-{index + 1}"
+        names.append(f"{fn}-{suffix}-goal")
+    return names
+
+
+def _returns_proofs(plan: HelperPlan, spec_plan: HelperPlan | None = None) -> str:
+    """Open only the inlined cone of each helper so grind stays under five ops."""
+    chunks = ["\n"]
+
+    def emit(fn: str, root_index: int, err_calls: int = 0) -> None:
+        opened = " ".join(unfolding_names(plan, root_index, spec_plan=spec_plan))
+        suffixes = ["returns", "returns-then-overflow"]
+        for index in range(err_calls):
+            suffixes.append("returns-in-Err" if index == 0 else f"returns-in-Err-{index + 1}")
+        for suffix in suffixes:
+            chunks.append(f"pub {fn}-{suffix} {{𝓁}} : {fn}-{suffix}-goal {{𝓁}}\n")
+            chunks.append(f"unfolding {opened}\n")
+            chunks.append(f"{fn}-{suffix} known = grind\n\n")
+
+    for node in plan.extra_helpers():
+        emit(plan.helper_fn(node.index), node.index, plan.helper_call_count(node.index))
+    emit("eval_row", 0)
+    return "".join(chunks)
 
 
 def generate_invariants(project: Project | None = None) -> str:
