@@ -36,29 +36,27 @@ On ANSI overflow it returns the overflow encoding. `main` still reads and
 writes files with unconfined `std::fs`, so the functional batch contract
 sits on `run_batch`.
 
-`run_batch` now loads integer values through a 4-byte or 8-byte window and
-`from_le_bytes`, allocates the output buffer once at `nrows * width`, and
-writes each row with an indexed store. BOOL values stay one byte. The
+`run_batch` allocates one `RSO1` buffer, writes the header into it, and
+stores each validity bit and value directly into that buffer. Loads and
+stores use `get_unchecked`, `get_unchecked_mut`, `split_at_unchecked`, and
+`split_at_mut_unchecked`. Those calls keep a `requires` bound and, in this
+Rust-dialect module, do not emit the dialect's panicking bounds check. The
 `eval_row` and `run_batch` contracts were not weakened.
 
 Proved builds under `rattle verdict -O3` produced static-PIE executables for
 the INT32 ANSI add kernel, the Milestone 1 CASE kernel, BOOL AND, BOOL OR,
-INT64 ANSI add, and INT64 legacy add. The CASE kernel matched the fused C
-baseline on 200,000 rows and on 1,000,000 rows. The BOOL and INT64 kernels
-matched Spark on NULLs, the nine three-valued AND/OR combinations, INT64
-boundary values, ANSI overflow, and legacy wrapping.
+INT64 ANSI add, and INT64 legacy add. All six matched local Spark 4.3.0 and
+fused C on 200,000 rows and on 1,000,000 rows.
 
-The AND contract now matches Spark three-valued logic: `NULL AND FALSE` is
-FALSE, and `NULL AND NULL` is NULL. The earlier AND formula disagreed with
-the generated kernel on those rows. The CASE kernel was reproved against
-the corrected formula.
+The AND contract matches Spark three-valued logic: `NULL AND FALSE` is
+FALSE, and `NULL AND NULL` is NULL.
 
 ## What was measured
 
-Unit and differential tests: the evaluator, optimizer, codegen, Spark
-extraction, and differential suite passed, including the new BOOL and
-INT64 cases. The Catalyst-vs-IR checker and the adversarial gate run
-without Spark and without Rattle. Reproduction:
+Unit and differential tests passed, including the BOOL and INT64 cases.
+The six proved kernels also matched Spark and fused C on the 200,000-row
+and 1,000,000-row batches. The Catalyst-vs-IR checker and the adversarial
+gate run without Spark and without Rattle. Reproduction:
 
 ```
 PYTHONPATH=. python3 -m rattle_spark.check
@@ -90,34 +88,40 @@ On this VM:
 | INT64 legacy add | 5.693 s |
 
 File-to-file medians of 9 repeats, same batch files, after one warmup.
-`before` is the previous proved CASE kernel. `after` is the widened,
-preallocated kernel. Both matched fused C byte for byte.
+`ebe6dfc6` is the previous proved CASE kernel. `proved` is the kernel that
+writes the `RSO1` buffer with unchecked accesses.
 
-| Batch | Copy | Fused C `-O3 -march=native` | Before | After |
+| Batch | Copy | Fused C `-O3 -march=native` | `ebe6dfc6` | Proved |
 |---|---|---|---|---|
-| 200,000 rows, `/dev/shm` | 0.00166 s | 0.00210 s | 0.00247 s | 0.00225 s |
-| 200,000 rows, disk | 0.00359 s | 0.00310 s | 0.00354 s | 0.00337 s |
-| 1,000,000 rows, `/dev/shm` | 0.00635 s | 0.00873 s | 0.01137 s | 0.01104 s |
-| 1,000,000 rows, disk | 0.01335 s | 0.01187 s | 0.01362 s | 0.01331 s |
+| 200,000 rows, `/dev/shm` | 0.00158 s | 0.00203 s | 0.00227 s | 0.00183 s |
+| 200,000 rows, disk | 0.00237 s | 0.00221 s | 0.00293 s | 0.00290 s |
+| 1,000,000 rows, `/dev/shm` | 0.00599 s | 0.00828 s | 0.01026 s | 0.00844 s |
+| 1,000,000 rows, disk | 0.01306 s | 0.01058 s | 0.01326 s | 0.01100 s |
 
 The same CASE query on the same materialized columns:
 
 | Rows | PyArrow | Spark `collect` |
 |---|---|---|
-| 200,000 | 0.00392 s | 0.51343 s |
-| 1,000,000 | 0.01635 s | 1.98334 s |
+| 200,000 | 0.00458 s | 0.36908 s |
+| 1,000,000 | 0.02149 s | 1.87557 s |
 
 PyArrow times the expression on an already materialized Arrow table. Spark
 `collect` includes Spark SQL execution and result collection. The kernel
 times are file to file.
 
 A direct CLI proved compile of the CASE kernel, using library theorems and
-checked logic that were already built, took 8.81 s. Contracts took 0.89 s,
-the theorem took 4.35 s, bodies took 0.02 s, and the verdict took 3.56 s.
+checked logic that were already built, took 5.261 s. The theorem took
+1.971 s and the verdict took 2.602 s.
 
-The verdict assembly of the new CASE kernel uses 32-bit indexed loads and
-stores. The row loop still checks bounds on every row. The finished value
-buffer is still copied into the `RSO1` encoding.
+The verdict assembly of `kernel::main` contains no `core::panicking::abort`
+call. In the CASE row loop, validity bytes and INT32 values are loaded with
+plain indexed loads, and the result is stored with `or` into the validity
+byte and `mov` into the value slot of the same buffer. The only compare that
+closes the loop is the row index against `nrows`. The BOOL AND loop and the
+INT64 ANSI add loop have the same shape: unchecked loads and stores, then
+the row-count compare. After the loop, `main` writes that buffer. The
+earlier kernel's per-row length compares, which jumped to panic stubs, are
+gone.
 
 ## What was formally established
 
@@ -136,11 +140,10 @@ specification.
 - Negative checks: flipping the BOOL AND output byte, leaving a BOOL OR
   validity bit clear, replacing an INT64 ANSI output value with zero, and
   leaving an INT64 legacy validity bit clear each made `rattle theorem`
-  reject the kernel. Earlier INT32 mutations remain rejected cases. On
-  the extractor, mutating `>` to `>=`, rewriting integer compares as
-  unsigned, or dropping `b < 50` each made the Catalyst-vs-IR checker
-  emit a concrete witness (`a = 100`, a negative row, and
-  `a = 101, b = 50`).
+  reject the kernel. On the extractor, mutating `>` to `>=`, rewriting
+  integer compares as unsigned, or dropping `b < 50` each made the
+  Catalyst-vs-IR checker emit a concrete witness (`a = 100`, a negative
+  row, and `a = 101, b = 50`).
 - Track B re-ran `rattle verdict -O3` (`rattle-run --proved --release`)
   with specs generated from the pre-optimization IR. All six Milestone 1
   kernels still proved as static-PIE executables.
@@ -169,14 +172,14 @@ specification.
 - `std::os::linux::mmap` is not available.
 - Parquet/Snappy failed to load in this Spark environment, so the benchmark
   used a cached temporary view.
-- The wider loads and the preallocated buffer narrowed the gap to fused C.
-  They did not close it. On 1,000,000 `/dev/shm` rows the proved kernel took
-  0.01104 s and fused C took 0.00873 s.
+- On 200,000 disk rows the new proved kernel took 0.00290 s and the
+  `ebe6dfc6` kernel took 0.00293 s. Removing the per-row checks did not
+  change that file-to-file time. Fused C took 0.00221 s on the same files.
 - The previous AND contract was wrong for `NULL AND FALSE` and `NULL AND
   NULL`. The generated kernel already matched Spark. The contract was
   corrected and the affected kernels were reproved.
-- Track B did not rerun the 200k/1M-row kernel sweeps. Those numbers are
-  unchanged from the previous pass.
+- Track B did not rerun the 200k/1M-row kernel sweeps. The file-to-file
+  numbers above are from the unchecked-RSO1 pass on `main`.
 
 ## What remains unproven
 
@@ -197,9 +200,10 @@ specification.
 
 ## What the next highest-value experiment is
 
-Keep both contracts and remove the remaining per-row work that the verdict
-assembly still performs: the bounds checks inside the row loop, and the copy
-from the value buffer into the `RSO1` encoding. On 1,000,000 rows that
-kernel is still about 0.0023 s behind fused C on the same `/dev/shm` files.
-The next measurement should show whether writing the encoded result in place
-moves the proved kernel to the C time.
+Split the new CASE kernel's file-to-file time into read, row loop, and
+write, and compare that row-loop time with fused C on the same buffers.
+On 1,000,000 `/dev/shm` rows the proved kernel took 0.00844 s and fused C
+took 0.00828 s. On 200,000 disk rows the proved kernel stayed at 0.00290 s
+while fused C took 0.00221 s. The assembly no longer shows per-row bounds
+checks or a second encoding copy, so the next measurement should show
+whether the remaining gap is the row loop or the file I/O around it.
