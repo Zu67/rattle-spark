@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 import struct
 from typing import Sequence
 
@@ -86,6 +87,39 @@ def encode_input(fields: Sequence[Field], columns: Sequence[Sequence[SqlValue]])
     return bytes(out)
 
 
+def decode_input(payload: bytes) -> tuple[int, list[tuple[DataType, list[SqlValue]]]]:
+    """Decode an RSK1 batch. Used by fixture tests, not by the compute kernel."""
+    if len(payload) < 12 or payload[:4] != b"RSK1":
+        raise ValueError("bad kernel input header")
+    nrows, ncols = struct.unpack_from("<II", payload, 4)
+    at = 12
+    vlen = (nrows + 7) // 8
+    columns: list[tuple[DataType, list[SqlValue]]] = []
+    for _ in range(ncols):
+        if at >= len(payload):
+            raise ValueError("truncated RSK1 column")
+        dtype = CODE_TYPE[payload[at]]
+        at += 1
+        validity = payload[at : at + vlen]
+        at += vlen
+        width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[dtype]
+        values_at = at
+        at += nrows * width
+        values: list[SqlValue] = []
+        for i in range(nrows):
+            valid = (validity[i // 8] >> (i % 8)) & 1
+            offset = values_at + i * width
+            if dtype is DataType.BOOL:
+                value: SqlValue = bool(payload[offset])
+            elif dtype is DataType.INT32:
+                value = struct.unpack_from("<i", payload, offset)[0]
+            else:
+                value = struct.unpack_from("<q", payload, offset)[0]
+            values.append(value if valid else None)
+        columns.append((dtype, values))
+    return nrows, columns
+
+
 def decode_output(payload: bytes) -> tuple[int, DataType | None, list[SqlValue]]:
     if len(payload) < 12 or payload[:4] != b"RSO1":
         raise ValueError("bad kernel output header")
@@ -124,14 +158,12 @@ def _validity(column: Sequence[SqlValue]) -> bytes:
 
 
 def _values(dtype: DataType, column: Sequence[SqlValue]) -> bytes:
-    out = bytearray()
-    for value in column:
-        if dtype is DataType.BOOL:
-            out.append(1 if value else 0)
-        elif dtype is DataType.INT32:
-            out.extend(struct.pack("<i", 0 if value is None else int(value)))
-        elif dtype is DataType.INT64:
-            out.extend(struct.pack("<q", 0 if value is None else int(value)))
-        else:
-            raise ValueError(dtype)
-    return bytes(out)
+    if dtype is DataType.BOOL:
+        return bytes(1 if value else 0 for value in column)
+    if dtype is DataType.INT32:
+        packed = array.array("i", (0 if value is None else int(value) for value in column))
+        return packed.tobytes()
+    if dtype is DataType.INT64:
+        packed = array.array("q", (0 if value is None else int(value) for value in column))
+        return packed.tobytes()
+    raise ValueError(dtype)

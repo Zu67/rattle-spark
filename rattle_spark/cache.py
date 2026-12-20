@@ -29,8 +29,20 @@ class CacheEntry:
         return self.directory / "kernel"
 
     @property
+    def shared_object(self) -> Path:
+        return self.directory / "kernel.so"
+
+    @property
     def source(self) -> Path:
         return self.directory / "main.rt"
+
+    @property
+    def library_source(self) -> Path:
+        return self.directory / "lib.rt"
+
+    @property
+    def abi(self) -> Path:
+        return self.directory / "abi.json"
 
     @property
     def meta(self) -> Path:
@@ -38,6 +50,14 @@ class CacheEntry:
 
     def valid(self) -> bool:
         return self.binary.is_file() and self.meta.is_file() and self.source.is_file()
+
+    def valid_library(self) -> bool:
+        return (
+            self.shared_object.is_file()
+            and self.meta.is_file()
+            and self.library_source.is_file()
+            and self.abi.is_file()
+        )
 
 
 class KernelCache:
@@ -53,3 +73,7 @@ class KernelCache:
     def lookup(self, key: str) -> CacheEntry | None:
         entry = self.entry(key)
         return entry if entry.valid() else None
+
+    def lookup_library(self, key: str) -> CacheEntry | None:
+        entry = self.entry(key)
+        return entry if entry.valid_library() else None
