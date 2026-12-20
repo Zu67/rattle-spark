@@ -75,9 +75,12 @@ actually accepted that binary under `rattle verdict`.
 The in-process C-ABI harness (`rattle_spark.abi.ArrowHarness`) loads that
 unproved `.so` through ctypes and passes Arrow/NumPy validity and value
 buffer pointers into `rattle_run_buffers`. Compute then runs on memory
-buffers and does not encode `RSK1` or decode `RSO1`. That path is for
-timing and differential tests. Verified execution remains the static-PIE
-produced by `rattle verdict -O3`.
+buffers and does not encode `RSK1` or decode `RSO1`. Output is a zero-copy
+`pyarrow.Array.from_buffers` / NumPy view of those buffers; the Python
+`values` list is lazy. That path is for timing and differential tests.
+Verified execution remains the static-PIE produced by `rattle verdict -O3`.
+See `docs/c-abi-proof-bridge.md` for the later persistent-worker / C-ABI
+proof bridge. It does not make the `.so` a verdict artifact.
 
 `compile_library(..., proved=True)` is rejected in Python. The two
 artifacts use separate cache keys, separate source files (`main.rt` vs

@@ -14,6 +14,7 @@ This is research software. It is not production ready.
 - `docs/milestone-1-report.md` — measured results for the vertical slice
 - `docs/superopt-report.md` — verified superoptimization search vs `-static` scalar and AVX2 C
 - `docs/track-c-report.md` — binary fixtures and in-process C-ABI harness
+- `docs/c-abi-proof-bridge.md` — zero-copy Arrow decode and the unproved `.so` proof boundary
 - `docs/helpers-5op.md` — 5-op helpers and opaque `unfoldable pub` specs
 - `rattle_spark/` — extractor, IR, optimizer, contract generator, cache, Spark driver, C-ABI harness
 - `experiments/phase_zero/` — reproducible Phase Zero probes
@@ -92,9 +93,11 @@ PYTHONPATH=. python3 benchmarks/run_track_c.py --rows 200000 --repeats 5
 ```
 
 `run_track_c.py` times Python `RSK1` encoding against fixture reuse and the
-in-process unproved `.so`. Pass `--proved-pie` only when a Rattle execroot
-with library theorems is available; that flag compiles the static-PIE with
-`rattle verdict -O3` and never applies a verdict to the `.so`.
+in-process unproved `.so`. `benchmarks/run_f029.py` times end-to-end
+`run_arrow` / `run_numpy` against the historical Python `unpack_values`
+loop (seed `12345`, interleaved). Pass `--proved-pie` only when a Rattle
+execroot with library theorems is available; that flag compiles the
+static-PIE with `rattle verdict -O3` and never applies a verdict to the `.so`.
 
 Verified superoptimization search (variants A–D, `rattle verdict -O3`, Pillar 5
 benches vs fused C on `/dev/shm`, seed `12345`):

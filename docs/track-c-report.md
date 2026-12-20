@@ -20,10 +20,14 @@ std `.rtb` artifacts, then `rattle link --unproved --image`.
 `compile_library(..., proved=True)` is rejected. Python ctypes
 (`ArrowHarness`) passes LSB-first validity bitmaps and typed value pointers,
 including NumPy/Arrow buffer addresses, so compute runs on memory buffers
-without encoding `RSK1` or decoding `RSO1`. Non-zero PyArrow `column.offset`
+without encoding `RSK1` or decoding `RSO1`. Output is a zero-copy
+`pyarrow.Array.from_buffers` / NumPy view (F-029); the Python `values` list
+is lazy. Non-zero PyArrow `column.offset`
 is materialized to offset 0. Empty batches (`nrows == 0`) return without a
-native call. `run_numpy` rejects unequal input lengths.
-`validity_from_mask` packs LSB-first bitmaps with `np.packbits(bitorder="little")`.
+native call. `run_numpy` rejects unequal input lengths and mismatched
+dtypes. `run_arrow_table` rejects mismatched `column.type` and short or
+misaligned buffers. `validity_from_mask` packs LSB-first bitmaps with
+`np.packbits(bitorder="little")`.
 
 Edge-case differential tests on that harness matched the reference evaluator
 for INT32/INT64 negatives and `MIN`/`MAX`, NULL validity bits, three-valued
@@ -61,6 +65,21 @@ NumPy buffers. It does not include Python list construction, `RSK1` encode, or
 `RSO1` decode. Fixture reuse is a disk read of the cached batch. Whole-program
 O3 with the real ~11% NULL mask is 0.798 ms. An earlier 0.314 ms figure used
 the broken bitmap and is not a valid CASE timing.
+
+F-029 (this VM, seed `12345`, interleaved `run_arrow` / `run_numpy`, CASE
+mask). End-to-end includes the zero-copy Arrow/NumPy wrap and does **not**
+materialize a Python `values` list. The `.so` remains `unproved-so`.
+
+| Path | 200k before | 200k after | 1M after |
+|---|---|---|---|
+| Python `unpack_values` loop | 32.4 ms | 40.0 ms (oracle only) | 205.5 ms (oracle only) |
+| `run_numpy` end-to-end | 41.7 ms | **0.877 ms** | **4.11 ms** |
+| `run_arrow` end-to-end | 34.3 ms | **1.05 ms** | **5.05 ms** |
+| Native `rattle_run_buffers` | 0.838 ms | 0.769 ms | 3.87 ms |
+
+The ~32–42 ms Python unpack tax is off the timed path. Remaining e2e cost is
+the kernel plus `from_buffers` / pointer setup. See
+`docs/c-abi-proof-bridge.md` and `experiments/f029/timings.json`.
 
 The `.so` compile of the CASE library took 0.342 s. That library was not
 passed to `rattle verdict`.
@@ -103,9 +122,10 @@ Assurance is not uniform.
 
 ## What the next highest-value experiment is
 
-Keep the two artifacts separate. On the unproved `.so`, measure whether
-writing Arrow C Data Interface structs (not just raw buffers) and skipping
-the Python `unpack_values` decode closes the remaining gap to fused C. On the
-proved static-PIE, keep removing per-row work inside `run_batch` as the
-Milestone 1 note already recommended. Do not feed the `.so` to
-`rattle verdict` unless Rattle starts accepting exported C functions.
+F-029 skipped the Python `unpack_values` decode on the unproved `.so` by
+returning zero-copy Arrow/NumPy views. The remaining host-side gap is the
+Arrow C Data Interface struct itself and sliced-offset materialization.
+On the proved static-PIE, keep removing per-row work inside `run_batch`.
+Do not feed the `.so` to `rattle verdict` unless Rattle starts accepting
+exported C functions. The later persistent verified worker / C-ABI proof
+bridge is outlined in `docs/c-abi-proof-bridge.md`.
