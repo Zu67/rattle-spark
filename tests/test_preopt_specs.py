@@ -43,8 +43,8 @@ class PreoptSpecsTests(unittest.TestCase):
         post = optimize(pre).project
         self.assertNotEqual(pre.canonical(), post.canonical())
         source, specs, _proofs, _inv = contract_bundle(post, spec_project=pre)
-        self.assertEqual(specs, generate_specs(pre))
-        self.assertEqual(source, generate_program(post))
+        self.assertEqual(specs, generate_specs(pre, impl_project=post))
+        self.assertEqual(source, generate_program(post, spec_project=pre))
         self.assertNotEqual(specs, generate_specs(post))
         # Optimized kernel dropped the overflowing THEN; the spec still
         # describes the original CASE, so a buggy fold cannot hide in both.

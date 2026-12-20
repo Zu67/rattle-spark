@@ -37,26 +37,60 @@ def kernel_key(project: Project, proved: bool, spec_project: Project | None = No
             "spec_canonical": spec_project.canonical(),
             "proved": proved,
             "rattle": _rattle_id(),
-            "compiler": "rattle-spark-0.1.2",
+            "compiler": "rattle-spark-0.1.5",
         }
     )
 
 
 def contract_bundle(project: Project, spec_project: Project | None = None) -> tuple[str, str, str, str]:
-    """Kernel source from the implementation IR; AnTT specs from pre-opt IR.
+    """Kernel body from the implementation IR; root AnTT spec from pre-opt IR.
 
-    Translation validation: optimizer rewrites may change the kernel body,
-    but they cannot change the spec they are proved against. A shared
-    spec+impl bug therefore cannot pass `rattle theorem`.
+    Helper contracts are bound to the body tree by structural identity in the
+    pre-opt spec tree (F-025). `agrees` / `batch_agrees` stay on the original
+    pre-optimization expression so an optimizer rewrite cannot hide in both
+    spec and impl.
     """
     from rattle_spark.specs import generate_invariants, generate_proofs, generate_specs
 
     spec_project = spec_project or project
-    source_text = generate_program(project)
-    specs_text = generate_specs(spec_project)
-    proofs_text = generate_proofs(project)
+    source_text = generate_program(project, spec_project=spec_project)
+    specs_text = generate_specs(spec_project, impl_project=project)
+    proofs_text = generate_proofs(project, spec_project=spec_project)
     invariants_text = generate_invariants(project)
     return source_text, specs_text, proofs_text, invariants_text
+
+
+def run_theorem(
+    project: Project,
+    source_text: str | None = None,
+    work: Path | None = None,
+    spec_project: Project | None = None,
+) -> tuple[bool, str, float]:
+    """Run `rattle theorem` (or `rattle-run --proved` if no execroot).
+
+    Used for fast kernel checks and negative mutation tests. A mutated body
+    that still type-checks should make theorem return non-zero.
+    """
+    spec_project = spec_project or project
+    bundle_source, specs_text, proofs_text, invariants_text = contract_bundle(
+        project, spec_project=spec_project
+    )
+    if source_text is None:
+        source_text = bundle_source
+    root_dir = work or Path("/tmp/rattle-spark-theorem")
+    root_dir.mkdir(parents=True, exist_ok=True)
+    key = kernel_key(project, proved=True, spec_project=spec_project)[:16]
+    entry = CacheEntry(key=key, directory=root_dir / key)
+    entry.directory.mkdir(parents=True, exist_ok=True)
+    (entry.directory / "specs").mkdir(exist_ok=True)
+    (entry.directory / "proofs").mkdir(exist_ok=True)
+    entry.source.write_text(source_text)
+    (entry.directory / "specs" / "Lib.antt").write_text(specs_text)
+    (entry.directory / "proofs" / "Lib.antt").write_text(proofs_text)
+    (entry.directory / "proofs" / "Invariants.antt").write_text(invariants_text)
+    if proof_execroot() is not None:
+        return _run_theorem_entry(entry)
+    return _run_theorem_rattle_run(entry)
 
 
 def compile_project(
@@ -241,6 +275,145 @@ def _run_rattle(cmd: list[str], cwd: Path) -> tuple[int, str, float]:
     return proc.returncode, proc.stdout + proc.stderr, time.perf_counter() - started
 
 
+def _run_theorem_entry(entry: CacheEntry) -> tuple[bool, str, float]:
+    """Contracts + theorem for an already-written cache entry."""
+    root = proof_execroot()
+    if root is None:
+        return False, "no proof execroot (library theorems / checked logic missing)", 0.0
+    lib = root / "bazel-out/k8-fastbuild/bin/external/rattle+"
+    source = entry.directory / "src"
+    source.mkdir(exist_ok=True)
+    main = source / "main.rt"
+    main.write_text(entry.source.read_text())
+    specs = entry.directory / "specs" / "Lib.antt"
+    proofs = entry.directory / "proofs" / "Lib.antt"
+    invariants = entry.directory / "proofs" / "Invariants.antt"
+    contracts = entry.directory / "kernel.contracts"
+    theorem = entry.directory / "kernel.theorem"
+    compiler = str(rattle_bin())
+    logs: list[str] = []
+    started = time.perf_counter()
+
+    contracts_cmd = [
+        compiler,
+        "contracts",
+        "--crate-name",
+        "kernel",
+        "--library-crates",
+        ",".join(LIBRARY_CRATES),
+        "--output",
+        str(contracts),
+        "--threads",
+        "4",
+        "--logic-hashes",
+        str(lib / "bazel/logic.hashes"),
+        *_logic_args(root, linux_host=False),
+        "--checked-logic",
+        str(lib / "bazel/checked_logic"),
+        "--interface",
+        str(lib / "library/core/core.rti"),
+        "--interface",
+        str(lib / "library/std/std.rti"),
+    ]
+    for crate in LIBRARY_CRATES:
+        contracts_cmd.extend(["--contracts", str(lib / "library" / crate / f"{crate}.contracts")])
+    contracts_cmd.extend(["--antt", f"Lib.antt={specs}", "--untracked", str(main)])
+    code, log, _ = _run_rattle(contracts_cmd, root)
+    logs.append(log)
+    if code != 0:
+        return False, "".join(logs), time.perf_counter() - started
+
+    theorem_cmd = [
+        compiler,
+        "theorem",
+        "--crate-name",
+        "kernel",
+        "--output",
+        str(theorem),
+        "--threads",
+        "4",
+        "--logic-hashes",
+        str(lib / "bazel/logic.hashes"),
+        *_logic_args(root, linux_host=False),
+        "--checked-logic",
+        str(lib / "bazel/checked_logic"),
+        "--interface",
+        str(lib / "library/core/core.rti"),
+        "--interface",
+        str(lib / "library/std/std.rti"),
+    ]
+    for crate in LIBRARY_CRATES:
+        theorem_cmd.extend(["--contracts", str(lib / "library" / crate / f"{crate}.contracts")])
+    theorem_cmd.extend(
+        [
+            "--antt",
+            f"Lib.antt={proofs}",
+            "--antt",
+            f"Invariants.antt={invariants}",
+            "--spec",
+            f"Lib.antt={specs}",
+            "--untracked",
+            str(main),
+        ]
+    )
+    code, log, _ = _run_rattle(theorem_cmd, root)
+    logs.append(log)
+    ok = code == 0 and theorem.is_file()
+    return ok, "".join(logs), time.perf_counter() - started
+
+
+def _rattle_run_home() -> Path | None:
+    env = os.environ.get("RATTLE_HOME")
+    candidates = []
+    if env:
+        candidates.append(Path(env))
+    candidates.extend(
+        [
+            Path.home() / ".rattle",
+            Path("/tmp/rattleup/rattle-x86_64-linux"),
+        ]
+    )
+    for path in candidates:
+        if (path / "bin" / "rattle-run").is_file() and (path / "bin" / "rattle").is_file():
+            return path
+    return None
+
+
+def _run_theorem_rattle_run(entry: CacheEntry) -> tuple[bool, str, float]:
+    """Fall back to `rattle-run --proved --release --build-only`.
+
+    That command includes `rattle theorem`. Used when no Bazel execroot is
+    present. A mutated body should make it return non-zero.
+    """
+    home = _rattle_run_home()
+    if home is None:
+        return False, "no proof execroot and no rattle-run (set RATTLE_HOME or RATTLE_ROOT)", 0.0
+    crate = entry.directory
+    (crate / "src").mkdir(exist_ok=True)
+    (crate / "src" / "main.rt").write_text(entry.source.read_text())
+    binary = crate / "kernel"
+    started = time.perf_counter()
+    proc = subprocess.run(
+        [
+            str(home / "bin" / "rattle-run"),
+            "--proved",
+            "--release",
+            "--build-only",
+            "--name",
+            "kernel",
+            "-o",
+            str(binary),
+            str(crate),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RATTLE_HOME": str(home)},
+    )
+    log = proc.stdout + proc.stderr
+    ok = proc.returncode == 0 and binary.is_file()
+    return ok, log, time.perf_counter() - started
+
+
 def _direct_proved(entry: CacheEntry) -> CompileResult | None:
     """Prove and verdict the generated program with the Rattle CLI.
 
@@ -389,7 +562,11 @@ def _direct_proved(entry: CacheEntry) -> CompileResult | None:
     binary.chmod(0o755)
     # The CLI verdict writes the static-PIE executable. Record that success
     # beside it so a cache hit can require the same artifact Bazel produced.
-    (entry.directory / "kernel.verdict").write_text(
+    # A prior Bazel copy of `kernel.verdict` may be mode 0555.
+    marker = entry.directory / "kernel.verdict"
+    if marker.exists():
+        marker.chmod(0o644)
+    marker.write_text(
         "rattle verdict -O3\n"
         f"theorem_seconds={theorem_seconds:.3f}\n"
         f"verdict_seconds={verdict_seconds:.3f}\n"
@@ -438,7 +615,10 @@ def _bazel_proved(entry: CacheEntry) -> CompileResult | None:
         raise RuntimeError(f"proved Rattle build failed ({proc.returncode}):\n{log}")
     shutil.copy2(built, entry.binary)
     entry.binary.chmod(0o755)
-    shutil.copy2(verdict, entry.directory / "kernel.verdict")
+    marker = entry.directory / "kernel.verdict"
+    if marker.exists():
+        marker.chmod(0o644)
+    shutil.copy2(verdict, marker)
     # The verdict covers the static-PIE program, including the functional
     # contract on eval_row. Spark extraction, the file codec, and the Python
     # driver stay outside that proof.

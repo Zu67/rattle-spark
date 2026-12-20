@@ -14,11 +14,14 @@
 4. The reference evaluator defines the IR semantics.
 5. The optimizer applies rewrites with explicit applicability conditions.
 6. The code generator emits a specialized Rattle program from the optimized
-   IR. Full functional contracts (`specs.py` → `Lib.antt`) are generated
-   from the pre-optimization IR so an optimizer rewrite cannot introduce a
-   shared spec+impl bug that passes `rattle theorem`.
+   IR. Subtrees larger than five operators become helper functions.
+   Helper-root `eN_null` / `eN_val` / `eN_over` are `unfoldable pub`.
+   Helper contracts are bound to the kernel body by structural identity in
+   the pre-optimization spec tree (F-025). The top-level `eval_row` /
+   `run_batch` root spec (`agrees`) stays on the original pre-optimization
+   expression so an optimizer rewrite cannot introduce a shared spec+impl
+   bug that passes `rattle theorem`.
 7. Rattle compiles the program. An unproved build is the development path. A
-   proved build requires `rattle verdict` and fails if the verdict is missing.
 8. The driver materializes the input columns, encodes a columnar batch, runs
    the Rattle executable, and returns the output column to the caller.
 9. The compiled executable is stored in a persistent cache keyed by the

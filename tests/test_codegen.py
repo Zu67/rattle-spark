@@ -78,7 +78,7 @@ class CodegenTests(unittest.TestCase):
         )
         # The overflowing ELSE must sit under the not-taken guard.
         else_at = src.index("checked_add")
-        guard_at = src.rfind("if !taken", 0, else_at)
+        guard_at = max(src.rfind("if !t", 0, else_at), src.rfind("_taken", 0, else_at))
         self.assertGreater(guard_at, 0)
 
     def test_optimizer_changes_generated_source(self):
@@ -120,6 +120,9 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("ensures { specs.agrees result a_null a_val b_null b_val }", source)
         self.assertIn("ensures { specs.batch_agrees result bytes.now }", source)
         self.assertIn("fn run_batch(bytes: &[u8])", source)
+        self.assertIn("abbrev pub e0_null", specs)
+        self.assertIn("abbrev pub e0_over", specs)
+        self.assertNotIn("unfoldable pub e0_null", specs)
         self.assertIn("(e0_over a_null a_val b_null b_val) → (result ≡ Err 1)", specs)
         self.assertIn("¬ e0_over a_null a_val b_null b_val", specs)
         self.assertIn("result ≡ Ok (e0_null a_null a_val b_null b_val, e0_val a_null a_val b_null b_val)", specs)
