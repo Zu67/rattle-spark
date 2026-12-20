@@ -1,7 +1,7 @@
 """Rattle-Spark: compile supported Spark expressions to Rattle kernels."""
 
 __all__ = ["execute_sql", "explain_sql"]
-__version__ = "0.1.0"
+__version__ = "0.1.2"
 
 
 def __getattr__(name):

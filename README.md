@@ -13,11 +13,12 @@ This is research software. It is not production ready.
 - `docs/databricks-integration.md` — unmeasured Databricks and Photon constraints
 - `docs/milestone-1-report.md` — measured results for the vertical slice
 - `docs/superopt-report.md` — verified superoptimization search vs fused C
+- `docs/track-c-report.md` — binary fixtures and in-process C-ABI harness
 - `docs/helpers-5op.md` — 5-op helpers and opaque `unfoldable pub` specs
-- `rattle_spark/` — extractor, IR, optimizer, contract generator, cache, Spark driver
+- `rattle_spark/` — extractor, IR, optimizer, contract generator, cache, Spark driver, C-ABI harness
 - `experiments/phase_zero/` — reproducible Phase Zero probes
-- `benchmarks/` — Spark, PyArrow, fused C, and Rattle measurements
-- `tests/` — evaluator, optimizer, and differential tests
+- `benchmarks/` — Spark, PyArrow, fused C, Rattle, and Track C measurements
+- `tests/` — evaluator, optimizer, differential, fixture, and C-ABI tests
 
 ## Semantics
 
@@ -27,11 +28,13 @@ false. NULL validity bits are LSB-first.
 
 ## Proof boundary
 
-The verified execution path is a standalone static-PIE Rattle executable.
-The proved contract covers `eval_row` and `run_batch`. `main` uses unconfined
-file I/O. A shared library linked with `rattle link --unproved --image` can
-be called from C, Python, or Java, and it is not an end-to-end
-`rattle verdict` artifact.
+The verified execution path is a standalone static-PIE Rattle executable
+produced by `rattle verdict -O3`. The proved contract covers `eval_row` and
+`run_batch`. `main` uses unconfined file I/O. A shared library linked with
+`rattle link --unproved --image` can be called in-process from Python ctypes
+on Arrow or NumPy buffer pointers. That `.so` is not an end-to-end
+`rattle verdict` artifact: `rattle verdict --image` refuses exported C
+functions, and this repository will not claim otherwise.
 
 ## Toolchain
 
@@ -83,7 +86,13 @@ Differential Spark tests require PySpark and a built Rattle compiler.
 
 ```
 PYTHONPATH=. python3 benchmarks/run_milestone1.py
+PYTHONPATH=. python3 benchmarks/run_track_c.py --rows 200000 --repeats 5
 ```
+
+`run_track_c.py` times Python `RSK1` encoding against fixture reuse and the
+in-process unproved `.so`. Pass `--proved-pie` only when a Rattle execroot
+with library theorems is available; that flag compiles the static-PIE with
+`rattle verdict -O3` and never applies a verdict to the `.so`.
 
 Verified superoptimization search (variants A–D, `rattle verdict -O3`, Pillar 5
 benches vs fused C on `/dev/shm`, seed `12345`):

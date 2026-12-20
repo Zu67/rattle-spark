@@ -120,6 +120,8 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("ensures { specs.agrees result a_null a_val b_null b_val }", source)
         self.assertIn("ensures { specs.batch_agrees result bytes.now }", source)
         self.assertIn("fn run_batch(bytes: &[u8])", source)
+        self.assertIn("artifact: static-pie", source)
+        self.assertNotIn("rattle_run_buffers", source)
         self.assertIn("abbrev pub e0_null", specs)
         self.assertIn("abbrev pub e0_over", specs)
         self.assertNotIn("unfoldable pub e0_null", specs)
