@@ -37,15 +37,18 @@ Rattle proof boundary.
 
 A proved build first calls the Rattle CLI directly when an existing Bazel
 execroot already holds the library theorems and checked logic. If that
-execroot is missing, the build asks Bazel for `rattle_binary` with
-`o3 = True`. The verdict command measured on this machine includes `-O3` and
-`--bodies`. The resulting file is a static-PIE ELF. That verdict covers the
-MIR of that program, including the stated contracts on `eval_row` and
-`run_batch`. `main` uses unconfined file I/O, so it has no functional
-`ensures` clause. The verdict does not prove that Spark extraction or the
-optimizer match Spark SQL. Extraction is bounded-checked against a frozen
-Catalyst snapshot before compile. Optimizer preservation is the
-pre-optimization spec plus differential tests.
+execroot is missing, the build uses `rattle-run --proved --release`, which is
+`rattle verdict -O3` with library proofs, and only then asks Bazel for
+`rattle_binary` with `o3 = True`. The verdict command measured on this machine
+includes `-O3` and `--bodies`. The resulting file is a static-PIE ELF. That
+verdict covers the MIR of that program, including the stated contracts on
+`eval_row` and `run_batch`. `main` uses unconfined file I/O, so it has no
+functional `ensures` clause. The verdict does not prove that Spark extraction
+or the optimizer match Spark SQL. Extraction is bounded-checked against a
+frozen Catalyst snapshot before compile. Optimizer preservation is the
+pre-optimization spec plus differential tests. Superoptimization variants
+change only the generated body; `agrees` / `batch_agrees` stay on the frozen
+pre-optimization IR.
 
 ## Shared-library boundary
 

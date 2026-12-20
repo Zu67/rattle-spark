@@ -1,0 +1,893 @@
+{
+  "seed": 12345,
+  "trials": 5,
+  "repeats": 9,
+  "kernels": {
+    "milestone_case": {
+      "spec_fixed": true,
+      "variants": {
+        "A": {
+          "variant": "A",
+          "title": "baseline unchecked RSO1 row loop",
+          "kernel": "milestone_case",
+          "source_changed": false,
+          "spec_unchanged": true,
+          "proved": true,
+          "rejected": false,
+          "reason": "cache-hit",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 7.631,
+          "binary": ".rattle-cache/654cd999d049110b50bebc31a4ecad357dbaa04c74a766683c76c10da7fa26e1/kernel",
+          "attempts": 1,
+          "mutation_rejected": true,
+          "mutation_seconds": 6.318,
+          "mutation_log_tail": "stopped at its own limit of 4000000 steps (`steps n` at the end of a call of `grind` sets it, up to 12800000), so the goal may hold\n      the first search took no instance of `known.overflow_bytes.range-facts.1`, `known.eval_row.range-variants.Ok`, `known.ranges-loop-row.encoded-facts.1` (if the goal needs one, list it with its arguments)\n      these don't unfold here, and an `unfolding` line may name them: `replicate`, `RattleSpecs.ThisTarget.usize_bits`, `e14_over`, `e14_null`\n\nfound 2 errors\n"
+        },
+        "B": {
+          "variant": "B",
+          "title": "branchless / cmov-friendly CASE",
+          "kernel": "milestone_case",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": true,
+          "rejected": false,
+          "reason": "cache-hit",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 5.943,
+          "binary": ".rattle-cache/b436fd91ab022df6ab2f70b8a00ca2c5531afc438d07465958a0fc6ba5da5906/kernel",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        },
+        "C": {
+          "variant": "C",
+          "title": "8-row all-valid validity fast path",
+          "kernel": "milestone_case",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": false,
+          "rejected": true,
+          "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk, loop-i, loop-i-else-a_bits-eq255\n  --> /agent/repos/rattle-spark/.rattle-cache/b51e1c7d401100aa094162e3310fe6534e7b8c3fa1e4c4175eb84ee91d90da14/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 2.6123659250001765,
+          "binary": "",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        },
+        "D": {
+          "variant": "D",
+          "title": "unrolled branchless + chunked fast path",
+          "kernel": "milestone_case",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": false,
+          "rejected": true,
+          "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk\n  --> /agent/repos/rattle-spark/.rattle-cache/6bd2e08f56be7f259548d1857650642712958f39cebb4080878dd11cb856e7f3/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 3.821867680000196,
+          "binary": "",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        }
+      },
+      "winner": {
+        "variant": "A",
+        "mean_median": 0.007579224999999999,
+        "vs_c": {
+          "periodic_200000": {
+            "rattle": 0.00201053,
+            "fused_c_gcc": 0.00198482,
+            "delta_vs_fused_c_gcc": 0.013,
+            "fused_c_clang": 0.00200459,
+            "delta_vs_fused_c_clang": 0.003,
+            "simd_c_gcc": 0.0015595,
+            "delta_vs_simd_c_gcc": 0.2892,
+            "simd_c_clang": 0.00155641,
+            "delta_vs_simd_c_clang": 0.2918
+          },
+          "signed_random_null_200000": {
+            "rattle": 0.00317675,
+            "fused_c_gcc": 0.00303027,
+            "delta_vs_fused_c_gcc": 0.0483,
+            "fused_c_clang": 0.0031095,
+            "delta_vs_fused_c_clang": 0.0216,
+            "simd_c_gcc": 0.00158757,
+            "delta_vs_simd_c_gcc": 1.001,
+            "simd_c_clang": 0.00156524,
+            "delta_vs_simd_c_clang": 1.0296
+          },
+          "periodic_1000000": {
+            "rattle": 0.00931255,
+            "fused_c_gcc": 0.00880682,
+            "delta_vs_fused_c_gcc": 0.0574,
+            "fused_c_clang": 0.00859883,
+            "delta_vs_fused_c_clang": 0.083,
+            "simd_c_gcc": 0.00658226,
+            "delta_vs_simd_c_gcc": 0.4148,
+            "simd_c_clang": 0.00664536,
+            "delta_vs_simd_c_clang": 0.4014
+          },
+          "signed_random_null_1000000": {
+            "rattle": 0.01581707,
+            "fused_c_gcc": 0.01480232,
+            "delta_vs_fused_c_gcc": 0.0686,
+            "fused_c_clang": 0.01509551,
+            "delta_vs_fused_c_clang": 0.0478,
+            "simd_c_gcc": 0.00697479,
+            "delta_vs_simd_c_gcc": 1.2677,
+            "simd_c_clang": 0.0067796,
+            "delta_vs_simd_c_clang": 1.333
+          }
+        }
+      },
+      "equality": {
+        "ok": true,
+        "mismatches": []
+      },
+      "bench": {
+        "periodic_200000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00198482,
+            "min": 0.00185366,
+            "max": 0.00268391,
+            "split_median": {
+              "read": 0.00097256,
+              "loop": 0.00083532,
+              "write": 0.00039939
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00200459,
+            "min": 0.00188122,
+            "max": 0.00268837,
+            "split_median": {
+              "read": 0.00089324,
+              "loop": 0.00082162,
+              "write": 0.00032932
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.0015595,
+            "min": 0.00147354,
+            "max": 0.00211149,
+            "split_median": {
+              "read": 0.00109507,
+              "loop": 0.00054629,
+              "write": 0.00040892
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00155641,
+            "min": 0.00143832,
+            "max": 0.00265051,
+            "split_median": {
+              "read": 0.00069971,
+              "loop": 0.00033024,
+              "write": 0.00032048
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00201053,
+            "min": 0.00190207,
+            "max": 0.00279309
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.00304401,
+            "min": 0.00293298,
+            "max": 0.00425519
+          }
+        },
+        "signed_random_null_200000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00303027,
+            "min": 0.00290938,
+            "max": 0.00432365,
+            "split_median": {
+              "read": 0.00083386,
+              "loop": 0.00178762,
+              "write": 0.00031041
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.0031095,
+            "min": 0.0029924,
+            "max": 0.00351681,
+            "split_median": {
+              "read": 0.00068977,
+              "loop": 0.00186384,
+              "write": 0.00032597
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00158757,
+            "min": 0.00146329,
+            "max": 0.00204424,
+            "split_median": {
+              "read": 0.00074123,
+              "loop": 0.00029924,
+              "write": 0.00030122
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00156524,
+            "min": 0.00143963,
+            "max": 0.00209005,
+            "split_median": {
+              "read": 0.00090747,
+              "loop": 0.0004558,
+              "write": 0.00040773
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00317675,
+            "min": 0.00307228,
+            "max": 0.00419522
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.00472066,
+            "min": 0.00453775,
+            "max": 0.00717082
+          }
+        },
+        "periodic_1000000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00880682,
+            "min": 0.00818442,
+            "max": 0.01121875,
+            "split_median": {
+              "read": 0.00487494,
+              "loop": 0.00404126,
+              "write": 0.00181588
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00859883,
+            "min": 0.00811014,
+            "max": 0.01057177,
+            "split_median": {
+              "read": 0.00452221,
+              "loop": 0.00406046,
+              "write": 0.00178517
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00658226,
+            "min": 0.00619312,
+            "max": 0.00805665,
+            "split_median": {
+              "read": 0.00418575,
+              "loop": 0.00191018,
+              "write": 0.00177192
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00664536,
+            "min": 0.00614031,
+            "max": 0.00923947,
+            "split_median": {
+              "read": 0.00402039,
+              "loop": 0.00177154,
+              "write": 0.00173136
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00931255,
+            "min": 0.00886325,
+            "max": 0.01134565
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.01467279,
+            "min": 0.01397996,
+            "max": 0.01756386
+          }
+        },
+        "signed_random_null_1000000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.01480232,
+            "min": 0.01381959,
+            "max": 0.01939535,
+            "split_median": {
+              "read": 0.00456672,
+              "loop": 0.00871466,
+              "write": 0.00189783
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.01509551,
+            "min": 0.01426676,
+            "max": 0.02147265,
+            "split_median": {
+              "read": 0.00422601,
+              "loop": 0.00941673,
+              "write": 0.00180391
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00697479,
+            "min": 0.00633591,
+            "max": 0.01152329,
+            "split_median": {
+              "read": 0.0059138,
+              "loop": 0.00237283,
+              "write": 0.00191069
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.0067796,
+            "min": 0.0062676,
+            "max": 0.00997889,
+            "split_median": {
+              "read": 0.00408667,
+              "loop": 0.00174056,
+              "write": 0.00181776
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.01581707,
+            "min": 0.01497599,
+            "max": 0.02128063
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.02376564,
+            "min": 0.02271321,
+            "max": 0.03351319
+          }
+        }
+      },
+      "root_spec_sha256": "212d4b2309ad7a5f21c83e2537c9d1e5fce8710cae70323d07cb761d35d4df36",
+      "c_builds": {
+        "fused_c_gcc": {
+          "compiler": "gcc",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-lkywzt5r/milestone_case-gcc: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=43efb282ea677896fa57159cff87ff1dc8c4390e, for GNU/Linux 3.2.0, not stripped"
+        },
+        "fused_c_clang": {
+          "compiler": "clang",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-lkywzt5r/milestone_case-clang: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=949311eeefbddbea692730f9636523c33b0d86ae, for GNU/Linux 3.2.0, not stripped"
+        },
+        "simd_c_gcc": {
+          "compiler": "gcc",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-lkywzt5r/milestone_case-simd-gcc: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=08c8fada58a4489ffd43624858eae7d763b41f56, for GNU/Linux 3.2.0, not stripped"
+        },
+        "simd_c_clang": {
+          "compiler": "clang",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-lkywzt5r/milestone_case-simd-clang: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=9e37fec4c62745b67f220f0ec478f5e507880c46, for GNU/Linux 3.2.0, not stripped"
+        }
+      },
+      "startup_1row": {
+        "fused_c_gcc": {
+          "n": 50,
+          "median": 0.00027951,
+          "min": 0.00025742,
+          "max": 0.00053601,
+          "delta_vs_rattle": 7.451e-05
+        },
+        "fused_c_clang": {
+          "n": 50,
+          "median": 0.00027013,
+          "min": 0.0002582,
+          "max": 0.00044693,
+          "delta_vs_rattle": 6.513e-05
+        },
+        "simd_c_gcc": {
+          "n": 50,
+          "median": 0.00027629,
+          "min": 0.00025537,
+          "max": 0.00045744,
+          "delta_vs_rattle": 7.129e-05
+        },
+        "simd_c_clang": {
+          "n": 50,
+          "median": 0.00026547,
+          "min": 0.00025656,
+          "max": 0.00043956,
+          "delta_vs_rattle": 6.047e-05
+        },
+        "rattle_A": {
+          "n": 50,
+          "median": 0.000205,
+          "min": 0.0001667,
+          "max": 0.00038406,
+          "delta_vs_rattle": 0.0
+        },
+        "rattle_B": {
+          "n": 50,
+          "median": 0.00020798,
+          "min": 0.00016808,
+          "max": 0.00027728,
+          "delta_vs_rattle": 2.98e-06
+        }
+      },
+      "copy_median": {
+        "periodic_200000": 0.00072669,
+        "signed_random_null_200000": 0.00070934,
+        "periodic_1000000": 0.0036338,
+        "signed_random_null_1000000": 0.00356329
+      },
+      "mutation": {
+        "variant": "A",
+        "rejected": true,
+        "seconds": 6.318
+      }
+    },
+    "int32_ansi_add": {
+      "spec_fixed": true,
+      "variants": {
+        "A": {
+          "variant": "A",
+          "title": "baseline unchecked RSO1 row loop",
+          "kernel": "int32_ansi_add",
+          "source_changed": false,
+          "spec_unchanged": true,
+          "proved": true,
+          "rejected": false,
+          "reason": "cache-hit",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 5.992,
+          "binary": ".rattle-cache/55d9e961f93bb19f4bc91a48bd8a5016149d3b731305e05bf178dda7411f0f69/kernel",
+          "attempts": 1,
+          "mutation_rejected": true,
+          "mutation_seconds": 6.333,
+          "mutation_log_tail": "                              ^^^^^\n      `grind` stopped at its own limit of splits in one case, past which no list or tree is split, so the goal may hold\n      the first search took no instance of `known.overflow_bytes.range-facts.1`, `known.eval_row.range-variants.Ok`, `known.ranges-loop-row.encoded-facts.1` (if the goal needs one, list it with its arguments)\n      these don't unfold here, and an `unfolding` line may name them: `replicate`, `RattleSpecs.ThisTarget.usize_bits`\n\nfound 2 errors\n"
+        },
+        "B": {
+          "variant": "B",
+          "title": "branchless / cmov-friendly CASE",
+          "kernel": "int32_ansi_add",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": true,
+          "rejected": false,
+          "reason": "cache-hit",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 6.346,
+          "binary": ".rattle-cache/14bf124cbc869e25c1048366d25d2ee4f468c09f5a6f1d7ebb5872113956b38f/kernel",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        },
+        "C": {
+          "variant": "C",
+          "title": "8-row all-valid validity fast path",
+          "kernel": "int32_ansi_add",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": false,
+          "rejected": true,
+          "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk, loop-i, loop-i-else-a_bits-eq255\n  --> /agent/repos/rattle-spark/.rattle-cache/c4ee00b5b9f286be5b16155f01019674a94101ea52a9ab322351daed3bde34ab/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 2.4714302880001924,
+          "binary": "",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        },
+        "D": {
+          "variant": "D",
+          "title": "unrolled branchless + chunked fast path",
+          "kernel": "int32_ansi_add",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": false,
+          "rejected": true,
+          "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk\n  --> /agent/repos/rattle-spark/.rattle-cache/01344de2741edbc676145aa1e1d7299a10cb878771b288b68f6ac05e570f7da4/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 3.2070077729999866,
+          "binary": "",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        }
+      },
+      "winner": {
+        "variant": "A",
+        "mean_median": 0.005855625,
+        "vs_c": {
+          "periodic_200000": {
+            "rattle": 0.00185535,
+            "fused_c_gcc": 0.00188722,
+            "delta_vs_fused_c_gcc": -0.0169,
+            "fused_c_clang": 0.00185453,
+            "delta_vs_fused_c_clang": 0.0004,
+            "simd_c_gcc": 0.00168382,
+            "delta_vs_simd_c_gcc": 0.1019,
+            "simd_c_clang": 0.00169984,
+            "delta_vs_simd_c_clang": 0.0915
+          },
+          "signed_random_null_200000": {
+            "rattle": 0.00225331,
+            "fused_c_gcc": 0.00237169,
+            "delta_vs_fused_c_gcc": -0.0499,
+            "fused_c_clang": 0.00217913,
+            "delta_vs_fused_c_clang": 0.034,
+            "simd_c_gcc": 0.0016349,
+            "delta_vs_simd_c_gcc": 0.3783,
+            "simd_c_clang": 0.00166253,
+            "delta_vs_simd_c_clang": 0.3553
+          },
+          "periodic_1000000": {
+            "rattle": 0.00855446,
+            "fused_c_gcc": 0.00923378,
+            "delta_vs_fused_c_gcc": -0.0736,
+            "fused_c_clang": 0.00827334,
+            "delta_vs_fused_c_clang": 0.034,
+            "simd_c_gcc": 0.00800944,
+            "delta_vs_simd_c_gcc": 0.068,
+            "simd_c_clang": 0.00722173,
+            "delta_vs_simd_c_clang": 0.1845
+          },
+          "signed_random_null_1000000": {
+            "rattle": 0.01075938,
+            "fused_c_gcc": 0.01100331,
+            "delta_vs_fused_c_gcc": -0.0222,
+            "fused_c_clang": 0.01059717,
+            "delta_vs_fused_c_clang": 0.0153,
+            "simd_c_gcc": 0.00695367,
+            "delta_vs_simd_c_gcc": 0.5473,
+            "simd_c_clang": 0.00742727,
+            "delta_vs_simd_c_clang": 0.4486
+          }
+        }
+      },
+      "equality": {
+        "ok": true,
+        "mismatches": []
+      },
+      "bench": {
+        "periodic_200000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00188722,
+            "min": 0.00169734,
+            "max": 0.00221487,
+            "split_median": {
+              "read": 0.00097724,
+              "loop": 0.00060477,
+              "write": 0.00038367
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00185453,
+            "min": 0.00165693,
+            "max": 0.00222901,
+            "split_median": {
+              "read": 0.00116931,
+              "loop": 0.00066024,
+              "write": 0.00041868
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00168382,
+            "min": 0.00149151,
+            "max": 0.00385921,
+            "split_median": {
+              "read": 0.00112191,
+              "loop": 0.00043258,
+              "write": 0.00033687
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00169984,
+            "min": 0.00145769,
+            "max": 0.00202997,
+            "split_median": {
+              "read": 0.00076587,
+              "loop": 0.00039043,
+              "write": 0.00032204
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00185535,
+            "min": 0.00160628,
+            "max": 0.00259901
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.00200905,
+            "min": 0.00181545,
+            "max": 0.00252873
+          }
+        },
+        "signed_random_null_200000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00237169,
+            "min": 0.00209951,
+            "max": 0.00341544,
+            "split_median": {
+              "read": 0.00101143,
+              "loop": 0.00104258,
+              "write": 0.00037254
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00217913,
+            "min": 0.00202635,
+            "max": 0.00251535,
+            "split_median": {
+              "read": 0.00131631,
+              "loop": 0.00111462,
+              "write": 0.00033536
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.0016349,
+            "min": 0.00144215,
+            "max": 0.00225107,
+            "split_median": {
+              "read": 0.00089195,
+              "loop": 0.00032319,
+              "write": 0.00043615
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00166253,
+            "min": 0.00147515,
+            "max": 0.00214859,
+            "split_median": {
+              "read": 0.00083483,
+              "loop": 0.00035495,
+              "write": 0.00030809
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00225331,
+            "min": 0.00209026,
+            "max": 0.00248433
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.0024465,
+            "min": 0.00228756,
+            "max": 0.0032424
+          }
+        },
+        "periodic_1000000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00923378,
+            "min": 0.00733891,
+            "max": 0.01360543,
+            "split_median": {
+              "read": 0.0045797,
+              "loop": 0.00303503,
+              "write": 0.0018503
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00827334,
+            "min": 0.00692761,
+            "max": 0.01137447,
+            "split_median": {
+              "read": 0.00671641,
+              "loop": 0.0036289,
+              "write": 0.00202763
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00800944,
+            "min": 0.00627631,
+            "max": 0.01134501,
+            "split_median": {
+              "read": 0.00520591,
+              "loop": 0.00262643,
+              "write": 0.0021139
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00722173,
+            "min": 0.00611102,
+            "max": 0.00974381,
+            "split_median": {
+              "read": 0.00485607,
+              "loop": 0.00195564,
+              "write": 0.00179647
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00855446,
+            "min": 0.00745696,
+            "max": 0.01268252
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.01006806,
+            "min": 0.00880332,
+            "max": 0.01486322
+          }
+        },
+        "signed_random_null_1000000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.01100331,
+            "min": 0.00969884,
+            "max": 0.01500771,
+            "split_median": {
+              "read": 0.00528939,
+              "loop": 0.00508958,
+              "write": 0.00228236
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.01059717,
+            "min": 0.00929512,
+            "max": 0.01654593,
+            "split_median": {
+              "read": 0.00487722,
+              "loop": 0.00444664,
+              "write": 0.00189304
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00695367,
+            "min": 0.00637508,
+            "max": 0.01181643,
+            "split_median": {
+              "read": 0.00477453,
+              "loop": 0.0016646,
+              "write": 0.00194495
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00742727,
+            "min": 0.0061721,
+            "max": 0.0180063,
+            "split_median": {
+              "read": 0.00490433,
+              "loop": 0.00159445,
+              "write": 0.00185618
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.01075938,
+            "min": 0.0097078,
+            "max": 0.01339858
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.01227017,
+            "min": 0.010751,
+            "max": 0.02207389
+          }
+        }
+      },
+      "root_spec_sha256": "f03a18481a5ae3c8670daecf3f9f2653a00901dc160612316ccf26dc04ea9038",
+      "c_builds": {
+        "fused_c_gcc": {
+          "compiler": "gcc",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-lkywzt5r/int32_ansi_add-gcc: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=dad2d3550a7b59878f178d006cfc479581678eaa, for GNU/Linux 3.2.0, not stripped"
+        },
+        "fused_c_clang": {
+          "compiler": "clang",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-lkywzt5r/int32_ansi_add-clang: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=402e6fba2fa2e21a8bac35bf60aa46b6a2d2a5a9, for GNU/Linux 3.2.0, not stripped"
+        },
+        "simd_c_gcc": {
+          "compiler": "gcc",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-lkywzt5r/int32_ansi_add-simd-gcc: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=b496559d77eb11ff49abf2fbbc637d5e2a1eb809, for GNU/Linux 3.2.0, not stripped"
+        },
+        "simd_c_clang": {
+          "compiler": "clang",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-lkywzt5r/int32_ansi_add-simd-clang: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=baaf010e84bc6c62636a551ee2f2df0569ec9c85, for GNU/Linux 3.2.0, not stripped"
+        }
+      },
+      "startup_1row": {
+        "fused_c_gcc": {
+          "n": 50,
+          "median": 0.00030378,
+          "min": 0.00026122,
+          "max": 0.00049123,
+          "delta_vs_rattle": 0.00012328
+        },
+        "fused_c_clang": {
+          "n": 50,
+          "median": 0.0003026,
+          "min": 0.00025909,
+          "max": 0.00047827,
+          "delta_vs_rattle": 0.0001221
+        },
+        "simd_c_gcc": {
+          "n": 50,
+          "median": 0.00031107,
+          "min": 0.0002758,
+          "max": 0.00081283,
+          "delta_vs_rattle": 0.00013057
+        },
+        "simd_c_clang": {
+          "n": 50,
+          "median": 0.00027444,
+          "min": 0.00025054,
+          "max": 0.00053332,
+          "delta_vs_rattle": 9.394e-05
+        },
+        "rattle_A": {
+          "n": 50,
+          "median": 0.0001805,
+          "min": 0.00015867,
+          "max": 0.00092742,
+          "delta_vs_rattle": 0.0
+        },
+        "rattle_B": {
+          "n": 50,
+          "median": 0.0002047,
+          "min": 0.00017276,
+          "max": 0.00032421,
+          "delta_vs_rattle": 2.42e-05
+        }
+      },
+      "copy_median": {
+        "periodic_200000": 0.00076184,
+        "signed_random_null_200000": 0.00076751,
+        "periodic_1000000": 0.00408105,
+        "signed_random_null_1000000": 0.00388827
+      },
+      "mutation": {
+        "variant": "A",
+        "rejected": true,
+        "seconds": 6.333
+      }
+    }
+  }
+}
