@@ -1,0 +1,20 @@
+{
+  "kernels": {
+    "int32_ansi_add": {"ok": true, "ops": 1, "helpers": [], "theorem_seconds": 3.84, "verdict_seconds": 6.713, "verdict": "proved-batch-contract"},
+    "milestone_case": {"ok": true, "ops": 9, "helpers": [4, 14], "theorem_seconds": 1.986, "verdict_seconds": 7.255, "verdict": "proved-batch-contract"},
+    "bool_and": {"ok": true, "ops": 1, "helpers": [], "theorem_seconds": 2.007, "verdict_seconds": 5.515, "verdict": "proved-batch-contract"},
+    "bool_or": {"ok": true, "ops": 1, "helpers": [], "theorem_seconds": 2.614, "verdict_seconds": 5.64, "verdict": "proved-batch-contract"},
+    "int64_ansi_add": {"ok": true, "ops": 1, "helpers": [], "theorem_seconds": 2.862, "verdict_seconds": 6.781, "verdict": "proved-batch-contract"},
+    "int64_legacy_add": {"ok": true, "ops": 1, "helpers": [], "theorem_seconds": 2.477, "verdict_seconds": 5.712, "verdict": "proved-batch-contract"},
+    "add_chain_12": {"ok": true, "ops": 12, "helpers": [2, 7], "theorem_seconds": 2.02, "verdict_seconds": 11.073, "verdict": "proved-batch-contract"},
+    "add_chain_20": {"ok": true, "ops": 20, "helpers": [5, 10, 15], "theorem_seconds": 3.015, "verdict_seconds": 12.279, "verdict": "proved-batch-contract"},
+    "nested_case": {"ok": true, "ops": 14, "helpers": [12, 16], "theorem_seconds": 1.983, "verdict_seconds": 6.678, "verdict": "proved-batch-contract"}
+  },
+  "mutation": {
+    "rejected": true,
+    "seconds": 2.066,
+    "kernel": "add_chain_12",
+    "change": "first 5-op helper returns Ok((false, 0i32))"
+  },
+  "binaries": "ELF 64-bit LSB pie executable, x86-64, static-pie linked"
+}

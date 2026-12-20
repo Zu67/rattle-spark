@@ -9,7 +9,10 @@
 4. The optimizer applies rewrites with explicit applicability conditions.
 5. The code generator emits a specialized Rattle program and full functional
    contracts for `eval_row` and `run_batch`. The kernel body is produced by
-   walking the IR.
+   walking the IR. Subtrees larger than five operators become helper
+   functions. Helper-root `eN_null` / `eN_val` / `eN_over` are
+   `unfoldable pub`. The inlined cone and `agrees` stay transparent
+   `abbrev`s.
 6. Rattle compiles the program. An unproved build is the development path. A
    proved build requires `rattle verdict` and fails if the verdict is missing.
 7. The driver materializes the input columns, encodes a columnar batch, runs
