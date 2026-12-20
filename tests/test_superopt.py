@@ -12,17 +12,26 @@ from unittest.mock import patch
 from rattle_spark.codegen import generate_program
 from rattle_spark.compile import _bazel_user, contract_bundle
 from rattle_spark.optimize import optimize
+from rattle_spark.codec import encode_input
+from rattle_spark.evaluate import eval_project
 from rattle_spark.superopt import (
     HERE,
+    _encode_rso1,
     bench_engines,
+    compile_c_kernel,
+    fused_c_sources,
     frozen_root_spec,
     generate_variant_bundle,
+    mixed_null_edge_rows,
     mutate_skip_null_check,
     periodic_columns,
+    poison_null_lane_values,
     rattle_ready,
+    run_kernel_bytes,
     run_negative_mutation,
     search,
     signed_random_columns,
+    simd_c_sources,
     specs_are_fixed,
     theorem_failure_kind,
 )
@@ -143,6 +152,54 @@ class SuperoptVariantTests(unittest.TestCase):
             self.assertNotIn("fwrite(", text, name)
             self.assertNotIn("fread(", text, name)
             self.assertIn('#include "native_io.h"', text)
+
+    def test_c_baselines_write_one_packed_rso1_buffer(self):
+        io_h = (HERE / "benchmarks" / "native_io.h").read_text()
+        self.assertIn("alloc_rso1_i32", io_h)
+        self.assertNotIn("pack_rso1_i32", io_h)
+        self.assertIn("13 + valid_len + (size_t)nrows * 4", io_h)
+        for name in (
+            "native_case.c",
+            "native_add.c",
+            "native_case_simd.c",
+            "native_add_simd.c",
+        ):
+            text = (HERE / "benchmarks" / name).read_text()
+            self.assertIn("alloc_rso1_i32", text, name)
+            self.assertNotIn("pack_rso1_i32", text, name)
+            self.assertNotIn("calloc(valid_len", text, name)
+
+    def test_simd_c_vectorizes_mixed_null_chunks(self):
+        for name in ("native_case_simd.c", "native_add_simd.c"):
+            text = (HERE / "benchmarks" / name).read_text()
+            self.assertNotIn("av == 0xFFu", text, name)
+            self.assertNotIn("== 0xFFu &&", text, name)
+            self.assertIn("valid0[bi] & valid1[bi]", text, name)
+            self.assertIn("_mm256_movemask_ps", text, name)
+            self.assertIn("mask8_from_bits", text, name)
+
+    def test_simd_c_matches_reference_with_poisoned_null_lanes(self):
+        import shutil
+
+        compiler = "gcc" if shutil.which("gcc") else "clang"
+        if not shutil.which(compiler):
+            self.skipTest("no C compiler")
+        rows = mixed_null_edge_rows()
+        cases = (
+            (milestone_case(), fused_c_sources("milestone_case"), simd_c_sources("milestone_case")),
+            (int32_ansi_add(), fused_c_sources("int32_ansi_add"), simd_c_sources("int32_ansi_add")),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for pre, scalar_src, simd_src in cases:
+                payload = poison_null_lane_values(
+                    encode_input(list(pre.inputs), list(zip(*rows)))
+                )
+                expect = _encode_rso1([row[0] for row in eval_project(pre, rows)])
+                for src in (scalar_src, simd_src):
+                    built = compile_c_kernel(src, compiler, tmp_path / f"{src.stem}.bin")
+                    got = run_kernel_bytes(built["path"], payload, tmp_path)
+                    self.assertEqual(got, expect, src.name)
 
     def test_bench_loop_does_not_pass_time_flag(self):
         source = inspect.getsource(bench_engines)

@@ -1,7 +1,9 @@
 /* 8-wide AVX2 fused C reference for the Milestone 1 CASE query.
  *
- * Same RSK1/RSO1 contract and syscall I/O as native_case.c. All-valid 8-row
- * chunks use AVX2; mixed-NULL bytes fall back to the scalar row kernel.
+ * Same RSK1/RSO1 contract and single-buffer syscall I/O as native_case.c.
+ * Every 8-row chunk, including mixed-NULL, uses masked AVX2. Invalid lanes
+ * are zeroed and never trip the overflow check (INT32_MAX/MIN in NULL slots
+ * must not fail ANSI). Remainder rows stay scalar.
  * Compile with: gcc -O3 -march=native -static -o native_case_simd native_case_simd.c
  */
 #include "native_io.h"
@@ -42,7 +44,16 @@ static int scalar_case_row(
 }
 
 #if defined(__AVX2__)
-static int dense8_case(const int32_t *a, const int32_t *b, int32_t *out) {
+static inline __m256i mask8_from_bits(uint8_t m) {
+    const __m256i idx = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    const __m256i bits = _mm256_srlv_epi32(_mm256_set1_epi32((int)m), idx);
+    return _mm256_cmpgt_epi32(
+        _mm256_and_si256(bits, _mm256_set1_epi32(1)),
+        _mm256_setzero_si256()
+    );
+}
+
+static int masked8_case(const int32_t *a, const int32_t *b, int32_t *out, uint8_t m) {
     __m256i va = _mm256_loadu_si256((const __m256i *)a);
     __m256i vb = _mm256_loadu_si256((const __m256i *)b);
     __m256i take_add = _mm256_and_si256(
@@ -51,30 +62,37 @@ static int dense8_case(const int32_t *a, const int32_t *b, int32_t *out) {
     );
     __m256i sum = _mm256_add_epi32(va, vb);
     __m256i diff = _mm256_sub_epi32(va, vb);
-    __m256i add_of = _mm256_srai_epi32(
-        _mm256_andnot_si256(_mm256_xor_si256(va, vb), _mm256_xor_si256(va, sum)),
-        31
+    __m256i add_of = _mm256_andnot_si256(
+        _mm256_xor_si256(va, vb),
+        _mm256_xor_si256(va, sum)
     );
-    __m256i sub_of = _mm256_srai_epi32(
-        _mm256_and_si256(_mm256_xor_si256(va, vb), _mm256_xor_si256(va, diff)),
-        31
+    __m256i sub_of = _mm256_and_si256(
+        _mm256_xor_si256(va, vb),
+        _mm256_xor_si256(va, diff)
     );
     __m256i of = _mm256_or_si256(
         _mm256_and_si256(take_add, add_of),
         _mm256_andnot_si256(take_add, sub_of)
     );
-    if (!_mm256_testz_si256(of, of)) {
+    int of_bits = _mm256_movemask_ps(_mm256_castsi256_ps(of));
+    if (of_bits & (int)m) {
         return 1;
     }
-    _mm256_storeu_si256((__m256i *)out, _mm256_blendv_epi8(diff, sum, take_add));
+    __m256i result = _mm256_blendv_epi8(diff, sum, take_add);
+    result = _mm256_and_si256(result, mask8_from_bits(m));
+    _mm256_storeu_si256((__m256i *)out, result);
     return 0;
 }
 #else
-static int dense8_case(const int32_t *a, const int32_t *b, int32_t *out) {
+static int masked8_case(const int32_t *a, const int32_t *b, int32_t *out, uint8_t m) {
     for (int i = 0; i < 8; i++) {
+        int a_null = ((m >> i) & 1) == 0;
         int dummy_null = 0;
-        if (scalar_case_row(0, 0, a[i], b[i], &out[i], &dummy_null)) {
+        if (scalar_case_row(a_null, 0, a[i], b[i], &out[i], &dummy_null)) {
             return 1;
+        }
+        if (a_null) {
+            out[i] = 0;
         }
     }
     return 0;
@@ -108,46 +126,23 @@ int main(int argc, char **argv) {
         free(bytes);
         return rc;
     }
-    size_t valid_len = ((size_t)nrows + 7) / 8;
-    uint8_t *out_valid = (uint8_t *)calloc(valid_len, 1);
-    int32_t *out_vals = (int32_t *)malloc((size_t)nrows * 4);
-    if (!out_valid || !out_vals) {
+    size_t out_len = 0;
+    uint8_t *out_valid = NULL;
+    int32_t *out_vals = NULL;
+    uint8_t *out = alloc_rso1_i32(nrows, &out_len, &out_valid, &out_vals);
+    if (!out) {
         free(bytes);
-        free(out_valid);
-        free(out_vals);
         return 3;
     }
     uint32_t row = 0;
     uint32_t n8 = nrows & ~7u;
     for (; row < n8; row += 8) {
-        uint8_t av = valid0[row / 8];
-        uint8_t bv = valid1[row / 8];
-        if (av == 0xFFu && bv == 0xFFu) {
-            if (dense8_case(vals0 + row, vals1 + row, out_vals + row)) {
-                goto overflow;
-            }
-            out_valid[row / 8] = 0xFFu;
-        } else {
-            for (uint32_t i = 0; i < 8; i++) {
-                uint32_t r = row + i;
-                int32_t result = 0;
-                int result_null = 1;
-                if (scalar_case_row(
-                        !bit_set(valid0, r),
-                        !bit_set(valid1, r),
-                        vals0[r],
-                        vals1[r],
-                        &result,
-                        &result_null
-                    )) {
-                    goto overflow;
-                }
-                out_vals[r] = result_null ? 0 : result;
-                if (!result_null) {
-                    set_bit(out_valid, r);
-                }
-            }
+        uint32_t bi = row / 8;
+        uint8_t m = (uint8_t)(valid0[bi] & valid1[bi]);
+        if (masked8_case(vals0 + row, vals1 + row, out_vals + row, m)) {
+            goto overflow;
         }
+        out_valid[bi] = m;
     }
     for (; row < nrows; row++) {
         int32_t result = 0;
@@ -170,12 +165,8 @@ int main(int argc, char **argv) {
     if (timed) {
         clock_gettime(CLOCK_MONOTONIC, &t2);
     }
-    size_t out_len = 0;
-    uint8_t *out = pack_rso1_i32(nrows, out_valid, out_vals, &out_len);
-    if (!out || write_all(argv[2], out, out_len) != 0) {
+    if (write_all(argv[2], out, out_len) != 0) {
         free(bytes);
-        free(out_valid);
-        free(out_vals);
         free(out);
         return 3;
     }
@@ -185,14 +176,11 @@ int main(int argc, char **argv) {
                 ns_seconds(t0, t1), ns_seconds(t1, t2), ns_seconds(t2, t3));
     }
     free(bytes);
-    free(out_valid);
-    free(out_vals);
     free(out);
     return 0;
 overflow:
     write_overflow(argv[2]);
     free(bytes);
-    free(out_valid);
-    free(out_vals);
+    free(out);
     return 10;
 }

@@ -299,6 +299,44 @@ def overflow_rows() -> list[tuple]:
     return [(2000000000, 2000000000), (2147483647, 1)]
 
 
+def mixed_null_edge_rows() -> list[tuple]:
+    """20 rows covering mixed-NULL 8-row chunks plus a 4-row remainder.
+
+    NULL slots still carry INT32_MAX / INT32_MIN in the RSK1 value plane
+    after `poison_null_lane_values`, so SIMD overflow masking is forced.
+    """
+    rows = []
+    for i in range(20):
+        a_null = (i % 3) == 0
+        b_null = (i % 5) == 0
+        a = 2147483647 if a_null else (101 if i % 2 == 0 else 50)
+        b = -2147483648 if b_null else (10 if i % 2 == 0 else 80)
+        rows.append((None if a_null else a, None if b_null else b))
+    rows[1] = (2147483647, 0)
+    rows[4] = (-2147483648, 0)
+    rows[16] = (None, None)
+    rows[19] = (100, 49)
+    return rows
+
+
+def poison_null_lane_values(payload: bytes) -> bytes:
+    """Keep validity bits. Write INT32_MAX/MIN into every invalid INT32 slot."""
+    buf = bytearray(payload)
+    nrows, ncols = struct.unpack_from("<II", buf, 4)
+    vlen = (nrows + 7) // 8
+    at = 12
+    poisons = (2147483647, -2147483648)
+    for _col in range(ncols):
+        at += 1
+        valid = bytes(buf[at : at + vlen])
+        at += vlen
+        for i in range(nrows):
+            if ((valid[i // 8] >> (i % 8)) & 1) == 0:
+                struct.pack_into("<i", buf, at + i * 4, poisons[i & 1])
+        at += nrows * 4
+    return bytes(buf)
+
+
 def periodic_columns(nrows: int) -> tuple[list, list]:
     a = []
     b = []
@@ -535,7 +573,15 @@ def median(xs: list[float]) -> float:
 def check_equality(pre, binaries: dict[str, Path], payloads: dict[str, bytes], tmp: Path) -> dict:
     report = {"ok": True, "mismatches": []}
     edge_payload = encode_input(list(pre.inputs), list(zip(*edge_rows())) if edge_rows() else [])
-    payloads = {**payloads, "edge_null_overflow_thresholds": edge_payload}
+    mixed = mixed_null_edge_rows()
+    poison_payload = poison_null_lane_values(
+        encode_input(list(pre.inputs), list(zip(*mixed)) if mixed else [])
+    )
+    payloads = {
+        **payloads,
+        "edge_null_overflow_thresholds": edge_payload,
+        "poisoned_null_lanes": poison_payload,
+    }
     overflow_payload = encode_input(list(pre.inputs), list(zip(*overflow_rows())))
     payloads = {**payloads, "overflow_rows": overflow_payload}
     for batch, payload in payloads.items():
@@ -549,6 +595,9 @@ def check_equality(pre, binaries: dict[str, Path], payloads: dict[str, bytes], t
         else:
             if batch == "edge_null_overflow_thresholds":
                 expect_rows = eval_project(pre, edge_rows())
+                expect = _encode_rso1([row[0] for row in expect_rows])
+            elif batch == "poisoned_null_lanes":
+                expect_rows = eval_project(pre, mixed_null_edge_rows())
                 expect = _encode_rso1([row[0] for row in expect_rows])
             else:
                 expect = reference_output(pre, payload)

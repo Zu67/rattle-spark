@@ -2,6 +2,10 @@
  *
  * Matches Rattle `std::fs::read` / `std::fs::write`: open + fstat + one read,
  * then one write of a packed buffer. No fopen/fseek/ftell/fread/fwrite.
+ *
+ * RSO1 is allocated once (`13 + valid_len + nrows * 4`). The kernel writes
+ * the header, validity bits, and values in place. There is no second malloc
+ * and no memcpy of the 4.1 MB value array.
  */
 #ifndef RATTLE_SPARK_NATIVE_IO_H
 #define RATTLE_SPARK_NATIVE_IO_H
@@ -105,15 +109,16 @@ static int parse_rsk1_i32x2(
     return 0;
 }
 
-static uint8_t *pack_rso1_i32(
+/* One packed RSO1 buffer. `*out_valid` / `*out_vals` alias the payload. */
+static uint8_t *alloc_rso1_i32(
     uint32_t nrows,
-    const uint8_t *out_valid,
-    const int32_t *out_vals,
-    size_t *out_len
+    size_t *out_len,
+    uint8_t **out_valid,
+    int32_t **out_vals
 ) {
     size_t valid_len = ((size_t)nrows + 7) / 8;
     size_t n = 13 + valid_len + (size_t)nrows * 4;
-    uint8_t *buf = (uint8_t *)malloc(n);
+    uint8_t *buf = (uint8_t *)calloc(1, n);
     if (!buf) {
         return NULL;
     }
@@ -122,8 +127,8 @@ static uint8_t *pack_rso1_i32(
     memcpy(buf + 4, &status, 4);
     memcpy(buf + 8, &nrows, 4);
     buf[12] = 1;
-    memcpy(buf + 13, out_valid, valid_len);
-    memcpy(buf + 13 + valid_len, out_vals, (size_t)nrows * 4);
+    *out_valid = buf + 13;
+    *out_vals = (int32_t *)(buf + 13 + valid_len);
     *out_len = n;
     return buf;
 }

@@ -1,7 +1,7 @@
 /* Fused scalar C baseline for INT32 ANSI add.
  *
- * Syscall I/O (open/fstat/read + one write). Compile with:
- *   gcc -O3 -march=native -static -o native_add native_add.c
+ * Syscall I/O (open/fstat/read + one write of a single in-place RSO1 buffer).
+ * Compile with: gcc -O3 -march=native -static -o native_add native_add.c
  */
 #include "native_io.h"
 
@@ -32,13 +32,12 @@ int main(int argc, char **argv) {
         free(bytes);
         return rc;
     }
-    size_t valid_len = ((size_t)nrows + 7) / 8;
-    uint8_t *out_valid = (uint8_t *)calloc(valid_len, 1);
-    int32_t *out_vals = (int32_t *)malloc((size_t)nrows * 4);
-    if (!out_valid || !out_vals) {
+    size_t out_len = 0;
+    uint8_t *out_valid = NULL;
+    int32_t *out_vals = NULL;
+    uint8_t *out = alloc_rso1_i32(nrows, &out_len, &out_valid, &out_vals);
+    if (!out) {
         free(bytes);
-        free(out_valid);
-        free(out_vals);
         return 3;
     }
     for (uint32_t row = 0; row < nrows; row++) {
@@ -67,12 +66,8 @@ int main(int argc, char **argv) {
     if (timed) {
         clock_gettime(CLOCK_MONOTONIC, &t2);
     }
-    size_t out_len = 0;
-    uint8_t *out = pack_rso1_i32(nrows, out_valid, out_vals, &out_len);
-    if (!out || write_all(argv[2], out, out_len) != 0) {
+    if (write_all(argv[2], out, out_len) != 0) {
         free(bytes);
-        free(out_valid);
-        free(out_vals);
         free(out);
         return 3;
     }
@@ -82,14 +77,11 @@ int main(int argc, char **argv) {
                 ns_seconds(t0, t1), ns_seconds(t1, t2), ns_seconds(t2, t3));
     }
     free(bytes);
-    free(out_valid);
-    free(out_vals);
     free(out);
     return 0;
 overflow:
     write_overflow(argv[2]);
     free(bytes);
-    free(out_valid);
-    free(out_vals);
+    free(out);
     return 10;
 }
