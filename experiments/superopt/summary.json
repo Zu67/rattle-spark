@@ -14,13 +14,13 @@
           "spec_unchanged": true,
           "proved": true,
           "rejected": false,
-          "reason": "cache-hit",
+          "reason": "proved-batch-contract",
           "theorem_seconds": 0.0,
-          "verdict_seconds": 6.203,
+          "verdict_seconds": 7.631,
           "binary": ".rattle-cache/654cd999d049110b50bebc31a4ecad357dbaa04c74a766683c76c10da7fa26e1/kernel",
           "attempts": 1,
           "mutation_rejected": true,
-          "mutation_seconds": 6.481,
+          "mutation_seconds": 6.542,
           "mutation_log_tail": "stopped at its own limit of 4000000 steps (`steps n` at the end of a call of `grind` sets it, up to 12800000), so the goal may hold\n      the first search took no instance of `known.overflow_bytes.range-facts.1`, `known.eval_row.range-variants.Ok`, `known.ranges-loop-row.encoded-facts.1` (if the goal needs one, list it with its arguments)\n      these don't unfold here, and an `unfolding` line may name them: `replicate`, `RattleSpecs.ThisTarget.usize_bits`, `e14_over`, `e14_null`\n\nfound 2 errors\n"
         },
         "B": {
@@ -31,9 +31,9 @@
           "spec_unchanged": true,
           "proved": true,
           "rejected": false,
-          "reason": "cache-hit",
+          "reason": "proved-batch-contract",
           "theorem_seconds": 0.0,
-          "verdict_seconds": 6.485,
+          "verdict_seconds": 5.943,
           "binary": ".rattle-cache/b436fd91ab022df6ab2f70b8a00ca2c5531afc438d07465958a0fc6ba5da5906/kernel",
           "attempts": 1,
           "mutation_rejected": null,
@@ -50,7 +50,7 @@
           "rejected": true,
           "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk, loop-i, loop-i-else-a_bits-eq255\n  --> /agent/repos/rattle-spark/.rattle-cache/b51e1c7d401100aa094162e3310fe6534e7b8c3fa1e4c4175eb84ee91d90da14/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
           "theorem_seconds": 0.0,
-          "verdict_seconds": 2.476172672999951,
+          "verdict_seconds": 2.417527009999958,
           "binary": "",
           "attempts": 1,
           "mutation_rejected": null,
@@ -67,7 +67,7 @@
           "rejected": true,
           "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk\n  --> /agent/repos/rattle-spark/.rattle-cache/6bd2e08f56be7f259548d1857650642712958f39cebb4080878dd11cb856e7f3/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
           "theorem_seconds": 0.0,
-          "verdict_seconds": 3.4767021390000536,
+          "verdict_seconds": 3.319462159000068,
           "binary": "",
           "attempts": 1,
           "mutation_rejected": null,
@@ -77,27 +77,51 @@
       },
       "winner": {
         "variant": "A",
-        "mean_median": 0.0074670025,
-        "vs_gcc": {
+        "mean_median": 0.007534025,
+        "vs_c": {
           "periodic_200000": {
-            "rattle": 0.00199337,
-            "fused_c_gcc": 0.00208634,
-            "delta_vs_c": -0.0446
+            "rattle": 0.00197794,
+            "fused_c_gcc": 0.0022151,
+            "delta_vs_fused_c_gcc": -0.1071,
+            "fused_c_clang": 0.0021874,
+            "delta_vs_fused_c_clang": -0.0958,
+            "simd_c_gcc": 0.00219689,
+            "delta_vs_simd_c_gcc": -0.0997,
+            "simd_c_clang": 0.00208761,
+            "delta_vs_simd_c_clang": -0.0525
           },
           "signed_random_null_200000": {
-            "rattle": 0.00314377,
-            "fused_c_gcc": 0.00311403,
-            "delta_vs_c": 0.0096
+            "rattle": 0.00326984,
+            "fused_c_gcc": 0.00337332,
+            "delta_vs_fused_c_gcc": -0.0307,
+            "fused_c_clang": 0.00345442,
+            "delta_vs_fused_c_clang": -0.0534,
+            "simd_c_gcc": 0.00320215,
+            "delta_vs_simd_c_gcc": 0.0211,
+            "simd_c_clang": 0.00326054,
+            "delta_vs_simd_c_clang": 0.0029
           },
           "periodic_1000000": {
-            "rattle": 0.0093412,
-            "fused_c_gcc": 0.00872458,
-            "delta_vs_c": 0.0707
+            "rattle": 0.00926846,
+            "fused_c_gcc": 0.01070276,
+            "delta_vs_fused_c_gcc": -0.134,
+            "fused_c_clang": 0.00980931,
+            "delta_vs_fused_c_clang": -0.0551,
+            "simd_c_gcc": 0.00988104,
+            "delta_vs_simd_c_gcc": -0.062,
+            "simd_c_clang": 0.00934145,
+            "delta_vs_simd_c_clang": -0.0078
           },
           "signed_random_null_1000000": {
-            "rattle": 0.01538967,
-            "fused_c_gcc": 0.01467525,
-            "delta_vs_c": 0.0487
+            "rattle": 0.01561986,
+            "fused_c_gcc": 0.01685654,
+            "delta_vs_fused_c_gcc": -0.0734,
+            "fused_c_clang": 0.01631349,
+            "delta_vs_fused_c_clang": -0.0425,
+            "simd_c_gcc": 0.01521712,
+            "delta_vs_simd_c_gcc": 0.0265,
+            "simd_c_clang": 0.01521207,
+            "delta_vs_simd_c_clang": 0.0268
           }
         }
       },
@@ -109,159 +133,317 @@
         "periodic_200000": {
           "fused_c_gcc": {
             "n": 45,
-            "median": 0.00208634,
-            "min": 0.00197685,
-            "max": 0.00228105,
+            "median": 0.0022151,
+            "min": 0.00210609,
+            "max": 0.00318532,
             "split_median": {
-              "read": 0.0005676,
-              "loop": 0.00068859,
-              "write": 0.00028279
+              "read": 0.00096273,
+              "loop": 0.0008176,
+              "write": 0.00067774
             }
           },
           "fused_c_clang": {
             "n": 45,
-            "median": 0.00205805,
-            "min": 0.00198021,
-            "max": 0.00242712,
+            "median": 0.0021874,
+            "min": 0.00206471,
+            "max": 0.00322056,
             "split_median": {
-              "read": 0.00056652,
-              "loop": 0.00063154,
-              "write": 0.00029223
+              "read": 0.00086039,
+              "loop": 0.00074021,
+              "write": 0.00069492
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00219689,
+            "min": 0.00208799,
+            "max": 0.00630594,
+            "split_median": {
+              "read": 0.00068334,
+              "loop": 0.00074791,
+              "write": 0.0006762
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00208761,
+            "min": 0.00198802,
+            "max": 0.00299851,
+            "split_median": {
+              "read": 0.00084044,
+              "loop": 0.00076083,
+              "write": 0.0007546
             }
           },
           "rattle_A": {
             "n": 45,
-            "median": 0.00199337,
-            "min": 0.00186257,
-            "max": 0.00217524
+            "median": 0.00197794,
+            "min": 0.00187047,
+            "max": 0.00614744
           },
           "rattle_B": {
             "n": 45,
-            "median": 0.00301891,
-            "min": 0.00291571,
-            "max": 0.00513827
+            "median": 0.00299761,
+            "min": 0.00290161,
+            "max": 0.00460475
           }
         },
         "signed_random_null_200000": {
           "fused_c_gcc": {
             "n": 45,
-            "median": 0.00311403,
-            "min": 0.0029945,
-            "max": 0.00415599,
+            "median": 0.00337332,
+            "min": 0.00321704,
+            "max": 0.0044355,
             "split_median": {
-              "read": 0.00056471,
-              "loop": 0.00172606,
-              "write": 0.00029988
+              "read": 0.000816,
+              "loop": 0.00178699,
+              "write": 0.00066621
             }
           },
           "fused_c_clang": {
             "n": 45,
-            "median": 0.00315858,
-            "min": 0.00301588,
-            "max": 0.00424152,
+            "median": 0.00345442,
+            "min": 0.00325426,
+            "max": 0.00455764,
             "split_median": {
-              "read": 0.00057244,
-              "loop": 0.00183374,
-              "write": 0.00030145
+              "read": 0.00075162,
+              "loop": 0.00178368,
+              "write": 0.00055887
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00320215,
+            "min": 0.00305843,
+            "max": 0.00631649,
+            "split_median": {
+              "read": 0.0006312,
+              "loop": 0.0015751,
+              "write": 0.00059484
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00326054,
+            "min": 0.0030742,
+            "max": 0.01015958,
+            "split_median": {
+              "read": 0.00061501,
+              "loop": 0.00163322,
+              "write": 0.00058573
             }
           },
           "rattle_A": {
             "n": 45,
-            "median": 0.00314377,
-            "min": 0.00298808,
-            "max": 0.00399674
+            "median": 0.00326984,
+            "min": 0.00311129,
+            "max": 0.00418949
           },
           "rattle_B": {
             "n": 45,
-            "median": 0.00454765,
-            "min": 0.0044688,
-            "max": 0.00633148
+            "median": 0.00473218,
+            "min": 0.00449446,
+            "max": 0.00620551
           }
         },
         "periodic_1000000": {
           "fused_c_gcc": {
             "n": 45,
-            "median": 0.00872458,
-            "min": 0.00800837,
-            "max": 0.01107972,
+            "median": 0.01070276,
+            "min": 0.00952583,
+            "max": 0.01340324,
             "split_median": {
-              "read": 0.00370437,
-              "loop": 0.00358317,
-              "write": 0.00182098
+              "read": 0.00451686,
+              "loop": 0.00396407,
+              "write": 0.00358503
             }
           },
           "fused_c_clang": {
             "n": 45,
-            "median": 0.00833065,
-            "min": 0.00770963,
-            "max": 0.01159646,
+            "median": 0.00980931,
+            "min": 0.00916225,
+            "max": 0.01330329,
             "split_median": {
-              "read": 0.00267123,
-              "loop": 0.00318752,
-              "write": 0.00178836
+              "read": 0.00423032,
+              "loop": 0.00376068,
+              "write": 0.00388796
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00988104,
+            "min": 0.00937228,
+            "max": 0.01272345,
+            "split_median": {
+              "read": 0.00356464,
+              "loop": 0.00362201,
+              "write": 0.00343475
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00934145,
+            "min": 0.00889301,
+            "max": 0.01165472,
+            "split_median": {
+              "read": 0.00341149,
+              "loop": 0.00318994,
+              "write": 0.00332727
             }
           },
           "rattle_A": {
             "n": 45,
-            "median": 0.0093412,
-            "min": 0.00845385,
-            "max": 0.01260668
+            "median": 0.00926846,
+            "min": 0.00867014,
+            "max": 0.0115756
           },
           "rattle_B": {
             "n": 45,
-            "median": 0.01424584,
-            "min": 0.01376582,
-            "max": 0.02323192
+            "median": 0.01465225,
+            "min": 0.01395055,
+            "max": 0.0230874
           }
         },
         "signed_random_null_1000000": {
           "fused_c_gcc": {
             "n": 45,
-            "median": 0.01467525,
-            "min": 0.01366406,
-            "max": 0.018773,
+            "median": 0.01685654,
+            "min": 0.01531563,
+            "max": 0.02394583,
             "split_median": {
-              "read": 0.00337834,
-              "loop": 0.00900571,
-              "write": 0.00186853
+              "read": 0.0041797,
+              "loop": 0.00868616,
+              "write": 0.00308344
             }
           },
           "fused_c_clang": {
             "n": 45,
-            "median": 0.01486267,
-            "min": 0.01394877,
-            "max": 0.01698609,
+            "median": 0.01631349,
+            "min": 0.01546415,
+            "max": 0.02202349,
             "split_median": {
-              "read": 0.00335634,
-              "loop": 0.00936666,
-              "write": 0.00183729
+              "read": 0.00386416,
+              "loop": 0.00904954,
+              "write": 0.003263
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.01521712,
+            "min": 0.01431029,
+            "max": 0.01906268,
+            "split_median": {
+              "read": 0.00360434,
+              "loop": 0.00783194,
+              "write": 0.00330383
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.01521207,
+            "min": 0.01436651,
+            "max": 0.02010948,
+            "split_median": {
+              "read": 0.00358453,
+              "loop": 0.00807585,
+              "write": 0.00342375
             }
           },
           "rattle_A": {
             "n": 45,
-            "median": 0.01538967,
-            "min": 0.01480875,
-            "max": 0.01787536
+            "median": 0.01561986,
+            "min": 0.0147818,
+            "max": 0.01928152
           },
           "rattle_B": {
             "n": 45,
-            "median": 0.02334106,
-            "min": 0.02240175,
-            "max": 0.02601759
+            "median": 0.02347141,
+            "min": 0.02201087,
+            "max": 0.03341368
           }
         }
       },
       "root_spec_sha256": "212d4b2309ad7a5f21c83e2537c9d1e5fce8710cae70323d07cb761d35d4df36",
+      "c_builds": {
+        "fused_c_gcc": {
+          "compiler": "gcc",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-1iapqb65/milestone_case-gcc: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=6189de9f8a29ecdc73b637d581267800500125c0, for GNU/Linux 3.2.0, not stripped"
+        },
+        "fused_c_clang": {
+          "compiler": "clang",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-1iapqb65/milestone_case-clang: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=5ecfe2b9c23d6e4014ea46bfd51082ab8fdb0e79, for GNU/Linux 3.2.0, not stripped"
+        },
+        "simd_c_gcc": {
+          "compiler": "gcc",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-1iapqb65/milestone_case-simd-gcc: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=8d3e0a6db534668253087a68258b5a8aa1ba828c, for GNU/Linux 3.2.0, not stripped"
+        },
+        "simd_c_clang": {
+          "compiler": "clang",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-1iapqb65/milestone_case-simd-clang: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=36b5b3c173a44867ba69cc1da02f37b995f4e973, for GNU/Linux 3.2.0, not stripped"
+        }
+      },
+      "startup_1row": {
+        "fused_c_gcc": {
+          "n": 50,
+          "median": 0.00044453,
+          "min": 0.0002999,
+          "max": 0.00063204,
+          "delta_vs_rattle": 0.00027005
+        },
+        "fused_c_clang": {
+          "n": 50,
+          "median": 0.0003019,
+          "min": 0.00026501,
+          "max": 0.00060311,
+          "delta_vs_rattle": 0.00012742
+        },
+        "simd_c_gcc": {
+          "n": 50,
+          "median": 0.0002885,
+          "min": 0.00025643,
+          "max": 0.00040713,
+          "delta_vs_rattle": 0.00011402
+        },
+        "simd_c_clang": {
+          "n": 50,
+          "median": 0.00028464,
+          "min": 0.00025702,
+          "max": 0.00045443,
+          "delta_vs_rattle": 0.00011016
+        },
+        "rattle_A": {
+          "n": 50,
+          "median": 0.00017448,
+          "min": 0.00015778,
+          "max": 0.00025721,
+          "delta_vs_rattle": 0.0
+        },
+        "rattle_B": {
+          "n": 50,
+          "median": 0.00018681,
+          "min": 0.00015606,
+          "max": 0.00028911,
+          "delta_vs_rattle": 1.233e-05
+        }
+      },
       "copy_median": {
-        "periodic_200000": 0.00072681,
-        "signed_random_null_200000": 0.00071098,
-        "periodic_1000000": 0.00375466,
-        "signed_random_null_1000000": 0.00373236
+        "periodic_200000": 0.00076362,
+        "signed_random_null_200000": 0.00074566,
+        "periodic_1000000": 0.00392952,
+        "signed_random_null_1000000": 0.00387879
       },
       "mutation": {
         "variant": "A",
         "rejected": true,
-        "seconds": 6.481
+        "seconds": 6.542
       }
     },
     "int32_ansi_add": {
@@ -275,13 +457,13 @@
           "spec_unchanged": true,
           "proved": true,
           "rejected": false,
-          "reason": "cache-hit",
+          "reason": "proved-batch-contract",
           "theorem_seconds": 0.0,
-          "verdict_seconds": 6.054,
+          "verdict_seconds": 5.992,
           "binary": ".rattle-cache/55d9e961f93bb19f4bc91a48bd8a5016149d3b731305e05bf178dda7411f0f69/kernel",
           "attempts": 1,
           "mutation_rejected": true,
-          "mutation_seconds": 6.032,
+          "mutation_seconds": 6.426,
           "mutation_log_tail": "                              ^^^^^\n      `grind` stopped at its own limit of splits in one case, past which no list or tree is split, so the goal may hold\n      the first search took no instance of `known.overflow_bytes.range-facts.1`, `known.eval_row.range-variants.Ok`, `known.ranges-loop-row.encoded-facts.1` (if the goal needs one, list it with its arguments)\n      these don't unfold here, and an `unfolding` line may name them: `replicate`, `RattleSpecs.ThisTarget.usize_bits`\n\nfound 2 errors\n"
         },
         "B": {
@@ -292,9 +474,9 @@
           "spec_unchanged": true,
           "proved": true,
           "rejected": false,
-          "reason": "cache-hit",
+          "reason": "proved-batch-contract",
           "theorem_seconds": 0.0,
-          "verdict_seconds": 5.898,
+          "verdict_seconds": 6.346,
           "binary": ".rattle-cache/14bf124cbc869e25c1048366d25d2ee4f468c09f5a6f1d7ebb5872113956b38f/kernel",
           "attempts": 1,
           "mutation_rejected": null,
@@ -311,7 +493,7 @@
           "rejected": true,
           "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk, loop-i, loop-i-else-a_bits-eq255\n  --> /agent/repos/rattle-spark/.rattle-cache/c4ee00b5b9f286be5b16155f01019674a94101ea52a9ab322351daed3bde34ab/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
           "theorem_seconds": 0.0,
-          "verdict_seconds": 2.3876973200000293,
+          "verdict_seconds": 2.3662042040000415,
           "binary": "",
           "attempts": 1,
           "mutation_rejected": null,
@@ -328,7 +510,7 @@
           "rejected": true,
           "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk\n  --> /agent/repos/rattle-spark/.rattle-cache/01344de2741edbc676145aa1e1d7299a10cb878771b288b68f6ac05e570f7da4/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
           "theorem_seconds": 0.0,
-          "verdict_seconds": 3.057438262000005,
+          "verdict_seconds": 2.900030160999904,
           "binary": "",
           "attempts": 1,
           "mutation_rejected": null,
@@ -338,27 +520,51 @@
       },
       "winner": {
         "variant": "A",
-        "mean_median": 0.0053547775,
-        "vs_gcc": {
+        "mean_median": 0.005783665,
+        "vs_c": {
           "periodic_200000": {
-            "rattle": 0.0016,
-            "fused_c_gcc": 0.00183064,
-            "delta_vs_c": -0.126
+            "rattle": 0.00163502,
+            "fused_c_gcc": 0.00196413,
+            "delta_vs_fused_c_gcc": -0.1676,
+            "fused_c_clang": 0.00195919,
+            "delta_vs_fused_c_clang": -0.1655,
+            "simd_c_gcc": 0.00187429,
+            "delta_vs_simd_c_gcc": -0.1277,
+            "simd_c_clang": 0.00184187,
+            "delta_vs_simd_c_clang": -0.1123
           },
           "signed_random_null_200000": {
-            "rattle": 0.00206806,
-            "fused_c_gcc": 0.0021828,
-            "delta_vs_c": -0.0526
+            "rattle": 0.00211826,
+            "fused_c_gcc": 0.00243276,
+            "delta_vs_fused_c_gcc": -0.1293,
+            "fused_c_clang": 0.00232037,
+            "delta_vs_fused_c_clang": -0.0871,
+            "simd_c_gcc": 0.00229413,
+            "delta_vs_simd_c_gcc": -0.0767,
+            "simd_c_clang": 0.00228617,
+            "delta_vs_simd_c_clang": -0.0734
           },
           "periodic_1000000": {
-            "rattle": 0.00759309,
-            "fused_c_gcc": 0.00742971,
-            "delta_vs_c": 0.022
+            "rattle": 0.00757814,
+            "fused_c_gcc": 0.00942226,
+            "delta_vs_fused_c_gcc": -0.1957,
+            "fused_c_clang": 0.0089898,
+            "delta_vs_fused_c_clang": -0.157,
+            "simd_c_gcc": 0.00826494,
+            "delta_vs_simd_c_gcc": -0.0831,
+            "simd_c_clang": 0.00839213,
+            "delta_vs_simd_c_clang": -0.097
           },
           "signed_random_null_1000000": {
-            "rattle": 0.01015796,
-            "fused_c_gcc": 0.01037494,
-            "delta_vs_c": -0.0209
+            "rattle": 0.01180324,
+            "fused_c_gcc": 0.01394308,
+            "delta_vs_fused_c_gcc": -0.1535,
+            "fused_c_clang": 0.01282487,
+            "delta_vs_fused_c_clang": -0.0797,
+            "simd_c_gcc": 0.01178505,
+            "delta_vs_simd_c_gcc": 0.0015,
+            "simd_c_clang": 0.01253374,
+            "delta_vs_simd_c_clang": -0.0583
           }
         }
       },
@@ -370,159 +576,317 @@
         "periodic_200000": {
           "fused_c_gcc": {
             "n": 45,
-            "median": 0.00183064,
-            "min": 0.0017263,
-            "max": 0.00470284,
+            "median": 0.00196413,
+            "min": 0.00188993,
+            "max": 0.00213394,
             "split_median": {
-              "read": 0.00056777,
-              "loop": 0.00045182,
-              "write": 0.00028035
+              "read": 0.00080071,
+              "loop": 0.00051624,
+              "write": 0.00054202
             }
           },
           "fused_c_clang": {
             "n": 45,
-            "median": 0.00179341,
-            "min": 0.001679,
-            "max": 0.00262803,
+            "median": 0.00195919,
+            "min": 0.00188871,
+            "max": 0.00212335,
             "split_median": {
-              "read": 0.00066435,
-              "loop": 0.00050034,
-              "write": 0.00030678
+              "read": 0.00073248,
+              "loop": 0.00050792,
+              "write": 0.00056179
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00187429,
+            "min": 0.00179045,
+            "max": 0.00257577,
+            "split_median": {
+              "read": 0.00079043,
+              "loop": 0.00041579,
+              "write": 0.00054497
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00184187,
+            "min": 0.00176539,
+            "max": 0.00195833,
+            "split_median": {
+              "read": 0.00062114,
+              "loop": 0.00036362,
+              "write": 0.00053236
             }
           },
           "rattle_A": {
             "n": 45,
-            "median": 0.0016,
-            "min": 0.00153326,
-            "max": 0.00203642
+            "median": 0.00163502,
+            "min": 0.00156916,
+            "max": 0.00212898
           },
           "rattle_B": {
             "n": 45,
-            "median": 0.00186547,
-            "min": 0.00171209,
-            "max": 0.00269014
+            "median": 0.00183769,
+            "min": 0.00175751,
+            "max": 0.00193927
           }
         },
         "signed_random_null_200000": {
           "fused_c_gcc": {
             "n": 45,
-            "median": 0.0021828,
-            "min": 0.00210203,
-            "max": 0.00309362,
+            "median": 0.00243276,
+            "min": 0.00228088,
+            "max": 0.00383553,
             "split_median": {
-              "read": 0.00054237,
-              "loop": 0.0008397,
-              "write": 0.0002854
+              "read": 0.00067745,
+              "loop": 0.00088355,
+              "write": 0.00051107
             }
           },
           "fused_c_clang": {
             "n": 45,
-            "median": 0.00212506,
-            "min": 0.0020504,
-            "max": 0.00235759,
+            "median": 0.00232037,
+            "min": 0.0022094,
+            "max": 0.0031271,
             "split_median": {
-              "read": 0.00054409,
-              "loop": 0.00077969,
-              "write": 0.0003034
+              "read": 0.00065651,
+              "loop": 0.00084829,
+              "write": 0.00055674
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00229413,
+            "min": 0.00219176,
+            "max": 0.00255834,
+            "split_median": {
+              "read": 0.00057582,
+              "loop": 0.00075321,
+              "write": 0.00051284
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00228617,
+            "min": 0.00218641,
+            "max": 0.00266941,
+            "split_median": {
+              "read": 0.00063036,
+              "loop": 0.00075301,
+              "write": 0.00057852
             }
           },
           "rattle_A": {
             "n": 45,
-            "median": 0.00206806,
-            "min": 0.00198516,
-            "max": 0.00269291
+            "median": 0.00211826,
+            "min": 0.00202799,
+            "max": 0.00300192
           },
           "rattle_B": {
             "n": 45,
-            "median": 0.00224908,
-            "min": 0.00215801,
-            "max": 0.00265694
+            "median": 0.00227407,
+            "min": 0.00218516,
+            "max": 0.0023606
           }
         },
         "periodic_1000000": {
           "fused_c_gcc": {
             "n": 45,
-            "median": 0.00742971,
-            "min": 0.00692428,
-            "max": 0.00928429,
+            "median": 0.00942226,
+            "min": 0.00852242,
+            "max": 0.01540194,
             "split_median": {
-              "read": 0.00275045,
-              "loop": 0.00228246,
-              "write": 0.00164429
+              "read": 0.00395824,
+              "loop": 0.00274758,
+              "write": 0.00366534
             }
           },
           "fused_c_clang": {
             "n": 45,
-            "median": 0.00744053,
-            "min": 0.00696483,
-            "max": 0.01031346,
+            "median": 0.0089898,
+            "min": 0.00846726,
+            "max": 0.01331958,
             "split_median": {
-              "read": 0.00280133,
-              "loop": 0.00227659,
-              "write": 0.00166471
+              "read": 0.00394068,
+              "loop": 0.00280991,
+              "write": 0.00357954
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.00826494,
+            "min": 0.00787004,
+            "max": 0.01196852,
+            "split_median": {
+              "read": 0.00329163,
+              "loop": 0.00192109,
+              "write": 0.00318494
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.00839213,
+            "min": 0.00786446,
+            "max": 0.01502014,
+            "split_median": {
+              "read": 0.00320791,
+              "loop": 0.00191236,
+              "write": 0.00325127
             }
           },
           "rattle_A": {
             "n": 45,
-            "median": 0.00759309,
-            "min": 0.00706995,
-            "max": 0.00907671
+            "median": 0.00757814,
+            "min": 0.0072773,
+            "max": 0.01115754
           },
           "rattle_B": {
             "n": 45,
-            "median": 0.00861622,
-            "min": 0.00819191,
-            "max": 0.0110317
+            "median": 0.00876027,
+            "min": 0.00831673,
+            "max": 0.01465952
           }
         },
         "signed_random_null_1000000": {
           "fused_c_gcc": {
             "n": 45,
-            "median": 0.01037494,
-            "min": 0.00910671,
-            "max": 0.01376312,
+            "median": 0.01394308,
+            "min": 0.01096898,
+            "max": 0.0170707,
             "split_median": {
-              "read": 0.00348828,
-              "loop": 0.00436991,
-              "write": 0.00179988
+              "read": 0.00371277,
+              "loop": 0.00443618,
+              "write": 0.00318064
             }
           },
           "fused_c_clang": {
             "n": 45,
-            "median": 0.00951118,
-            "min": 0.00875204,
-            "max": 0.0143315,
+            "median": 0.01282487,
+            "min": 0.01017982,
+            "max": 0.0159032,
             "split_median": {
-              "read": 0.00299133,
-              "loop": 0.00414072,
-              "write": 0.00177564
+              "read": 0.00360499,
+              "loop": 0.00392694,
+              "write": 0.00311921
+            }
+          },
+          "simd_c_gcc": {
+            "n": 45,
+            "median": 0.01178505,
+            "min": 0.0099417,
+            "max": 0.02369342,
+            "split_median": {
+              "read": 0.00331416,
+              "loop": 0.0037938,
+              "write": 0.00318547
+            }
+          },
+          "simd_c_clang": {
+            "n": 45,
+            "median": 0.01253374,
+            "min": 0.00982562,
+            "max": 0.02792918,
+            "split_median": {
+              "read": 0.00414605,
+              "loop": 0.00440476,
+              "write": 0.00379001
             }
           },
           "rattle_A": {
             "n": 45,
-            "median": 0.01015796,
-            "min": 0.00948725,
-            "max": 0.01482433
+            "median": 0.01180324,
+            "min": 0.00934108,
+            "max": 0.02205307
           },
           "rattle_B": {
             "n": 45,
-            "median": 0.01137451,
-            "min": 0.01053088,
-            "max": 0.01488942
+            "median": 0.01275318,
+            "min": 0.01055504,
+            "max": 0.01571786
           }
         }
       },
       "root_spec_sha256": "f03a18481a5ae3c8670daecf3f9f2653a00901dc160612316ccf26dc04ea9038",
+      "c_builds": {
+        "fused_c_gcc": {
+          "compiler": "gcc",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-1iapqb65/int32_ansi_add-gcc: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=ad48487c41eb528d6be7dbd1a15191e16c87fd59, for GNU/Linux 3.2.0, not stripped"
+        },
+        "fused_c_clang": {
+          "compiler": "clang",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-1iapqb65/int32_ansi_add-clang: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=f9de261e078e9e77a92c0e19222b38b35ddd14f4, for GNU/Linux 3.2.0, not stripped"
+        },
+        "simd_c_gcc": {
+          "compiler": "gcc",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-1iapqb65/int32_ansi_add-simd-gcc: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=8450971ab59e57610eac73a761024ef1860d7a8d, for GNU/Linux 3.2.0, not stripped"
+        },
+        "simd_c_clang": {
+          "compiler": "clang",
+          "static": true,
+          "warning": "",
+          "kind": "/tmp/rattle-spark-superopt-1iapqb65/int32_ansi_add-simd-clang: ELF 64-bit LSB executable, x86-64, version 1 (GNU/Linux), statically linked, BuildID[sha1]=92f250a47f0d22d70a2f601160fbd7d133485d36, for GNU/Linux 3.2.0, not stripped"
+        }
+      },
+      "startup_1row": {
+        "fused_c_gcc": {
+          "n": 50,
+          "median": 0.00028489,
+          "min": 0.00024961,
+          "max": 0.00038316,
+          "delta_vs_rattle": 0.00011514
+        },
+        "fused_c_clang": {
+          "n": 50,
+          "median": 0.00028332,
+          "min": 0.00025021,
+          "max": 0.00040743,
+          "delta_vs_rattle": 0.00011357
+        },
+        "simd_c_gcc": {
+          "n": 50,
+          "median": 0.00025034,
+          "min": 0.00023606,
+          "max": 0.00050546,
+          "delta_vs_rattle": 8.059e-05
+        },
+        "simd_c_clang": {
+          "n": 50,
+          "median": 0.00026218,
+          "min": 0.0002468,
+          "max": 0.00041057,
+          "delta_vs_rattle": 9.243e-05
+        },
+        "rattle_A": {
+          "n": 50,
+          "median": 0.00016975,
+          "min": 0.00015366,
+          "max": 0.00039363,
+          "delta_vs_rattle": 0.0
+        },
+        "rattle_B": {
+          "n": 50,
+          "median": 0.00016626,
+          "min": 0.00015664,
+          "max": 0.0036193,
+          "delta_vs_rattle": -3.49e-06
+        }
+      },
       "copy_median": {
-        "periodic_200000": 0.00071698,
-        "signed_random_null_200000": 0.00069498,
-        "periodic_1000000": 0.00368208,
-        "signed_random_null_1000000": 0.00367406
+        "periodic_200000": 0.00077827,
+        "signed_random_null_200000": 0.0007436,
+        "periodic_1000000": 0.00420919,
+        "signed_random_null_1000000": 0.00382499
       },
       "mutation": {
         "variant": "A",
         "rejected": true,
-        "seconds": 6.032
+        "seconds": 6.426
       }
     }
   }

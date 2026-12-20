@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import os
 import shutil
 import subprocess
@@ -575,6 +576,12 @@ _LOGIC = (
 
 def _bazel_user() -> str:
     """Bazel cache directory uses ``_bazel_${USER}``, not a hardcoded login."""
+    try:
+        name = getpass.getuser()
+        if name:
+            return name
+    except Exception:
+        pass
     return os.environ.get("USER") or os.environ.get("LOGNAME") or os.environ.get("USERNAME") or "unknown"
 
 

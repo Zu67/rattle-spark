@@ -2,21 +2,29 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from rattle_spark.codegen import generate_program
-from rattle_spark.compile import contract_bundle
+from rattle_spark.compile import _bazel_user, contract_bundle
 from rattle_spark.optimize import optimize
 from rattle_spark.superopt import (
+    HERE,
+    bench_engines,
     frozen_root_spec,
     generate_variant_bundle,
     mutate_skip_null_check,
     periodic_columns,
+    rattle_ready,
+    run_negative_mutation,
+    search,
     signed_random_columns,
     specs_are_fixed,
+    theorem_failure_kind,
 )
 from rattle_spark.variants import VARIANTS, KernelVariant
 from tests.kernels import int32_ansi_add, milestone_case
@@ -116,9 +124,78 @@ class SuperoptVariantTests(unittest.TestCase):
         self.assertTrue(any(v is None for v in s1[0]))
         self.assertTrue(any(v is not None and v < 0 for v in s1[0]))
 
+    def test_c_baselines_use_syscalls_not_stdio(self):
+        io_h = (HERE / "benchmarks" / "native_io.h").read_text()
+        self.assertIn("open(path, O_RDONLY)", io_h)
+        self.assertIn("fstat(", io_h)
+        self.assertIn("read(fd, buf, n)", io_h)
+        self.assertIn("write(fd, buf, n)", io_h)
+        self.assertNotIn("fopen(", io_h)
+        self.assertNotIn("fwrite(", io_h)
+        for name in (
+            "native_case.c",
+            "native_add.c",
+            "native_case_simd.c",
+            "native_add_simd.c",
+        ):
+            text = (HERE / "benchmarks" / name).read_text()
+            self.assertNotIn("fopen(", text, name)
+            self.assertNotIn("fwrite(", text, name)
+            self.assertNotIn("fread(", text, name)
+            self.assertIn('#include "native_io.h"', text)
+
+    def test_bench_loop_does_not_pass_time_flag(self):
+        source = inspect.getsource(bench_engines)
+        self.assertNotIn("timed=True", source)
+        self.assertIn("timed=False", source)
+        self.assertIn("collect_io_splits", inspect.getsource(search))
+
+    def test_rattle_ready_checks_execroot_and_root(self):
+        with patch.dict(os.environ, {"RATTLE_PROOF_EXECROOT": "/tmp/execroot"}, clear=False):
+            self.assertTrue(rattle_ready())
+        with patch.dict(os.environ, {"RATTLE_ROOT": "/tmp/rattle"}, clear=False):
+            self.assertTrue(rattle_ready())
+
+    def test_bazel_user_uses_getpass(self):
+        import getpass
+
+        self.assertEqual(_bazel_user(), getpass.getuser())
+
+    def test_toolchain_error_raises_runtime_error(self):
+        pre = milestone_case()
+        source = generate_program(optimize(pre).project, spec_project=pre)
+        with patch(
+            "rattle_spark.superopt.run_theorem",
+            return_value=(
+                False,
+                "no proof execroot and no rattle-run (set RATTLE_HOME or RATTLE_ROOT)",
+                0.0,
+            ),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                run_negative_mutation(
+                    pre, KernelVariant.A_BASELINE, source, Path("/tmp/mut")
+                )
+        self.assertIn("toolchain", str(ctx.exception))
+        self.assertEqual(
+            theorem_failure_kind(
+                False,
+                "no proof execroot and no rattle-run (set RATTLE_HOME or RATTLE_ROOT)",
+                0.0,
+            ),
+            "toolchain",
+        )
+        self.assertEqual(
+            theorem_failure_kind(False, "FAIL_THEOREM tactic doesn't prove\nfound 1 error", 1.2),
+            "proof",
+        )
+
 
 @unittest.skipUnless(
-    os.environ.get("RATTLE_HOME") or (Path.home() / ".rattle" / "bin" / "rattle-run").is_file(),
+    os.environ.get("RATTLE_HOME")
+    or os.environ.get("RATTLE_PROOF_EXECROOT")
+    or os.environ.get("RATTLE_ROOT")
+    or (Path.home() / ".rattle" / "bin" / "rattle-run").is_file(),
     "Rattle toolchain is required for the negative mutation theorem",
 )
 class SuperoptProofTests(unittest.TestCase):

@@ -17,6 +17,7 @@ import shutil
 import statistics
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
@@ -37,6 +38,7 @@ REPEATS = 9
 PROOF_ATTEMPTS = 3
 PROOF_BUDGET_SECONDS = 20 * 60
 WARMUP = 1
+STARTUP_RUNS = 50
 
 
 @dataclass
@@ -215,6 +217,41 @@ def _elf_kind(binary: Path) -> str:
     return proc.stdout.strip()
 
 
+def theorem_failure_kind(ok: bool, log: str, seconds: float) -> str:
+    """Classify `run_theorem` output: ok, proof, or toolchain/invocation."""
+    if ok:
+        return "ok"
+    text = (log or "").lower()
+    toolchain = (
+        "no proof execroot" in text
+        or "no rattle-run" in text
+        or "set rattle_home" in text
+        or "set rattle_root" in text
+        or "rattle source tree not found" in text
+        or "command not found" in text
+        or "executable file not found" in text
+        or "no such file or directory" in text
+        or "permission denied" in text
+        or "calledprocesserror" in text
+        or (seconds == 0.0 and "no proof" in text)
+    )
+    proof = (
+        "fail_theorem" in text
+        or "tactic doesn't prove" in text
+        or "tactic does not prove" in text
+        or "goals that its tactic" in text
+        or "found 1 error" in text
+        or "found 2 error" in text
+        or "found 3 error" in text
+        or ("goal" in text and ("ensures" in text or "contract" in text or "agrees" in text))
+    )
+    if proof:
+        return "proof"
+    if toolchain:
+        return "toolchain"
+    return "unknown"
+
+
 def run_negative_mutation(pre, variant: KernelVariant, source: str, work: Path) -> tuple[bool, float, str]:
     mutated = mutate_skip_null_check(source)
     if mutated == source:
@@ -227,7 +264,15 @@ def run_negative_mutation(pre, variant: KernelVariant, source: str, work: Path) 
         spec_project=pre,
         variant=variant,
     )
-    return (not ok), seconds, log[-4000:]
+    kind = theorem_failure_kind(ok, log, seconds)
+    if kind == "ok":
+        return False, seconds, log[-4000:]
+    if kind != "proof":
+        raise RuntimeError(
+            "negative mutation failed without a proof/contract error "
+            f"({kind}): {log[-1500:]}"
+        )
+    return True, seconds, log[-4000:]
 
 
 def edge_rows() -> list[tuple]:
@@ -373,19 +418,74 @@ def run_kernel_bytes(binary: Path, payload: bytes, tmp: Path) -> bytes:
     return dst.read_bytes()
 
 
-def compile_fused_c(source: Path, compiler: str, output: Path) -> Path:
-    cmd = [compiler, "-O3", "-march=native", "-o", str(output), str(source)]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 or not output.is_file():
-        raise RuntimeError(f"{compiler} failed:\n{proc.stdout}{proc.stderr}")
+def compile_c_kernel(
+    source: Path,
+    compiler: str,
+    output: Path,
+    want_static: bool = True,
+) -> dict:
+    """Compile a C baseline. Prefer `-static` to match Rattle static-PIE."""
+    flags = [compiler, "-O3", "-march=native"]
+    warning = ""
+    linked_static = False
+    if want_static:
+        proc = subprocess.run(
+            [*flags, "-static", "-o", str(output), str(source)],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0 and output.is_file():
+            linked_static = True
+        else:
+            warning = (
+                f"{compiler} -static failed for {source.name}; "
+                "falling back to dynamic linkage"
+            )
+            print(warning, file=sys.stderr)
+            proc = subprocess.run(
+                [*flags, "-o", str(output), str(source)],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0 or not output.is_file():
+                raise RuntimeError(
+                    f"{compiler} failed for {source}:\n{proc.stdout}{proc.stderr}"
+                )
+    else:
+        proc = subprocess.run(
+            [*flags, "-o", str(output), str(source)],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0 or not output.is_file():
+            raise RuntimeError(f"{compiler} failed:\n{proc.stdout}{proc.stderr}")
     output.chmod(0o755)
-    return output
+    kind = _elf_kind(output)
+    if linked_static and "statically linked" not in kind and "static" not in kind.lower():
+        warning = (warning + "; " if warning else "") + f"{output.name} is not static: {kind}"
+    return {
+        "path": output,
+        "compiler": compiler,
+        "static": linked_static,
+        "warning": warning,
+        "kind": kind,
+    }
+
+
+def compile_fused_c(source: Path, compiler: str, output: Path) -> Path:
+    return compile_c_kernel(source, compiler, output)["path"]
 
 
 def fused_c_sources(kernel: str) -> Path:
     if kernel == "int32_ansi_add":
         return HERE / "benchmarks" / "native_add.c"
     return HERE / "benchmarks" / "native_case.c"
+
+
+def simd_c_sources(kernel: str) -> Path:
+    if kernel == "int32_ansi_add":
+        return HERE / "benchmarks" / "native_add_simd.c"
+    return HERE / "benchmarks" / "native_case_simd.c"
 
 
 def available_c_compilers() -> list[str]:
@@ -473,6 +573,19 @@ def check_equality(pre, binaries: dict[str, Path], payloads: dict[str, bytes], t
     return report
 
 
+def collect_io_splits(engines: dict[str, Path], payload: Path, tmp: Path) -> dict[str, dict]:
+    """Separate `--time` pass. Timed bench samples never carry this overhead."""
+    splits: dict[str, dict] = {}
+    for name, binary in engines.items():
+        if not (name.startswith("fused_c") or name.startswith("simd_c")):
+            continue
+        out = tmp / f"split-{name}.bin"
+        _elapsed, split = time_file_to_file(binary, payload, out, timed=True)
+        if split:
+            splits[name] = split
+    return splits
+
+
 def bench_engines(
     engines: dict[str, Path],
     payloads: dict[str, Path],
@@ -492,8 +605,8 @@ def bench_engines(
                 binary = engines[name]
                 out = tmp / f"{name}-{batch}.bin"
                 for repeat in range(repeats):
-                    elapsed, split = time_file_to_file(
-                        binary, payload, out, timed=(repeat == 0 and name.startswith("fused_c"))
+                    elapsed, _split = time_file_to_file(
+                        binary, payload, out, timed=False
                     )
                     samples.append(
                         BenchSample(
@@ -502,10 +615,44 @@ def bench_engines(
                             trial=trial,
                             repeat=repeat,
                             seconds=elapsed,
-                            split=split,
+                            split={},
                         )
                     )
     return samples
+
+
+def startup_probe(
+    engines: dict[str, Path],
+    payload: bytes,
+    tmp: Path,
+    runs: int = STARTUP_RUNS,
+) -> dict:
+    """1-row /dev/shm process-spawn median, to isolate static-PIE vs C linkage."""
+    src = tmp / "startup-in.bin"
+    src.write_bytes(payload)
+    table: dict[str, dict] = {}
+    rattle_median = None
+    for name, binary in engines.items():
+        times: list[float] = []
+        out = tmp / f"startup-{name}.bin"
+        for _ in range(WARMUP):
+            time_file_to_file(binary, src, out, timed=False)
+        for _ in range(runs):
+            elapsed, _ = time_file_to_file(binary, src, out, timed=False)
+            times.append(elapsed)
+        rec = {
+            "n": runs,
+            "median": round(median(times), 8),
+            "min": round(min(times), 8),
+            "max": round(max(times), 8),
+        }
+        table[name] = rec
+        if name == "rattle_A" or (rattle_median is None and name.startswith("rattle_")):
+            rattle_median = rec["median"]
+    if rattle_median is not None:
+        for rec in table.values():
+            rec["delta_vs_rattle"] = round(rec["median"] - rattle_median, 8)
+    return table
 
 
 def summarize(samples: list[BenchSample]) -> dict:
@@ -572,24 +719,56 @@ def search(
             if vr.proved and vr.binary:
                 proved_binaries[f"rattle_{variant.value}"] = Path(vr.binary)
         fused = {}
+        c_builds = {}
         src = fused_c_sources(name)
         if src.is_file():
             for compiler in available_c_compilers():
                 out = work / f"{name}-{compiler}"
-                fused[f"fused_c_{compiler}"] = compile_fused_c(src, compiler, out)
+                built = compile_c_kernel(src, compiler, out)
+                fused[f"fused_c_{compiler}"] = built["path"]
+                c_builds[f"fused_c_{compiler}"] = {
+                    k: (str(v) if isinstance(v, Path) else v)
+                    for k, v in built.items()
+                    if k != "path"
+                }
+        simd_src = simd_c_sources(name)
+        if simd_src.is_file():
+            for compiler in available_c_compilers():
+                out = work / f"{name}-simd-{compiler}"
+                built = compile_c_kernel(simd_src, compiler, out)
+                fused[f"simd_c_{compiler}"] = built["path"]
+                c_builds[f"simd_c_{compiler}"] = {
+                    k: (str(v) if isinstance(v, Path) else v)
+                    for k, v in built.items()
+                    if k != "path"
+                }
+        rec["c_builds"] = c_builds
         engines = {**fused, **proved_binaries}
         payloads_bytes = batches_for(pre, sizes=sizes)
         if engines:
             with tempfile.TemporaryDirectory(dir=shm if shm != work else None) as tmp:
                 tmp_path = Path(tmp)
                 rec["equality"] = check_equality(pre, engines, payloads_bytes, tmp_path)
+                one_row = encode_input(
+                    list(pre.inputs),
+                    list(zip(*[(0, 1)])),
+                )
+                rec["startup_1row"] = startup_probe(engines, one_row, tmp_path)
                 payload_files = {}
+                io_splits: dict[str, dict] = {}
                 for batch, blob in payloads_bytes.items():
                     path = shm / f"rattle-superopt-{name}-{batch}.bin"
                     path.write_bytes(blob)
                     payload_files[batch] = path
+                    io_splits[batch] = collect_io_splits(engines, path, tmp_path)
                 samples = bench_engines(engines, payload_files, tmp_path)
                 rec["bench"] = summarize(samples)
+                for batch, engines_splits in io_splits.items():
+                    bucket = rec["bench"].setdefault(batch, {})
+                    for engine, split in engines_splits.items():
+                        bucket.setdefault(engine, {})["split_median"] = {
+                            key: round(value, 8) for key, value in split.items()
+                        }
                 rec["copy_median"] = {}
                 for batch, blob in payloads_bytes.items():
                     copies = [copy_seconds(blob, tmp_path) for _ in range(REPEATS)]
@@ -639,17 +818,20 @@ def _pick_winner(rec: dict) -> dict | None:
                 n += 1
         scores[variant] = total / n if n else math.inf
     best = min(scores, key=scores.get)
-    gcc = {}
+    vs = {}
     for batch, engines in bench.items():
-        if "fused_c_gcc" in engines and f"rattle_{best}" in engines:
-            cmed = engines["fused_c_gcc"]["median"]
-            rmed = engines[f"rattle_{best}"]["median"]
-            gcc[batch] = {
-                "rattle": rmed,
-                "fused_c_gcc": cmed,
-                "delta_vs_c": None if not cmed else round((rmed - cmed) / cmed, 4),
-            }
-    return {"variant": best, "mean_median": scores[best], "vs_gcc": gcc}
+        rkey = f"rattle_{best}"
+        if rkey not in engines:
+            continue
+        rmed = engines[rkey]["median"]
+        rec = {"rattle": rmed}
+        for cname in ("fused_c_gcc", "fused_c_clang", "simd_c_gcc", "simd_c_clang"):
+            if cname in engines and engines[cname]["median"]:
+                cmed = engines[cname]["median"]
+                rec[cname] = cmed
+                rec[f"delta_vs_{cname}"] = round((rmed - cmed) / cmed, 4)
+        vs[batch] = rec
+    return {"variant": best, "mean_median": scores[best], "vs_c": vs}
 
 
 def _sha256_text(text: str) -> str:
@@ -671,6 +853,10 @@ def write_outputs(report: dict, dest: Path | None = None) -> tuple[Path, Path]:
 
 
 def rattle_ready() -> bool:
+    if os.environ.get("RATTLE_PROOF_EXECROOT"):
+        return True
+    if os.environ.get("RATTLE_ROOT"):
+        return True
     env = os.environ.get("RATTLE_HOME")
     if env and (Path(env) / "bin" / "rattle-run").is_file():
         return True

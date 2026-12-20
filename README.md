@@ -12,7 +12,7 @@ This is research software. It is not production ready.
 - `docs/architecture.md` — compilation, verdict, and `.so` proof boundary
 - `docs/databricks-integration.md` — unmeasured Databricks and Photon constraints
 - `docs/milestone-1-report.md` — measured results for the vertical slice
-- `docs/superopt-report.md` — verified superoptimization search vs fused C
+- `docs/superopt-report.md` — verified superoptimization search vs `-static` scalar and AVX2 C
 - `docs/track-c-report.md` — binary fixtures and in-process C-ABI harness
 - `docs/helpers-5op.md` — 5-op helpers and opaque `unfoldable pub` specs
 - `rattle_spark/` — extractor, IR, optimizer, contract generator, cache, Spark driver, C-ABI harness

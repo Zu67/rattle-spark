@@ -33,7 +33,10 @@ def main() -> int:
     kernels = {name: project for name, project in target_projects().items() if name in wanted}
     prove = not args.no_prove
     if prove and not rattle_ready():
-        print("Rattle toolchain is not ready; set RATTLE_HOME to prove variants.")
+        print(
+            "Rattle toolchain is not ready; set RATTLE_HOME, "
+            "RATTLE_PROOF_EXECROOT, or RATTLE_ROOT to prove variants."
+        )
         return 2
     if prove:
         os.environ.setdefault("RATTLE_HOME", str(Path.home() / ".rattle"))

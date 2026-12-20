@@ -1,25 +1,9 @@
-/* Fused conventional baseline for INT32 ANSI add.
+/* Fused scalar C baseline for INT32 ANSI add.
  *
- * Reads the same RSK1 batch the Rattle worker reads and writes the same RSO1
- * result. Compile with: gcc -O3 -march=native -o native_add native_add.c
+ * Syscall I/O (open/fstat/read + one write). Compile with:
+ *   gcc -O3 -march=native -static -o native_add native_add.c
  */
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-
-static int bit_set(const uint8_t *bits, uint32_t index) {
-    return (bits[index / 8] >> (index % 8)) & 1;
-}
-
-static void set_bit(uint8_t *bits, uint32_t index) {
-    bits[index / 8] |= (uint8_t)(1u << (index % 8));
-}
-
-static double ns_seconds(struct timespec a, struct timespec b) {
-    return (double)(b.tv_sec - a.tv_sec) + (double)(b.tv_nsec - a.tv_nsec) / 1e9;
-}
+#include "native_io.h"
 
 int main(int argc, char **argv) {
     if (argc < 3 || argc > 4) {
@@ -30,60 +14,38 @@ int main(int argc, char **argv) {
     if (timed) {
         clock_gettime(CLOCK_MONOTONIC, &t0);
     }
-    FILE *in = fopen(argv[1], "rb");
-    if (!in) {
+    size_t size = 0;
+    uint8_t *bytes = read_all(argv[1], &size);
+    if (!bytes) {
         return 3;
     }
-    if (fseek(in, 0, SEEK_END) != 0) {
-        return 3;
-    }
-    long size = ftell(in);
-    if (size < 12) {
-        return 4;
-    }
-    rewind(in);
-    uint8_t *bytes = malloc((size_t)size);
-    if (!bytes || fread(bytes, 1, (size_t)size, in) != (size_t)size) {
-        return 3;
-    }
-    fclose(in);
     if (timed) {
         clock_gettime(CLOCK_MONOTONIC, &t1);
     }
-    if (memcmp(bytes, "RSK1", 4) != 0) {
-        return 4;
+    uint32_t nrows = 0;
+    const uint8_t *valid0 = NULL;
+    const uint8_t *valid1 = NULL;
+    const int32_t *vals0 = NULL;
+    const int32_t *vals1 = NULL;
+    int rc = parse_rsk1_i32x2(bytes, size, &nrows, &valid0, &valid1, &vals0, &vals1);
+    if (rc != 0) {
+        free(bytes);
+        return rc;
     }
-    uint32_t nrows, ncols;
-    memcpy(&nrows, bytes + 4, 4);
-    memcpy(&ncols, bytes + 8, 4);
-    if (ncols != 2) {
-        return 4;
-    }
-    size_t at = 12;
-    size_t valid_len = (nrows + 7) / 8;
-    const uint8_t *valid[2];
-    const int32_t *vals[2];
-    for (int col = 0; col < 2; col++) {
-        if (at + 1 + valid_len + (size_t)nrows * 4 > (size_t)size || bytes[at] != 1) {
-            return 4;
-        }
-        at += 1;
-        valid[col] = bytes + at;
-        at += valid_len;
-        vals[col] = (const int32_t *)(bytes + at);
-        at += (size_t)nrows * 4;
-    }
-
-    uint8_t *out_valid = calloc(valid_len, 1);
-    int32_t *out_vals = malloc((size_t)nrows * 4);
+    size_t valid_len = ((size_t)nrows + 7) / 8;
+    uint8_t *out_valid = (uint8_t *)calloc(valid_len, 1);
+    int32_t *out_vals = (int32_t *)malloc((size_t)nrows * 4);
     if (!out_valid || !out_vals) {
+        free(bytes);
+        free(out_valid);
+        free(out_vals);
         return 3;
     }
     for (uint32_t row = 0; row < nrows; row++) {
-        int a_null = !bit_set(valid[0], row);
-        int b_null = !bit_set(valid[1], row);
-        int32_t a = vals[0][row];
-        int32_t b = vals[1][row];
+        int a_null = !bit_set(valid0, row);
+        int b_null = !bit_set(valid1, row);
+        int32_t a = vals0[row];
+        int32_t b = vals1[row];
         int32_t result = 0;
         int result_null = 1;
         if (a_null || b_null) {
@@ -105,20 +67,15 @@ int main(int argc, char **argv) {
     if (timed) {
         clock_gettime(CLOCK_MONOTONIC, &t2);
     }
-
-    FILE *out = fopen(argv[2], "wb");
-    if (!out) {
+    size_t out_len = 0;
+    uint8_t *out = pack_rso1_i32(nrows, out_valid, out_vals, &out_len);
+    if (!out || write_all(argv[2], out, out_len) != 0) {
+        free(bytes);
+        free(out_valid);
+        free(out_vals);
+        free(out);
         return 3;
     }
-    uint32_t status = 0;
-    fwrite("RSO1", 1, 4, out);
-    fwrite(&status, 4, 1, out);
-    fwrite(&nrows, 4, 1, out);
-    uint8_t dtype = 1;
-    fwrite(&dtype, 1, 1, out);
-    fwrite(out_valid, 1, valid_len, out);
-    fwrite(out_vals, 4, nrows, out);
-    fclose(out);
     if (timed) {
         clock_gettime(CLOCK_MONOTONIC, &t3);
         fprintf(stderr, "read=%.9f loop=%.9f write=%.9f\n",
@@ -127,21 +84,12 @@ int main(int argc, char **argv) {
     free(bytes);
     free(out_valid);
     free(out_vals);
+    free(out);
     return 0;
-overflow: {
-    FILE *err = fopen(argv[2], "wb");
-    if (!err) {
-        return 3;
-    }
-    uint32_t status = 1;
-    uint32_t zero = 0;
-    fwrite("RSO1", 1, 4, err);
-    fwrite(&status, 4, 1, err);
-    fwrite(&zero, 4, 1, err);
-    fclose(err);
+overflow:
+    write_overflow(argv[2]);
     free(bytes);
     free(out_valid);
     free(out_vals);
     return 10;
-}
 }
