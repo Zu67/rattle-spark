@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int bit_set(const uint8_t *bits, uint32_t index) {
     return (bits[index / 8] >> (index % 8)) & 1;
@@ -16,9 +17,18 @@ static void set_bit(uint8_t *bits, uint32_t index) {
     bits[index / 8] |= (uint8_t)(1u << (index % 8));
 }
 
+static double ns_seconds(struct timespec a, struct timespec b) {
+    return (double)(b.tv_sec - a.tv_sec) + (double)(b.tv_nsec - a.tv_nsec) / 1e9;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3) {
+    if (argc < 3 || argc > 4) {
         return 2;
+    }
+    int timed = argc == 4 && strcmp(argv[3], "--time") == 0;
+    struct timespec t0, t1, t2, t3;
+    if (timed) {
+        clock_gettime(CLOCK_MONOTONIC, &t0);
     }
     FILE *in = fopen(argv[1], "rb");
     if (!in) {
@@ -37,6 +47,9 @@ int main(int argc, char **argv) {
         return 3;
     }
     fclose(in);
+    if (timed) {
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+    }
     if (memcmp(bytes, "RSK1", 4) != 0) {
         return 4;
     }
@@ -79,14 +92,14 @@ int main(int argc, char **argv) {
         } else if (a > 100 && b < 50) {
             int32_t sum;
             if (__builtin_add_overflow(a, b, &sum)) {
-                return 10;
+                goto overflow;
             }
             result_null = 0;
             result = sum;
         } else {
             int32_t diff;
             if (__builtin_sub_overflow(a, b, &diff)) {
-                return 10;
+                goto overflow;
             }
             result_null = 0;
             result = diff;
@@ -95,6 +108,9 @@ int main(int argc, char **argv) {
         if (!result_null) {
             set_bit(out_valid, row);
         }
+    }
+    if (timed) {
+        clock_gettime(CLOCK_MONOTONIC, &t2);
     }
 
     FILE *out = fopen(argv[2], "wb");
@@ -110,8 +126,29 @@ int main(int argc, char **argv) {
     fwrite(out_valid, 1, valid_len, out);
     fwrite(out_vals, 4, nrows, out);
     fclose(out);
+    if (timed) {
+        clock_gettime(CLOCK_MONOTONIC, &t3);
+        fprintf(stderr, "read=%.9f loop=%.9f write=%.9f\n",
+                ns_seconds(t0, t1), ns_seconds(t1, t2), ns_seconds(t2, t3));
+    }
     free(bytes);
     free(out_valid);
     free(out_vals);
     return 0;
+overflow: {
+    FILE *err = fopen(argv[2], "wb");
+    if (!err) {
+        return 3;
+    }
+    uint32_t status = 1;
+    uint32_t zero = 0;
+    fwrite("RSO1", 1, 4, err);
+    fwrite(&status, 4, 1, err);
+    fwrite(&zero, 4, 1, err);
+    fclose(err);
+    free(bytes);
+    free(out_valid);
+    free(out_vals);
+    return 10;
+}
 }

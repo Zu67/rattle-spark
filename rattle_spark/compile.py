@@ -10,9 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rattle_spark.cache import CacheEntry, KernelCache, fingerprint
-from rattle_spark.codegen import generate_program
+from rattle_spark.codegen import coerce_variant, generate_program
 from rattle_spark.ir import IR_VERSION, Project
 from rattle_spark.toolchain import LIBRARY_CRATES, library_rti, rattle_bin, rattle_root
+from rattle_spark.variants import KernelVariant
 
 
 @dataclass
@@ -28,8 +29,14 @@ class CompileResult:
     log: str
 
 
-def kernel_key(project: Project, proved: bool, spec_project: Project | None = None) -> str:
+def kernel_key(
+    project: Project,
+    proved: bool,
+    spec_project: Project | None = None,
+    variant: KernelVariant | str | None = None,
+) -> str:
     spec_project = spec_project or project
+    variant = coerce_variant(variant)
     return fingerprint(
         {
             "ir": IR_VERSION,
@@ -37,23 +44,29 @@ def kernel_key(project: Project, proved: bool, spec_project: Project | None = No
             "spec_canonical": spec_project.canonical(),
             "proved": proved,
             "rattle": _rattle_id(),
-            "compiler": "rattle-spark-0.1.5",
+            "compiler": "rattle-spark-0.1.6",
+            "variant": variant.value,
         }
     )
 
 
-def contract_bundle(project: Project, spec_project: Project | None = None) -> tuple[str, str, str, str]:
+def contract_bundle(
+    project: Project,
+    spec_project: Project | None = None,
+    variant: KernelVariant | str | None = None,
+) -> tuple[str, str, str, str]:
     """Kernel body from the implementation IR; root AnTT spec from pre-opt IR.
 
     Helper contracts are bound to the body tree by structural identity in the
     pre-opt spec tree (F-025). `agrees` / `batch_agrees` stay on the original
     pre-optimization expression so an optimizer rewrite cannot hide in both
-    spec and impl.
+    spec and impl. `variant` changes only the generated body.
     """
     from rattle_spark.specs import generate_invariants, generate_proofs, generate_specs
 
     spec_project = spec_project or project
-    source_text = generate_program(project, spec_project=spec_project)
+    variant = coerce_variant(variant)
+    source_text = generate_program(project, spec_project=spec_project, variant=variant)
     specs_text = generate_specs(spec_project, impl_project=project)
     proofs_text = generate_proofs(project, spec_project=spec_project)
     invariants_text = generate_invariants(project)
@@ -65,6 +78,7 @@ def run_theorem(
     source_text: str | None = None,
     work: Path | None = None,
     spec_project: Project | None = None,
+    variant: KernelVariant | str | None = None,
 ) -> tuple[bool, str, float]:
     """Run `rattle theorem` (or `rattle-run --proved` if no execroot).
 
@@ -72,14 +86,15 @@ def run_theorem(
     that still type-checks should make theorem return non-zero.
     """
     spec_project = spec_project or project
+    variant = coerce_variant(variant)
     bundle_source, specs_text, proofs_text, invariants_text = contract_bundle(
-        project, spec_project=spec_project
+        project, spec_project=spec_project, variant=variant
     )
     if source_text is None:
         source_text = bundle_source
     root_dir = work or Path("/tmp/rattle-spark-theorem")
     root_dir.mkdir(parents=True, exist_ok=True)
-    key = kernel_key(project, proved=True, spec_project=spec_project)[:16]
+    key = kernel_key(project, proved=True, spec_project=spec_project, variant=variant)[:16]
     entry = CacheEntry(key=key, directory=root_dir / key)
     entry.directory.mkdir(parents=True, exist_ok=True)
     (entry.directory / "specs").mkdir(exist_ok=True)
@@ -98,12 +113,16 @@ def compile_project(
     cache: KernelCache | None = None,
     proved: bool = False,
     spec_project: Project | None = None,
+    variant: KernelVariant | str | None = None,
 ) -> CompileResult:
     cache = cache or KernelCache()
     spec_project = spec_project or project
-    key = kernel_key(project, proved=proved, spec_project=spec_project)
+    variant = coerce_variant(variant)
+    key = kernel_key(project, proved=proved, spec_project=spec_project, variant=variant)
     hit = cache.lookup(key)
-    source_text, specs_text, proofs_text, invariants_text = contract_bundle(project, spec_project)
+    source_text, specs_text, proofs_text, invariants_text = contract_bundle(
+        project, spec_project, variant=variant
+    )
     specs_path = (hit.directory / "specs" / "Lib.antt") if hit is not None else None
     if (
         hit is not None
@@ -143,7 +162,7 @@ def compile_project(
     result.compile_seconds = elapsed if not proved else result.compile_seconds
     if proved and result.verify_seconds == 0.0:
         result.verify_seconds = elapsed
-    entry.meta.write_text(_meta_json(result, project, spec_project))
+    entry.meta.write_text(_meta_json(result, project, spec_project, variant=variant))
     return result
 
 
@@ -177,10 +196,65 @@ def _compile_proved(entry: CacheEntry, source_text: str) -> CompileResult:
     direct = _direct_proved(entry)
     if direct is not None:
         return direct
+    via_run = _rattle_run_proved(entry)
+    if via_run is not None:
+        return via_run
     bazel = _bazel_proved(entry)
     if bazel is None:
         raise RuntimeError("proved build requires Bazel and the Rattle library theorems")
     return bazel
+
+
+def _rattle_run_proved(entry: CacheEntry) -> CompileResult | None:
+    """`rattle-run --proved --release` is `rattle verdict -O3` with library proofs."""
+    home = _rattle_run_home()
+    if home is None:
+        return None
+    crate = entry.directory
+    (crate / "src").mkdir(exist_ok=True)
+    (crate / "src" / "main.rt").write_text(entry.source.read_text())
+    binary = entry.binary
+    started = time.perf_counter()
+    proc = subprocess.run(
+        [
+            str(home / "bin" / "rattle-run"),
+            "--proved",
+            "--release",
+            "--build-only",
+            "--name",
+            "kernel",
+            "-o",
+            str(binary),
+            str(crate),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RATTLE_HOME": str(home)},
+    )
+    elapsed = time.perf_counter() - started
+    log = proc.stdout + proc.stderr
+    if proc.returncode != 0 or not binary.is_file():
+        raise RuntimeError(f"rattle-run --proved --release failed ({proc.returncode}):\n{log}")
+    binary.chmod(0o755)
+    marker = entry.directory / "kernel.verdict"
+    if marker.exists():
+        marker.chmod(0o644)
+    marker.write_text(
+        "rattle verdict -O3\n"
+        f"rattle-run=--proved --release\n"
+        f"verdict_seconds={elapsed:.3f}\n"
+    )
+    return CompileResult(
+        key=entry.key,
+        binary=binary,
+        source=entry.source,
+        cache_hit=False,
+        proved=True,
+        compile_seconds=elapsed,
+        verify_seconds=elapsed,
+        verdict="proved-batch-contract",
+        log=log,
+    )
 
 
 _LOGIC = (
@@ -707,10 +781,16 @@ def _rattle_id() -> str:
     return digest.hexdigest()
 
 
-def _meta_json(result: CompileResult, project: Project, spec_project: Project | None = None) -> str:
+def _meta_json(
+    result: CompileResult,
+    project: Project,
+    spec_project: Project | None = None,
+    variant: KernelVariant | str | None = None,
+) -> str:
     import json
 
     spec_project = spec_project or project
+    variant = coerce_variant(variant)
     return json.dumps(
         {
             "key": result.key,
@@ -719,6 +799,7 @@ def _meta_json(result: CompileResult, project: Project, spec_project: Project | 
             "canonical": project.canonical(),
             "spec_canonical": spec_project.canonical(),
             "spec_from": "pre-optimization",
+            "variant": variant.value,
             "cache_hit": result.cache_hit,
         },
         indent=2,

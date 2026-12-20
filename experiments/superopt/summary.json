@@ -1,0 +1,529 @@
+{
+  "seed": 12345,
+  "trials": 5,
+  "repeats": 9,
+  "kernels": {
+    "milestone_case": {
+      "spec_fixed": true,
+      "variants": {
+        "A": {
+          "variant": "A",
+          "title": "baseline unchecked RSO1 row loop",
+          "kernel": "milestone_case",
+          "source_changed": false,
+          "spec_unchanged": true,
+          "proved": true,
+          "rejected": false,
+          "reason": "cache-hit",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 6.203,
+          "binary": ".rattle-cache/654cd999d049110b50bebc31a4ecad357dbaa04c74a766683c76c10da7fa26e1/kernel",
+          "attempts": 1,
+          "mutation_rejected": true,
+          "mutation_seconds": 6.481,
+          "mutation_log_tail": "stopped at its own limit of 4000000 steps (`steps n` at the end of a call of `grind` sets it, up to 12800000), so the goal may hold\n      the first search took no instance of `known.overflow_bytes.range-facts.1`, `known.eval_row.range-variants.Ok`, `known.ranges-loop-row.encoded-facts.1` (if the goal needs one, list it with its arguments)\n      these don't unfold here, and an `unfolding` line may name them: `replicate`, `RattleSpecs.ThisTarget.usize_bits`, `e14_over`, `e14_null`\n\nfound 2 errors\n"
+        },
+        "B": {
+          "variant": "B",
+          "title": "branchless / cmov-friendly CASE",
+          "kernel": "milestone_case",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": true,
+          "rejected": false,
+          "reason": "cache-hit",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 6.485,
+          "binary": ".rattle-cache/b436fd91ab022df6ab2f70b8a00ca2c5531afc438d07465958a0fc6ba5da5906/kernel",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        },
+        "C": {
+          "variant": "C",
+          "title": "8-row all-valid validity fast path",
+          "kernel": "milestone_case",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": false,
+          "rejected": true,
+          "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk, loop-i, loop-i-else-a_bits-eq255\n  --> /agent/repos/rattle-spark/.rattle-cache/b51e1c7d401100aa094162e3310fe6534e7b8c3fa1e4c4175eb84ee91d90da14/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 2.476172672999951,
+          "binary": "",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        },
+        "D": {
+          "variant": "D",
+          "title": "unrolled branchless + chunked fast path",
+          "kernel": "milestone_case",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": false,
+          "rejected": true,
+          "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk\n  --> /agent/repos/rattle-spark/.rattle-cache/6bd2e08f56be7f259548d1857650642712958f39cebb4080878dd11cb856e7f3/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 3.4767021390000536,
+          "binary": "",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        }
+      },
+      "winner": {
+        "variant": "A",
+        "mean_median": 0.0074670025,
+        "vs_gcc": {
+          "periodic_200000": {
+            "rattle": 0.00199337,
+            "fused_c_gcc": 0.00208634,
+            "delta_vs_c": -0.0446
+          },
+          "signed_random_null_200000": {
+            "rattle": 0.00314377,
+            "fused_c_gcc": 0.00311403,
+            "delta_vs_c": 0.0096
+          },
+          "periodic_1000000": {
+            "rattle": 0.0093412,
+            "fused_c_gcc": 0.00872458,
+            "delta_vs_c": 0.0707
+          },
+          "signed_random_null_1000000": {
+            "rattle": 0.01538967,
+            "fused_c_gcc": 0.01467525,
+            "delta_vs_c": 0.0487
+          }
+        }
+      },
+      "equality": {
+        "ok": true,
+        "mismatches": []
+      },
+      "bench": {
+        "periodic_200000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00208634,
+            "min": 0.00197685,
+            "max": 0.00228105,
+            "split_median": {
+              "read": 0.0005676,
+              "loop": 0.00068859,
+              "write": 0.00028279
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00205805,
+            "min": 0.00198021,
+            "max": 0.00242712,
+            "split_median": {
+              "read": 0.00056652,
+              "loop": 0.00063154,
+              "write": 0.00029223
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00199337,
+            "min": 0.00186257,
+            "max": 0.00217524
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.00301891,
+            "min": 0.00291571,
+            "max": 0.00513827
+          }
+        },
+        "signed_random_null_200000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00311403,
+            "min": 0.0029945,
+            "max": 0.00415599,
+            "split_median": {
+              "read": 0.00056471,
+              "loop": 0.00172606,
+              "write": 0.00029988
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00315858,
+            "min": 0.00301588,
+            "max": 0.00424152,
+            "split_median": {
+              "read": 0.00057244,
+              "loop": 0.00183374,
+              "write": 0.00030145
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00314377,
+            "min": 0.00298808,
+            "max": 0.00399674
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.00454765,
+            "min": 0.0044688,
+            "max": 0.00633148
+          }
+        },
+        "periodic_1000000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00872458,
+            "min": 0.00800837,
+            "max": 0.01107972,
+            "split_median": {
+              "read": 0.00370437,
+              "loop": 0.00358317,
+              "write": 0.00182098
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00833065,
+            "min": 0.00770963,
+            "max": 0.01159646,
+            "split_median": {
+              "read": 0.00267123,
+              "loop": 0.00318752,
+              "write": 0.00178836
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.0093412,
+            "min": 0.00845385,
+            "max": 0.01260668
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.01424584,
+            "min": 0.01376582,
+            "max": 0.02323192
+          }
+        },
+        "signed_random_null_1000000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.01467525,
+            "min": 0.01366406,
+            "max": 0.018773,
+            "split_median": {
+              "read": 0.00337834,
+              "loop": 0.00900571,
+              "write": 0.00186853
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.01486267,
+            "min": 0.01394877,
+            "max": 0.01698609,
+            "split_median": {
+              "read": 0.00335634,
+              "loop": 0.00936666,
+              "write": 0.00183729
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.01538967,
+            "min": 0.01480875,
+            "max": 0.01787536
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.02334106,
+            "min": 0.02240175,
+            "max": 0.02601759
+          }
+        }
+      },
+      "root_spec_sha256": "212d4b2309ad7a5f21c83e2537c9d1e5fce8710cae70323d07cb761d35d4df36",
+      "copy_median": {
+        "periodic_200000": 0.00072681,
+        "signed_random_null_200000": 0.00071098,
+        "periodic_1000000": 0.00375466,
+        "signed_random_null_1000000": 0.00373236
+      },
+      "mutation": {
+        "variant": "A",
+        "rejected": true,
+        "seconds": 6.481
+      }
+    },
+    "int32_ansi_add": {
+      "spec_fixed": true,
+      "variants": {
+        "A": {
+          "variant": "A",
+          "title": "baseline unchecked RSO1 row loop",
+          "kernel": "int32_ansi_add",
+          "source_changed": false,
+          "spec_unchanged": true,
+          "proved": true,
+          "rejected": false,
+          "reason": "cache-hit",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 6.054,
+          "binary": ".rattle-cache/55d9e961f93bb19f4bc91a48bd8a5016149d3b731305e05bf178dda7411f0f69/kernel",
+          "attempts": 1,
+          "mutation_rejected": true,
+          "mutation_seconds": 6.032,
+          "mutation_log_tail": "                              ^^^^^\n      `grind` stopped at its own limit of splits in one case, past which no list or tree is split, so the goal may hold\n      the first search took no instance of `known.overflow_bytes.range-facts.1`, `known.eval_row.range-variants.Ok`, `known.ranges-loop-row.encoded-facts.1` (if the goal needs one, list it with its arguments)\n      these don't unfold here, and an `unfolding` line may name them: `replicate`, `RattleSpecs.ThisTarget.usize_bits`\n\nfound 2 errors\n"
+        },
+        "B": {
+          "variant": "B",
+          "title": "branchless / cmov-friendly CASE",
+          "kernel": "int32_ansi_add",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": true,
+          "rejected": false,
+          "reason": "cache-hit",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 5.898,
+          "binary": ".rattle-cache/14bf124cbc869e25c1048366d25d2ee4f468c09f5a6f1d7ebb5872113956b38f/kernel",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        },
+        "C": {
+          "variant": "C",
+          "title": "8-row all-valid validity fast path",
+          "kernel": "int32_ansi_add",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": false,
+          "rejected": true,
+          "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk, loop-i, loop-i-else-a_bits-eq255\n  --> /agent/repos/rattle-spark/.rattle-cache/c4ee00b5b9f286be5b16155f01019674a94101ea52a9ab322351daed3bde34ab/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 2.3876973200000293,
+          "binary": "",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        },
+        "D": {
+          "variant": "D",
+          "title": "unrolled branchless + chunked fast path",
+          "kernel": "int32_ansi_add",
+          "source_changed": true,
+          "spec_unchanged": true,
+          "proved": false,
+          "rejected": true,
+          "reason": "rattle-run --proved --release failed (1):\nerror: missing field(s) of `run_batch-given`: loop-chunk\n  --> /agent/repos/rattle-spark/.rattle-cache/01344de2741edbc676145aa1e1d7299a10cb878771b288b68f6ac05e570f7da4/proofs/Invariants.antt:13:13\n   |\n13 | run_batch = record {\n   |             ^^^^^^^^\n\nfound 1 error\n",
+          "theorem_seconds": 0.0,
+          "verdict_seconds": 3.057438262000005,
+          "binary": "",
+          "attempts": 1,
+          "mutation_rejected": null,
+          "mutation_seconds": 0.0,
+          "mutation_log_tail": ""
+        }
+      },
+      "winner": {
+        "variant": "A",
+        "mean_median": 0.0053547775,
+        "vs_gcc": {
+          "periodic_200000": {
+            "rattle": 0.0016,
+            "fused_c_gcc": 0.00183064,
+            "delta_vs_c": -0.126
+          },
+          "signed_random_null_200000": {
+            "rattle": 0.00206806,
+            "fused_c_gcc": 0.0021828,
+            "delta_vs_c": -0.0526
+          },
+          "periodic_1000000": {
+            "rattle": 0.00759309,
+            "fused_c_gcc": 0.00742971,
+            "delta_vs_c": 0.022
+          },
+          "signed_random_null_1000000": {
+            "rattle": 0.01015796,
+            "fused_c_gcc": 0.01037494,
+            "delta_vs_c": -0.0209
+          }
+        }
+      },
+      "equality": {
+        "ok": true,
+        "mismatches": []
+      },
+      "bench": {
+        "periodic_200000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00183064,
+            "min": 0.0017263,
+            "max": 0.00470284,
+            "split_median": {
+              "read": 0.00056777,
+              "loop": 0.00045182,
+              "write": 0.00028035
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00179341,
+            "min": 0.001679,
+            "max": 0.00262803,
+            "split_median": {
+              "read": 0.00066435,
+              "loop": 0.00050034,
+              "write": 0.00030678
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.0016,
+            "min": 0.00153326,
+            "max": 0.00203642
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.00186547,
+            "min": 0.00171209,
+            "max": 0.00269014
+          }
+        },
+        "signed_random_null_200000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.0021828,
+            "min": 0.00210203,
+            "max": 0.00309362,
+            "split_median": {
+              "read": 0.00054237,
+              "loop": 0.0008397,
+              "write": 0.0002854
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00212506,
+            "min": 0.0020504,
+            "max": 0.00235759,
+            "split_median": {
+              "read": 0.00054409,
+              "loop": 0.00077969,
+              "write": 0.0003034
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00206806,
+            "min": 0.00198516,
+            "max": 0.00269291
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.00224908,
+            "min": 0.00215801,
+            "max": 0.00265694
+          }
+        },
+        "periodic_1000000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.00742971,
+            "min": 0.00692428,
+            "max": 0.00928429,
+            "split_median": {
+              "read": 0.00275045,
+              "loop": 0.00228246,
+              "write": 0.00164429
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00744053,
+            "min": 0.00696483,
+            "max": 0.01031346,
+            "split_median": {
+              "read": 0.00280133,
+              "loop": 0.00227659,
+              "write": 0.00166471
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.00759309,
+            "min": 0.00706995,
+            "max": 0.00907671
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.00861622,
+            "min": 0.00819191,
+            "max": 0.0110317
+          }
+        },
+        "signed_random_null_1000000": {
+          "fused_c_gcc": {
+            "n": 45,
+            "median": 0.01037494,
+            "min": 0.00910671,
+            "max": 0.01376312,
+            "split_median": {
+              "read": 0.00348828,
+              "loop": 0.00436991,
+              "write": 0.00179988
+            }
+          },
+          "fused_c_clang": {
+            "n": 45,
+            "median": 0.00951118,
+            "min": 0.00875204,
+            "max": 0.0143315,
+            "split_median": {
+              "read": 0.00299133,
+              "loop": 0.00414072,
+              "write": 0.00177564
+            }
+          },
+          "rattle_A": {
+            "n": 45,
+            "median": 0.01015796,
+            "min": 0.00948725,
+            "max": 0.01482433
+          },
+          "rattle_B": {
+            "n": 45,
+            "median": 0.01137451,
+            "min": 0.01053088,
+            "max": 0.01488942
+          }
+        }
+      },
+      "root_spec_sha256": "f03a18481a5ae3c8670daecf3f9f2653a00901dc160612316ccf26dc04ea9038",
+      "copy_median": {
+        "periodic_200000": 0.00071698,
+        "signed_random_null_200000": 0.00069498,
+        "periodic_1000000": 0.00368208,
+        "signed_random_null_1000000": 0.00367406
+      },
+      "mutation": {
+        "variant": "A",
+        "rejected": true,
+        "seconds": 6.032
+      }
+    }
+  }
+}
