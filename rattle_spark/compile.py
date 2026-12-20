@@ -28,31 +28,56 @@ class CompileResult:
     log: str
 
 
-def kernel_key(project: Project, proved: bool) -> str:
+def kernel_key(project: Project, proved: bool, spec_project: Project | None = None) -> str:
+    spec_project = spec_project or project
     return fingerprint(
         {
             "ir": IR_VERSION,
             "canonical": project.canonical(),
+            "spec_canonical": spec_project.canonical(),
             "proved": proved,
             "rattle": _rattle_id(),
-            "compiler": "rattle-spark-0.1.1",
+            "compiler": "rattle-spark-0.1.2",
         }
     )
+
+
+def contract_bundle(project: Project, spec_project: Project | None = None) -> tuple[str, str, str, str]:
+    """Kernel source from the implementation IR; AnTT specs from pre-opt IR.
+
+    Translation validation: optimizer rewrites may change the kernel body,
+    but they cannot change the spec they are proved against. A shared
+    spec+impl bug therefore cannot pass `rattle theorem`.
+    """
+    from rattle_spark.specs import generate_invariants, generate_proofs, generate_specs
+
+    spec_project = spec_project or project
+    source_text = generate_program(project)
+    specs_text = generate_specs(spec_project)
+    proofs_text = generate_proofs(project)
+    invariants_text = generate_invariants(project)
+    return source_text, specs_text, proofs_text, invariants_text
 
 
 def compile_project(
     project: Project,
     cache: KernelCache | None = None,
     proved: bool = False,
+    spec_project: Project | None = None,
 ) -> CompileResult:
     cache = cache or KernelCache()
-    key = kernel_key(project, proved=proved)
+    spec_project = spec_project or project
+    key = kernel_key(project, proved=proved, spec_project=spec_project)
     hit = cache.lookup(key)
-    source_text = generate_program(project)
-    from rattle_spark.specs import generate_invariants, generate_proofs, generate_specs
-
-    specs_text = generate_specs(project)
-    if hit is not None and hit.source.read_text() == source_text:
+    source_text, specs_text, proofs_text, invariants_text = contract_bundle(project, spec_project)
+    specs_path = (hit.directory / "specs" / "Lib.antt") if hit is not None else None
+    if (
+        hit is not None
+        and hit.source.read_text() == source_text
+        and specs_path is not None
+        and specs_path.is_file()
+        and specs_path.read_text() == specs_text
+    ):
         meta = hit.meta.read_text()
         verdict_ok = (not proved) or (hit.directory / "kernel.verdict").is_file()
         if verdict_ok and (('"proved": true' in meta) == proved):
@@ -73,8 +98,8 @@ def compile_project(
     (entry.directory / "specs").mkdir(exist_ok=True)
     (entry.directory / "proofs").mkdir(exist_ok=True)
     (entry.directory / "specs" / "Lib.antt").write_text(specs_text)
-    (entry.directory / "proofs" / "Lib.antt").write_text(generate_proofs(project))
-    (entry.directory / "proofs" / "Invariants.antt").write_text(generate_invariants(project))
+    (entry.directory / "proofs" / "Lib.antt").write_text(proofs_text)
+    (entry.directory / "proofs" / "Invariants.antt").write_text(invariants_text)
     started = time.perf_counter()
     if proved:
         result = _compile_proved(entry, source_text)
@@ -84,9 +109,7 @@ def compile_project(
     result.compile_seconds = elapsed if not proved else result.compile_seconds
     if proved and result.verify_seconds == 0.0:
         result.verify_seconds = elapsed
-    entry.meta.write_text(
-        _meta_json(result, project)
-    )
+    entry.meta.write_text(_meta_json(result, project, spec_project))
     return result
 
 
@@ -504,15 +527,18 @@ def _rattle_id() -> str:
     return digest.hexdigest()
 
 
-def _meta_json(result: CompileResult, project: Project) -> str:
+def _meta_json(result: CompileResult, project: Project, spec_project: Project | None = None) -> str:
     import json
 
+    spec_project = spec_project or project
     return json.dumps(
         {
             "key": result.key,
             "proved": result.proved,
             "verdict": result.verdict,
             "canonical": project.canonical(),
+            "spec_canonical": spec_project.canonical(),
+            "spec_from": "pre-optimization",
             "cache_hit": result.cache_hit,
         },
         indent=2,

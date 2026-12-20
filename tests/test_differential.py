@@ -6,7 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pyspark.sql import SparkSession
+try:
+    from pyspark.sql import SparkSession
+except ImportError:  # pragma: no cover - optional Spark
+    SparkSession = None
 
 from rattle_spark.cache import KernelCache
 from rattle_spark.engine import execute_sql, rows_as_spark
@@ -23,6 +26,7 @@ FROM input
 """
 
 
+@unittest.skipUnless(SparkSession is not None, "pyspark is required")
 class DifferentialTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
