@@ -9,6 +9,7 @@ from rattle_spark.catalyst import (
     CatalystSnapshot,
     Unsupported,
     freeze_plan,
+    require_leaf_relation,
     simple_name,
     spark_dtype_name,
     strip_aliases,
@@ -88,6 +89,7 @@ def extract_plan(plan: Any, overflow: OverflowMode) -> Project:
     if simple_name(node) != "Project":
         raise Unsupported(f"plan root is {simple_name(node)}, not Project")
     child = strip_aliases(node.child())
+    require_leaf_relation(child)
     inputs = _input_fields(child, node)
     outputs = []
     project_list = node.projectList()

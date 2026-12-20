@@ -145,10 +145,94 @@ def spark_dtype_name(java_type: Any) -> str:
     return name
 
 
+# Analyzed leaf scan relations the extractor may project over. Range,
+# OneRowRelation, and UnresolvedRelation are intentionally absent: Range is
+# not a table scan this pipeline can load, OneRowRelation is SELECT without
+# FROM, and analyzed() never yields UnresolvedRelation.
+LEAF_SCAN_RELATIONS = frozenset(
+    {
+        "LocalRelation",
+        "LogicalRelation",
+        "InMemoryRelation",
+        "DataSourceV2Relation",
+        "DataSourceV2ScanRelation",
+        "HiveTableRelation",
+        "ExternalRDD",
+        "LogicalRDD",
+    }
+)
+
+
 def strip_aliases(node: Any) -> Any:
+    """Peel SubqueryAlias and View wrappers only.
+
+    Does not skip Filter, Project, Join, Limit, or other operators. A VIEW
+    whose body is Project(Filter(...)) is therefore exposed as that inner
+    plan, and require_leaf_relation rejects it instead of hiding the Filter.
+    """
     while simple_name(node) in {"SubqueryAlias", "View"}:
         node = node.child()
     return node
+
+
+def require_leaf_relation(child: Any) -> Any:
+    """Reject Project children that are not analyzed leaf scans.
+
+    Filter, Join, Sort, Limit, computed nested Project, and similar operators
+    must not be dropped: extracting only the outer projection would silently
+    compute over the wrong row set. Spark VALUES / temp-view analysis inserts
+    identity and CAST-attribute Projects under View; those passthrough
+    wrappers are peeled so a real LocalRelation (or other allowlisted scan)
+    can be recognized without hiding a Filter.
+
+    Schema is still taken from `child` itself. This function only checks that
+    the descendant scan is a leaf.
+    """
+    node = child
+    for _ in range(64):
+        node = strip_aliases(node)
+        cls = simple_name(node)
+        if cls in LEAF_SCAN_RELATIONS:
+            _require_zero_plan_children(node, cls)
+            return child
+        if cls == "Project" and _is_passthrough_project(node):
+            node = node.child()
+            continue
+        raise Unsupported(f"unsupported Project child {cls}")
+    raise Unsupported(f"unsupported Project child {simple_name(node)}")
+
+
+def _require_zero_plan_children(node: Any, cls: str) -> None:
+    children = getattr(node, "children", None)
+    if not callable(children):
+        return
+    seq = children()
+    size = getattr(seq, "size", None)
+    if callable(size) and int(size()) != 0:
+        raise Unsupported(f"unsupported Project child {cls}")
+
+
+def _is_passthrough_project(node: Any) -> bool:
+    """True when every projected expression is an attribute, rename, or CAST of one."""
+    project_list = getattr(node, "projectList", None)
+    if not callable(project_list):
+        return False
+    exprs = project_list()
+    size = getattr(exprs, "size", None)
+    if not callable(size) or int(size()) == 0:
+        return False
+    for index in range(int(size())):
+        if not _is_passthrough_expr(exprs.apply(index)):
+            return False
+    return True
+
+
+def _is_passthrough_expr(expr: Any) -> bool:
+    cls = simple_name(expr)
+    if cls in {"Alias", "Cast"}:
+        child = getattr(expr, "child", None)
+        return callable(child) and _is_passthrough_expr(child())
+    return cls == "AttributeReference"
 
 
 def freeze_sql(spark: Any, sql: str, overflow: OverflowMode) -> CatalystSnapshot:
@@ -168,6 +252,7 @@ def freeze_plan(plan: Any, overflow: OverflowMode) -> CatalystSnapshot:
     if simple_name(node) != "Project":
         raise Unsupported(f"plan root is {simple_name(node)}, not Project")
     child = strip_aliases(node.child())
+    require_leaf_relation(child)
     inputs = _freeze_inputs(child)
     outputs = []
     project_list = node.projectList()
