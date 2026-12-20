@@ -23,6 +23,7 @@ including NumPy/Arrow buffer addresses, so compute runs on memory buffers
 without encoding `RSK1` or decoding `RSO1`. Non-zero PyArrow `column.offset`
 is materialized to offset 0. Empty batches (`nrows == 0`) return without a
 native call. `run_numpy` rejects unequal input lengths.
+`validity_from_mask` packs LSB-first bitmaps with `np.packbits(bitorder="little")`.
 
 Edge-case differential tests on that harness matched the reference evaluator
 for INT32/INT64 negatives and `MIN`/`MAX`, NULL validity bits, three-valued
@@ -41,23 +42,27 @@ Unit tests: fixture cache, ABI codegen, proof-boundary labels, evaluator,
 optimizer, and the in-process harness edge cases. Spark differential tests
 were not re-run here.
 
-200,000-row CASE kernel, 5 compute repeats after one warmup, same VM:
+200,000-row CASE kernel, 5 compute repeats after one warmup, same VM.
+The NumPy validity bitmap is packed with `np.packbits(..., bitorder="little")`
+so every valid bit is kept (the previous fancy-index pack kept only the last
+bit per byte and silently marked ~87.5% of rows NULL). The real CASE mask is
+~11% NULL (`i % 17 == 0` / `i % 19 == 0`):
 
 | Path | Median | Artifact | Proved? |
 |---|---|---|---|
-| Python `encode_input` (first build) | 0.0770 s | `RSK1` bytes | n/a |
-| Fixture cache reuse | 0.00027 s | cached `RSK1` | n/a |
-| In-process ctypes compute (`-O3 --whole-program`) | 0.000314 s (0.314 ms) | `.so` | no (`unproved-so`) |
-| Unproved static-PIE file kernel | 0.00595 s | static-PIE | no (`rattle build --unproved`) |
+| Python `encode_input` (first build) | 0.0762 s | `RSK1` bytes | n/a |
+| Fixture cache reuse | 0.00024 s | cached `RSK1` | n/a |
+| In-process ctypes compute (`-O3 --whole-program`) | 0.000798 s (0.798 ms) | `.so` | no (`unproved-so`) |
+| Unproved static-PIE file kernel | 0.00591 s | static-PIE | no (`rattle build --unproved`) |
 | INT32 ANSI add `rattle verdict -O3` | 6.35 s compile | static-PIE | yes |
 
 The in-process number is the `rattle_run_buffers` call on already-materialized
 NumPy buffers. It does not include Python list construction, `RSK1` encode, or
 `RSO1` decode. Fixture reuse is a disk read of the cached batch. Whole-program
-O3 dropped in-process compute from 6.34 ms (`--baseline` object) to 0.314 ms,
-about 20×.
+O3 with the real ~11% NULL mask is 0.798 ms. An earlier 0.314 ms figure used
+the broken bitmap and is not a valid CASE timing.
 
-The `.so` compile of the CASE library took 0.340 s. That library was not
+The `.so` compile of the CASE library took 0.342 s. That library was not
 passed to `rattle verdict`.
 
 ## What was formally established

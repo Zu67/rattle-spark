@@ -10,7 +10,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rattle_spark.abi import ArrowHarness, raise_if_overflow, reference_values
+from rattle_spark.abi import (
+    ArrowHarness,
+    pack_validity,
+    raise_if_overflow,
+    reference_values,
+    validity_from_mask,
+)
 from rattle_spark.boundary import (
     ARTIFACT_SHARED_LIBRARY,
     PROOF_BOUNDARY_SO,
@@ -211,6 +217,42 @@ class AbiHarnessTests(unittest.TestCase):
             self.assertEqual(sliced_got.values, expected, msg=f"sliced offset={offset}")
             self.assertEqual(mat_got.values, expected, msg=f"materialized offset={offset}")
             self.assertEqual(sliced_got.values, mat_got.values, msg=f"agreement offset={offset}")
+
+
+class ValidityFromMaskTests(unittest.TestCase):
+    """LSB-first bitmaps must keep every bit, not only the last one per byte."""
+
+    def test_all_true_byte_is_0xff(self):
+        packed = validity_from_mask([True] * 8)
+        self.assertEqual(int(packed[0]), 0xFF)
+
+    def test_non_multiple_of_eight_and_empty(self):
+        import numpy as np
+
+        empty = validity_from_mask([])
+        self.assertEqual(len(empty), 0)
+        self.assertEqual(empty.dtype, np.uint8)
+        self.assertEqual(list(validity_from_mask(np.array([], dtype=bool))), [])
+        self.assertEqual(int(validity_from_mask([True] * 7)[0]), 0x7F)
+        self.assertEqual(list(validity_from_mask([True] * 9)), [0xFF, 0x01])
+        mixed = [True, False, True, True, False, False, False, True, False]
+        self.assertEqual(list(validity_from_mask(mixed)), [0x8D, 0x00])
+
+    def test_matches_pack_validity_on_random_masks(self):
+        import numpy as np
+
+        rng = np.random.default_rng(28)
+        lengths = [0, 1, 7, 8, 9, 15, 16, 17, 64, 200, 1000]
+        for n in lengths:
+            mask = rng.integers(0, 2, size=n, dtype=np.uint8).astype(bool)
+            packed = bytes(validity_from_mask(mask))
+            reference = bytes(pack_validity([1 if bit else None for bit in mask.tolist()]))
+            self.assertEqual(packed, reference, msg=f"n={n}")
+        bools = [True, False, False, True, True, False, True, False, True]
+        self.assertEqual(
+            bytes(validity_from_mask(bools)),
+            bytes(pack_validity([0 if bit else None for bit in bools])),
+        )
 
 
 if __name__ == "__main__":

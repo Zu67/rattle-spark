@@ -415,12 +415,14 @@ def numpy_case_int32_buffers(nrows: int) -> tuple[list[Any], list[Any]]:
 
 
 def validity_from_mask(valid: Any) -> Any:
+    """Pack a boolean validity mask into an LSB-first Arrow bitmap.
+
+    ``True`` means the row is valid. Empty input yields an empty ``uint8``
+    array so ``nrows == 0`` does not allocate a dummy byte.
+    """
     import numpy as np
 
-    valid = np.asarray(valid, dtype=bool)
-    n = int(valid.shape[0])
-    bits = np.zeros(validity_len(n), dtype=np.uint8)
-    idx = np.nonzero(valid)[0]
-    if idx.size:
-        bits[idx // 8] |= (np.uint8(1) << (idx % 8)).astype(np.uint8)
-    return bits
+    mask = np.asarray(valid, dtype=bool).reshape(-1)
+    if mask.size == 0:
+        return np.zeros(0, dtype=np.uint8)
+    return np.ascontiguousarray(np.packbits(mask, bitorder="little"))
