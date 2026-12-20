@@ -37,7 +37,9 @@ optimizer match Spark SQL. Those claims remain differentially tested.
 ## Shared-library boundary
 
 A Rattle library with `#[unsafe(no_mangle)] pub extern "C"` exports can be
-linked into a `.so` with `rattle link --unproved --image`. Crate-level
+linked into a `.so` with `rattle bodies`, `rattle object -O3 --whole-program`
+on the crate and std `.rtb` files, then `rattle link --unproved --image`.
+Crate-level
 `contracts`, `theorem`, and `typing` can succeed for such a library.
 `rattle verdict --image` refuses the exported function, because foreign
 callers are not held to its `requires`. A `.so` produced by
@@ -59,7 +61,8 @@ artifacts use separate cache keys, separate source files (`main.rt` vs
 ## Binary fixtures
 
 `rattle_spark.fixtures.FixtureCache` stores pre-generated `RSK1` batches
-keyed by dataset name, schema, row count, and codec version. CLI
+keyed by dataset name, schema, row count, codec version, and a content
+hash of the column values. CLI
 benchmarks and tests reuse those files instead of re-serializing hundreds
 of thousands of rows in Python on every run. Fixture reuse is an I/O
 optimization of the file kernel path. It does not move that path inside

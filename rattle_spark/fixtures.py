@@ -1,12 +1,15 @@
 """Cache of pre-generated RSK1 binary fixtures.
 
 CLI benchmarks and tests pay the Python encode cost once per dataset, then
-reuse the bytes. This is the file-kernel input path. In-process C-ABI
-benchmarks skip RSK1 entirely; see ``rattle_spark.abi``.
+reuse the bytes. Cache keys include a content hash of the columns so two
+fixtures with the same schema and row count but different values do not
+collide. This is the file-kernel input path. In-process C-ABI benchmarks
+skip RSK1 entirely; see ``rattle_spark.abi``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass
@@ -18,6 +21,25 @@ from rattle_spark.codec import TYPE_CODE, encode_input
 from rattle_spark.types import DataType, Field, SqlValue
 
 CODEC_VERSION = "rsk1-v1"
+
+
+def columns_digest(columns: Sequence[Sequence[SqlValue]]) -> str:
+    """Content hash so identical-schema, different-content fixtures do not collide."""
+    hasher = hashlib.sha256()
+    hasher.update(len(columns).to_bytes(4, "little"))
+    for column in columns:
+        hasher.update(b"\xff")
+        hasher.update(len(column).to_bytes(8, "little"))
+        for value in column:
+            if value is None:
+                hasher.update(b"\x00")
+            elif isinstance(value, bool):
+                hasher.update(b"\x01")
+                hasher.update(b"\x01" if value else b"\x00")
+            else:
+                hasher.update(b"\x02")
+                hasher.update(int(value).to_bytes(8, "little", signed=True))
+    return hasher.hexdigest()
 
 
 def default_fixture_dir() -> Path:
@@ -49,16 +71,18 @@ class FixtureCache:
         fields: Sequence[Field],
         nrows: int,
         extra: Optional[dict] = None,
+        columns: Sequence[Sequence[SqlValue]] | None = None,
     ) -> str:
-        return fingerprint(
-            {
-                "codec": CODEC_VERSION,
-                "name": name,
-                "nrows": nrows,
-                "fields": [(f.name, f.dtype.value, int(f.nullable)) for f in fields],
-                "extra": extra or {},
-            }
-        )
+        payload: dict = {
+            "codec": CODEC_VERSION,
+            "name": name,
+            "nrows": nrows,
+            "fields": [(f.name, f.dtype.value, int(f.nullable)) for f in fields],
+            "extra": extra or {},
+        }
+        if columns is not None:
+            payload["content"] = columns_digest(columns)
+        return fingerprint(payload)
 
     def lookup(self, key: str) -> Path | None:
         path = self.root / key / "batch.rsk1"
@@ -79,7 +103,7 @@ class FixtureCache:
             nrows = len(columns[0]) if columns else 0
         if nrows is None:
             raise ValueError("nrows is required when using a builder")
-        key = self.key_for(name, fields, int(nrows), extra)
+        key = self.key_for(name, fields, int(nrows), extra, columns=columns)
         directory = self.root / key
         path = directory / "batch.rsk1"
         meta_path = directory / "meta.json"

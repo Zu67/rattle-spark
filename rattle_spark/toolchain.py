@@ -59,11 +59,16 @@ def library_rto(crate: str) -> Path:
     return library_artifact(crate, "rto")
 
 
+def library_rtb(crate: str) -> Path:
+    return library_artifact(crate, "rtb")
+
+
 def libraries_ready() -> bool:
     try:
         rattle_bin()
         for crate in LIBRARY_CRATES:
             library_rti(crate)
+            library_rtb(crate)
         return True
     except FileNotFoundError:
         return False

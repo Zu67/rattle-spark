@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,7 +16,13 @@ from rattle_spark.boundary import (
 )
 from rattle_spark.cache import KernelCache
 from rattle_spark.codegen import generate_library, generate_program
-from rattle_spark.compile import compile_library, compile_project
+from rattle_spark.compile import (
+    _bazel_user,
+    _proof_lib,
+    compile_library,
+    compile_project,
+    proof_execroot,
+)
 from rattle_spark.kernels import int_add_project
 from rattle_spark.toolchain import libraries_ready
 from rattle_spark.types import DataType, OverflowMode
@@ -61,6 +68,15 @@ class ProofBoundaryTests(unittest.TestCase):
             self.assertIn("unproved", pie.verdict)
         finally:
             tmp.cleanup()
+
+    def test_proof_execroot_is_portable(self):
+        source = inspect.getsource(proof_execroot) + inspect.getsource(_proof_lib) + inspect.getsource(
+            _bazel_user
+        )
+        self.assertNotIn("_bazel_ubuntu", source)
+        self.assertIn("_bazel_", inspect.getsource(proof_execroot))
+        self.assertIn("bazel-bin", inspect.getsource(_proof_lib))
+        self.assertIn("USER", inspect.getsource(_bazel_user))
 
 
 if __name__ == "__main__":

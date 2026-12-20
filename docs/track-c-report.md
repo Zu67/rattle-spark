@@ -1,26 +1,34 @@
 # Track C report
 
 All numbers below come from this VM. The in-process `.so` path is
+`rattle bodies` + `rattle object -O3 --whole-program` +
 `rattle link --unproved --image`. It is not an end-to-end `rattle verdict`.
 The proved path is a static-PIE produced by `rattle verdict -O3`.
 
 ## What works
 
 A `FixtureCache` writes an `RSK1` batch once per dataset (name, schema, row
-count, codec version) and reuses the bytes on later CLI and test runs. The
-200,000-row CASE input is therefore not re-serialized in Python every time.
+count, codec version, and a content hash of the column values) and reuses
+the bytes on later CLI and test runs. The 200,000-row CASE input is therefore
+not re-serialized in Python every time.
 
 `generate_library` emits a C-ABI shared library that exports
 `rattle_run_buffers`. The same `eval_row` body as the static-PIE is compiled
-without contracts, and the library has no `main`. `compile_library` links it
-with `rattle link --unproved --image`. `compile_library(..., proved=True)` is
-rejected. Python ctypes (`ArrowHarness`) passes LSB-first validity bitmaps and
-typed value pointers, including NumPy/Arrow buffer addresses, so compute runs
-on memory buffers without encoding `RSK1` or decoding `RSO1`.
+without contracts, and the library has no `main`. `compile_library` writes
+the crate's bodies, then `rattle object -O3 --whole-program` against the
+std `.rtb` artifacts, then `rattle link --unproved --image`.
+`compile_library(..., proved=True)` is rejected. Python ctypes
+(`ArrowHarness`) passes LSB-first validity bitmaps and typed value pointers,
+including NumPy/Arrow buffer addresses, so compute runs on memory buffers
+without encoding `RSK1` or decoding `RSO1`. Non-zero PyArrow `column.offset`
+is materialized to offset 0. Empty batches (`nrows == 0`) return without a
+native call. `run_numpy` rejects unequal input lengths.
 
 Edge-case differential tests on that harness matched the reference evaluator
 for INT32/INT64 negatives and `MIN`/`MAX`, NULL validity bits, three-valued
-AND/OR, ANSI overflow (`Err`/status 1), and legacy wrapping.
+AND/OR, ANSI overflow (`Err`/status 1), and legacy wrapping. Sliced Arrow
+columns at offsets 1, 7, 8, and 9 with mixed nulls match a materialized
+zero-offset copy.
 
 The generated static-PIE still carries `eval_row` and `run_batch` contracts.
 `rattle-run --proved --release` (`rattle verdict -O3`) accepted the INT32 ANSI
@@ -37,19 +45,19 @@ were not re-run here.
 
 | Path | Median | Artifact | Proved? |
 |---|---|---|---|
-| Python `encode_input` (first build) | 0.0764 s | `RSK1` bytes | n/a |
-| Fixture cache reuse | 0.00024 s | cached `RSK1` | n/a |
-| In-process ctypes compute | 0.00634 s | `.so` | no (`unproved-so`) |
-| Unproved static-PIE file kernel | 0.00508 s | static-PIE | no (`rattle build --unproved`) |
+| Python `encode_input` (first build) | 0.0770 s | `RSK1` bytes | n/a |
+| Fixture cache reuse | 0.00027 s | cached `RSK1` | n/a |
+| In-process ctypes compute (`-O3 --whole-program`) | 0.000314 s (0.314 ms) | `.so` | no (`unproved-so`) |
+| Unproved static-PIE file kernel | 0.00595 s | static-PIE | no (`rattle build --unproved`) |
 | INT32 ANSI add `rattle verdict -O3` | 6.35 s compile | static-PIE | yes |
 
 The in-process number is the `rattle_run_buffers` call on already-materialized
 NumPy buffers. It does not include Python list construction, `RSK1` encode, or
-`RSO1` decode. Fixture reuse is a disk read of the cached batch. Compute is
-an order of magnitude below the Python encode, which is the serialization tax
-this track removes from kernel timings.
+`RSO1` decode. Fixture reuse is a disk read of the cached batch. Whole-program
+O3 dropped in-process compute from 6.34 ms (`--baseline` object) to 0.314 ms,
+about 20×.
 
-The `.so` compile of the CASE library took 0.145 s. That library was not
+The `.so` compile of the CASE library took 0.340 s. That library was not
 passed to `rattle verdict`.
 
 ## What was formally established
@@ -70,12 +78,11 @@ Assurance is not uniform.
 - `rattle verdict` is still not claimed on `--unproved` `.so` binaries. The
   Phase Zero refusal stands: `rattle verdict --image` rejects exported C
   functions because foreign callers are not held to `requires`.
-- PyArrow was not used for the 200k timing on this VM (the installed wheel
-  wanted NumPy 2). The in-process path was measured with NumPy buffers, which
-  is the same pointer ABI Arrow would pass for INT32 value and validity
-  buffers.
+- The 200k timing still uses NumPy buffers (the same pointer ABI Arrow would
+  pass for INT32 value and validity buffers). Sliced Arrow offsets were
+  checked in unit tests, not in the 200k loop.
 - The original “821 ms” figure is not what this VM measured for 200k
-  `encode_input` (0.076 s with `array.array`). The tax that Track C removes
+  `encode_input` (0.077 s with `array.array`). The tax that Track C removes
   from compute timings is still the Python `RSK1`/`RSO1` round trip; it is no
   longer on the in-process critical path.
 

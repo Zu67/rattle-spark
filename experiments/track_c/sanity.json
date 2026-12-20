@@ -1,17 +1,18 @@
 {
   "rows": 200000,
   "repeats": 5,
-  "python_rsk1_encode_seconds": 0.07643,
-  "fixture_reuse_median_seconds": 0.00024,
-  "inprocess_compute_median_seconds": 0.00634,
-  "file_kernel_unproved_pie_median_seconds": 0.00508,
+  "python_rsk1_encode_seconds": 0.07699,
+  "fixture_reuse_median_seconds": 0.00027,
+  "inprocess_compute_median_seconds": 0.000314,
+  "file_kernel_unproved_pie_median_seconds": 0.00595,
+  "object": "-O3 --whole-program",
   "inprocess": {
     "artifact": "unproved-shared-library",
     "proved": false,
     "verdict": "unproved-so",
     "proof_boundary": "rattle link --unproved --image",
     "not_a_verdict": true,
-    "compile_seconds": 0.145
+    "compile_seconds": 0.340
   },
   "proved_static_pie": {
     "kernel": "INT32 ANSI add",

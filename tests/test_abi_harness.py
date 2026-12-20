@@ -157,6 +157,61 @@ class AbiHarnessTests(unittest.TestCase):
         self.assertIn(VERDICT_UNPROVED_SO, meta)
         self.assertNotIn('"proved": true', meta)
 
+    def test_run_numpy_rejects_mismatched_lengths(self):
+        import numpy as np
+
+        project = int_add_project(DataType.INT32, OverflowMode.ANSI)
+        harness, _ = self._harness(project)
+        left = np.array([1, 2, 3], dtype=np.int32)
+        right = np.array([4, 5], dtype=np.int32)
+        with self.assertRaises(ValueError) as ctx:
+            harness.run_numpy([left, right])
+        self.assertIn("length mismatch", str(ctx.exception))
+
+    def test_empty_batch_nrows_zero(self):
+        import numpy as np
+
+        project = int_add_project(DataType.INT32, OverflowMode.ANSI)
+        harness, _ = self._harness(project)
+        got = harness.run_columns([[], []])
+        self.assertTrue(got.ok)
+        self.assertEqual(got.values, [])
+        self.assertEqual(got.status, 0)
+        numpy_got = harness.run_numpy(
+            [np.array([], dtype=np.int32), np.array([], dtype=np.int32)]
+        )
+        self.assertTrue(numpy_got.ok)
+        self.assertEqual(numpy_got.values, [])
+
+    def test_arrow_sliced_offsets_match_materialized(self):
+        try:
+            import pyarrow as pa
+        except ImportError:
+            self.skipTest("pyarrow is not installed")
+        project = int_add_project(DataType.INT32, OverflowMode.ANSI)
+        harness, _ = self._harness(project)
+        a = [None, 1, None, 3, 4, None, 6, 7, 8, None, 10, 11, 12, None, 14]
+        b = [10, None, 30, 40, None, 60, 70, None, 90, 100, 110, None, 130, 140, 150]
+        full_a = pa.array(a, type=pa.int32())
+        full_b = pa.array(b, type=pa.int32())
+        self.assertEqual(full_a.offset, 0)
+        for offset in (1, 7, 8, 9):
+            sliced_a = full_a.slice(offset)
+            sliced_b = full_b.slice(offset)
+            self.assertNotEqual(sliced_a.offset, 0, msg=f"offset={offset}")
+            self.assertEqual(sliced_a.offset, offset)
+            table_sliced = pa.table({"a": sliced_a, "b": sliced_b})
+            mat_a = pa.array(sliced_a.to_pylist(), type=pa.int32())
+            mat_b = pa.array(sliced_b.to_pylist(), type=pa.int32())
+            self.assertEqual(mat_a.offset, 0)
+            table_mat = pa.table({"a": mat_a, "b": mat_b})
+            expected = reference_values(project, [a[offset:], b[offset:]])
+            sliced_got = harness.run_arrow_table(table_sliced)
+            mat_got = harness.run_arrow_table(table_mat)
+            self.assertEqual(sliced_got.values, expected, msg=f"sliced offset={offset}")
+            self.assertEqual(mat_got.values, expected, msg=f"materialized offset={offset}")
+            self.assertEqual(sliced_got.values, mat_got.values, msg=f"agreement offset={offset}")
+
 
 if __name__ == "__main__":
     unittest.main()

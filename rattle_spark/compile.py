@@ -21,9 +21,9 @@ from rattle_spark.codegen import generate_library, generate_program
 from rattle_spark.ir import IR_VERSION, Project
 from rattle_spark.toolchain import (
     LIBRARY_CRATES,
+    library_rtb,
     library_rtc,
     library_rti,
-    library_rto,
     rattle_bin,
     rattle_root,
 )
@@ -137,7 +137,8 @@ def library_key(project: Project) -> str:
             "proved": False,
             "link": PROOF_BOUNDARY_SO,
             "rattle": _rattle_id(),
-            "compiler": "rattle-spark-abi-0.1",
+            "compiler": "rattle-spark-abi-0.2-o3-wp",
+            "object": "-O3 --whole-program",
         }
     )
 
@@ -147,7 +148,8 @@ def compile_library(
     cache: KernelCache | None = None,
     proved: bool = False,
 ) -> LibraryCompileResult:
-    """Link a C-ABI ``.so`` with ``rattle link --unproved --image``.
+    """Link a C-ABI ``.so`` with ``rattle object -O3 --whole-program`` and
+    ``rattle link --unproved --image``.
 
     ``proved=True`` is rejected. Rattle does not accept these libraries under
     ``rattle verdict`` or ``rattle verdict --image``.
@@ -234,20 +236,30 @@ def _write_abi_json(entry: CacheEntry, project: Project) -> None:
 
 
 def _link_unproved_so(entry: CacheEntry) -> str:
-    """Reproduce the Phase Zero ``rattle link --unproved --image`` path."""
+    """Link an unproved C-ABI ``.so`` with ``-O3 --whole-program`` bodies.
+
+    ``rattle object --baseline`` from source is not portable across library
+    layouts and misses the whole-program speedup. This path writes the
+    crate's bodies, then ``rattle object -O3 --whole-program`` with every
+    crate's ``.rtb`` (including the std library artifacts from
+    ``library_rtb``), then ``rattle link --unproved --image``. The result
+    is still unproved: ``proved=True`` is rejected before this runs.
+    """
     work = entry.directory / "so-build"
     work.mkdir(exist_ok=True)
     source = entry.library_source
     rti = work / "libkernel.rti"
     rtc = work / "libkernel.rtc"
-    rto = work / "libkernel.rto"
+    rtb = work / "libkernel.rtb"
+    rtg = work / "libkernel.rtg"
+    program = work / "program.rts"
     imports = work / "imports.o"
     image = work / "image.so"
     output = entry.shared_object
     compiler = str(rattle_bin())
     root = rattle_root()
     below: list[str] = []
-    objects: list[str] = []
+    bodies: list[str] = [str(rtb)]
     for crate in LIBRARY_CRATES:
         below += [
             "--interface",
@@ -255,7 +267,7 @@ def _link_unproved_so(entry: CacheEntry) -> str:
             "--codegen-interface",
             str(library_rtc(crate)),
         ]
-        objects.append(str(library_rto(crate)))
+        bodies.append(str(library_rtb(crate)))
     common = ["--library-crates", ",".join(LIBRARY_CRATES)]
     logs: list[str] = []
 
@@ -284,15 +296,31 @@ def _link_unproved_so(entry: CacheEntry) -> str:
     run(
         [
             compiler,
+            "bodies",
+            "--crate-name",
+            "libkernel",
+            "--output",
+            str(rtb),
+            "--export-output",
+            str(rtg),
+            *below,
+            *common,
+            str(source),
+        ]
+    )
+    run(
+        [
+            compiler,
             "object",
-            "--baseline",
+            "-O3",
+            "--whole-program",
             "--crate-name",
             "libkernel",
             *below,
             *common,
             "--output",
-            str(rto),
-            str(source),
+            str(program),
+            *bodies,
         ]
     )
     run(
@@ -303,8 +331,7 @@ def _link_unproved_so(entry: CacheEntry) -> str:
             "libkernel",
             "--output",
             str(imports),
-            *objects,
-            str(rto),
+            str(program),
         ]
     )
     gcc = subprocess.run(
@@ -326,8 +353,7 @@ def _link_unproved_so(entry: CacheEntry) -> str:
             str(output),
             "--image",
             str(image),
-            *objects,
-            str(rto),
+            str(program),
         ]
     )
     if not output.is_file():
@@ -416,24 +442,56 @@ _LOGIC = (
 )
 
 
-def _proof_ready(root: Path) -> bool:
-    lib = root / "bazel-out/k8-fastbuild/bin/external/rattle+"
-    return (
-        (lib / "library/std/std.theorem").is_file()
-        and (lib / "library/std/std.rtb").is_file()
-        and (lib / "bazel/checked_logic").is_dir()
-        and (lib / "bazel/checked_linux_logic").is_dir()
-        and (lib / "bazel/logic.hashes").is_file()
-        and (lib / "bazel/linux_logic.hashes").is_file()
+def _bazel_user() -> str:
+    """Bazel cache directory uses ``_bazel_${USER}``, not a hardcoded login."""
+    return os.environ.get("USER") or os.environ.get("LOGNAME") or os.environ.get("USERNAME") or "unknown"
+
+
+def _proof_lib(root: Path) -> Path | None:
+    """Directory that holds ``library/*/`` theorems and ``bazel/checked_logic``.
+
+    Consuming workspaces put those under ``bazel-out/.../external/rattle+``.
+    A Rattle source tree puts them under ``bazel-bin`` (or ``bazel-out/.../bin``).
+    """
+    candidates = (
+        root / "bazel-out/k8-fastbuild/bin/external/rattle+",
+        root / "bazel-bin",
+        root / "bazel-out/k8-fastbuild/bin",
     )
+    for lib in candidates:
+        if (
+            (lib / "library/std/std.theorem").is_file()
+            and (lib / "library/std/std.rtb").is_file()
+            and (lib / "bazel/checked_logic").is_dir()
+            and (lib / "bazel/checked_linux_logic").is_dir()
+            and (lib / "bazel/logic.hashes").is_file()
+            and (lib / "bazel/linux_logic.hashes").is_file()
+        ):
+            return lib
+    return None
+
+
+def _proof_ready(root: Path) -> bool:
+    return _proof_lib(root) is not None
 
 
 def proof_execroot() -> Path | None:
-    """Bazel execroot that already holds library theorems and checked logic."""
+    """Tree that already holds library theorems and checked logic.
+
+    Looks at ``RATTLE_PROOF_EXECROOT``, ``RATTLE_ROOT`` (including its
+    ``bazel-bin``), then ``~/.cache/bazel/_bazel_${USER}``. The Ubuntu
+    login is not hardcoded.
+    """
     env = os.environ.get("RATTLE_PROOF_EXECROOT")
     if env and _proof_ready(Path(env)):
         return Path(env)
-    cache = Path.home() / ".cache/bazel/_bazel_ubuntu"
+    try:
+        root = rattle_root()
+        if _proof_ready(root):
+            return root
+    except FileNotFoundError:
+        pass
+    cache = Path.home() / ".cache" / "bazel" / f"_bazel_{_bazel_user()}"
     if not cache.is_dir():
         return None
     for child in sorted(cache.iterdir()):
@@ -443,14 +501,25 @@ def proof_execroot() -> Path | None:
     return None
 
 
+def _logic_root(root: Path) -> Path:
+    consuming = root / "external/rattle+"
+    return consuming if consuming.is_dir() else root
+
+
 def _logic_args(root: Path, linux_host: bool) -> list[str]:
     args: list[str] = []
-    rattle = root / "external/rattle+"
+    rattle = _logic_root(root)
     for name, rel in _LOGIC:
         if rel is None:
             path = root / "external/rattle++call_table+call_table/src"
+            if not path.is_dir():
+                path = rattle / "external/rattle++call_table+call_table/src"
         else:
             path = rattle / rel
+            if not path.is_dir() and rel.startswith("antt/"):
+                sibling = rattle.parent / rel
+                if sibling.is_dir():
+                    path = sibling
         args.extend(["--logic", f"{name}={path}"])
     if linux_host:
         args.extend(["--logic", f"RattleLinuxHost={rattle / 'logic/linux/host/src'}"])
@@ -473,7 +542,9 @@ def _direct_proved(entry: CacheEntry) -> CompileResult | None:
     root = proof_execroot()
     if root is None:
         return None
-    lib = root / "bazel-out/k8-fastbuild/bin/external/rattle+"
+    lib = _proof_lib(root)
+    if lib is None:
+        return None
     source = entry.directory / "src"
     source.mkdir(exist_ok=True)
     main = source / "main.rt"

@@ -104,6 +104,27 @@ def _ptr(buf, ctype):
     return ctypes.cast(buf, ctypes.POINTER(ctype))
 
 
+def _zero_offset_array(column: Any) -> Any:
+    """Return a contiguous Arrow array whose ``offset`` is 0.
+
+    Sliced PyArrow arrays keep a non-zero offset into the original buffers.
+    The C-ABI kernel reads ``nrows`` validity bits and values from pointer
+    0, so a non-zero offset would shift both the bitmap and the values.
+    Offsets that are not a multiple of 8 also straddle a validity byte.
+    Materializing a copy is the portable fix; ``column.slice(0)`` is a
+    no-op and does not reset the offset.
+    """
+    array = column.combine_chunks() if hasattr(column, "combine_chunks") else column
+    if int(getattr(array, "offset", 0)) == 0:
+        return array
+    import pyarrow as pa
+
+    compacted = pa.concat_arrays([array])
+    if int(getattr(compacted, "offset", 0)) != 0:
+        compacted = pa.array(array.to_pylist(), type=array.type)
+    return compacted
+
+
 def make_batch_type(project: Project) -> type[ctypes.Structure]:
     out_dtype = project.outputs[0][1].dtype
     fields: list[tuple[str, Any]] = [("nrows", ctypes.c_uint32)]
@@ -174,6 +195,19 @@ class ArrowHarness:
     def describe(self) -> str:
         return describe_artifact(proved=False, kind=self.artifact, verdict=self.verdict)
 
+    def _empty_ok(self) -> HarnessResult:
+        """Skip the native entry for ``nrows == 0``; empty pointers are UB."""
+        return HarnessResult(
+            status=STATUS_OK,
+            values=[],
+            dtype=self.out_dtype,
+            proved=False,
+            verdict=self.verdict,
+            proof_boundary=self.proof_boundary,
+            artifact=self.artifact,
+            seconds=0.0,
+        )
+
     def run_columns(self, columns: Sequence[Sequence[SqlValue]]) -> HarnessResult:
         import time
 
@@ -183,6 +217,8 @@ class ArrowHarness:
         for column in columns:
             if len(column) != nrows:
                 raise ValueError("column length mismatch")
+        if nrows == 0:
+            return self._empty_ok()
         valid_bufs = [pack_validity(col) for col in columns]
         value_bufs = [
             pack_values(field.dtype, col)
@@ -228,7 +264,12 @@ class ArrowHarness:
 
         if len(arrays) != len(self.project.inputs):
             raise ValueError("column count mismatch")
-        nrows = int(len(arrays[0]))
+        lengths = [int(len(array)) for array in arrays]
+        if any(n != lengths[0] for n in lengths):
+            raise ValueError(f"column length mismatch: {lengths}")
+        nrows = lengths[0]
+        if nrows == 0:
+            return self._empty_ok()
         vlen = validity_len(nrows)
         if masks is None:
             valid_bufs = [np.full(vlen, 0xFF, dtype=np.uint8) for _ in arrays]
@@ -287,14 +328,15 @@ class ArrowHarness:
         if table.num_columns != len(self.project.inputs):
             raise ValueError("column count mismatch")
         nrows = int(table.num_rows)
+        if nrows == 0:
+            return self._empty_ok()
         vlen = validity_len(nrows)
         keep_alive: list[Any] = []
         batch = self.batch_type()
         batch.nrows = nrows
         for field in self.project.inputs:
-            column = table.column(field.name).combine_chunks()
-            if column.offset != 0:
-                column = column.slice(0)
+            column = _zero_offset_array(table.column(field.name))
+            keep_alive.append(column)
             buffers = column.buffers()
             if column.null_count == 0 or buffers[0] is None:
                 valid = (ctypes.c_uint8 * max(vlen, 1))()
