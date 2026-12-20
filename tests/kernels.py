@@ -1,6 +1,17 @@
 """IR builders for Milestone 1 kernels and the multi-op helper tests."""
 
-from rattle_spark.ir import And, Arith, CaseWhen, Column, Compare, IsNull, Literal, Or, Project
+from rattle_spark.ir import (
+    And,
+    Arith,
+    CaseWhen,
+    Column,
+    Compare,
+    IsNull,
+    Literal,
+    Not,
+    Or,
+    Project,
+)
 from rattle_spark.types import DataType, Field, OverflowMode
 
 
@@ -73,6 +84,88 @@ def add_chain_with_constant_fold(ops: int = 12, dtype=DataType.INT32) -> Project
 
 def int32_ansi_add() -> Project:
     return add_chain(1)
+
+
+def select_a_plus_one() -> Project:
+    """1-column `SELECT a + 1`."""
+    a = col("a", 0)
+    expr = ansi_add(a, lit(1))
+    return Project((Field("a", DataType.INT32, True),), (("result", expr),), OverflowMode.ANSI)
+
+
+def three_col_case() -> Project:
+    """3-column `SELECT CASE WHEN a > 0 THEN b + c ELSE c - b END`."""
+    a, b, c = col("a", 0), col("b", 1), col("c", 2)
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=(
+            (
+                Compare(DataType.BOOL, True, "gt", a, lit(0)),
+                ansi_add(b, c),
+            ),
+        ),
+        otherwise=Arith(
+            DataType.INT32,
+            True,
+            "sub",
+            c,
+            b,
+            OverflowMode.ANSI,
+        ),
+    )
+    return Project(
+        (
+            Field("a", DataType.INT32, True),
+            Field("b", DataType.INT32, True),
+            Field("c", DataType.INT32, True),
+        ),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def four_col_null_logic() -> Project:
+    """4-column 3-valued `AND`/`OR`/`NOT` + `CASE`."""
+    a = col("a", 0, DataType.BOOL)
+    b = col("b", 1, DataType.BOOL)
+    c = col("c", 2, DataType.BOOL)
+    d = col("d", 3)
+    pred = Or(
+        DataType.BOOL,
+        True,
+        And(DataType.BOOL, True, a, b),
+        Not(DataType.BOOL, True, c),
+    )
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=((pred, d),),
+        otherwise=lit(0),
+    )
+    return Project(
+        (
+            Field("a", DataType.BOOL, True),
+            Field("b", DataType.BOOL, True),
+            Field("c", DataType.BOOL, True),
+            Field("d", DataType.INT32, True),
+        ),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def five_col_sum() -> Project:
+    """5-column `SELECT a + b + c + d + e`."""
+    cols = [col(name, index) for index, name in enumerate("abcde")]
+    expr = cols[0]
+    for extra in cols[1:]:
+        expr = ansi_add(expr, extra)
+    return Project(
+        tuple(Field(name, DataType.INT32, True) for name in "abcde"),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
 
 
 def int64_ansi_add() -> Project:

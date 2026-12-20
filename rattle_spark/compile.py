@@ -83,7 +83,7 @@ def kernel_key(
             "spec_canonical": spec_project.canonical(),
             "proved": proved,
             "rattle": _rattle_id(),
-            "compiler": "rattle-spark-0.1.6",
+            "compiler": "rattle-spark-0.1.9",
             "variant": variant.value,
         }
     )
@@ -108,8 +108,8 @@ def contract_bundle(
     variant = coerce_variant(variant)
     source_text = generate_program(project, spec_project=spec_project, variant=variant)
     specs_text = generate_specs(spec_project, impl_project=project)
-    proofs_text = generate_proofs(project, spec_project=spec_project)
-    invariants_text = generate_invariants(project)
+    proofs_text = generate_proofs(project, spec_project=spec_project, variant=variant)
+    invariants_text = generate_invariants(project, variant=variant)
     return source_text, specs_text, proofs_text, invariants_text
 
 

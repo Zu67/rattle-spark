@@ -11,7 +11,7 @@ from pathlib import Path
 
 def default_cache_dir() -> Path:
     root = os.environ.get("RATTLE_SPARK_CACHE", ".rattle-cache")
-    return Path(root)
+    return Path(root).expanduser().resolve()
 
 
 def fingerprint(parts: dict) -> str:
@@ -62,7 +62,7 @@ class CacheEntry:
 
 class KernelCache:
     def __init__(self, root: Path | None = None):
-        self.root = Path(root) if root is not None else default_cache_dir()
+        self.root = (Path(root) if root is not None else default_cache_dir()).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
     def entry(self, key: str) -> CacheEntry:

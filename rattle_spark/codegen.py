@@ -749,11 +749,15 @@ def _run_loop(project: Project, out_dtype: DataType, variant: KernelVariant) -> 
             f"{sparse8}\n"
             "            }"
         )
+    # Bind `all_valid` so Rattle names the sparse inner loop
+    # `loop-i-else-all_valid` instead of a column-dependent
+    # `loop-i-else-a_bits-eq255`.
     return f"""    let nchunks = nrows / 8;
     for chunk in 0..nchunks {{
 {chr(10).join(byte_requires)}
 {chr(10).join(byte_loads)}
-        if {all_valid} {{
+        let all_valid = {all_valid};
+        if all_valid {{
 {dense_body}
         }} else {{
 {sparse_body}
