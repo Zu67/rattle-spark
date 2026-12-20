@@ -345,11 +345,17 @@ def _harness(project: Project, out_dtype: DataType) -> str:
         )
         call_args.append(f"{field.name}_null")
         call_args.append(f"{field.name}_val")
+    out_width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[out_dtype]
     value_push = {
-        DataType.BOOL: "            out.push(if out_val { 1u8 } else { 0u8 });",
-        DataType.INT32: "            out.extend_from_slice(&out_val.to_le_bytes());",
-        DataType.INT64: "            out.extend_from_slice(&out_val.to_le_bytes());",
+        DataType.BOOL: "            store_bool(&mut out, row, out_val);",
+        DataType.INT32: "            store_i32(&mut out, row * 4, out_val);",
+        DataType.INT64: "            store_i64(&mut out, row * 8, out_val);",
     }[out_dtype]
+    store_requires = (
+        "        prove! { row < length out };"
+        if out_dtype is DataType.BOOL
+        else f"        prove! {{ row * {out_width} + {out_width} ≤ length out }};"
+    )
     load_requires = []
     for field in project.inputs:
         width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[field.dtype]
@@ -376,40 +382,58 @@ fn read_u32(bytes: &[u8], at: usize) -> u32
     requires {{ at + 4 ≤ length bytes.now }}
     ensures {{ result ≡ specs.le32 bytes.now at }}
 {{
-    u32::from_le_bytes([
-        read_byte(bytes, at),
-        read_byte(bytes, at + 1),
-        read_byte(bytes, at + 2),
-        read_byte(bytes, at + 3),
-    ])
+    let window = &bytes[at..at + 4];
+    match <[u8; 4]>::try_from(window) {{
+        Ok(word) => u32::from_le_bytes(word),
+        Err(_) => 0u32,
+    }}
 }}
 
 fn load_i32(bytes: &[u8], at: usize) -> i32
     requires {{ at + 4 ≤ length bytes.now }}
     ensures {{ result ≡ specs.i32_at bytes.now at }}
 {{
-    i32::from_le_bytes([
-        read_byte(bytes, at),
-        read_byte(bytes, at + 1),
-        read_byte(bytes, at + 2),
-        read_byte(bytes, at + 3),
-    ])
+    let window = &bytes[at..at + 4];
+    match <[u8; 4]>::try_from(window) {{
+        Ok(word) => i32::from_le_bytes(word),
+        Err(_) => 0i32,
+    }}
 }}
 
 fn load_i64(bytes: &[u8], at: usize) -> i64
     requires {{ at + 8 ≤ length bytes.now }}
     ensures {{ result ≡ specs.i64_at bytes.now at }}
 {{
-    i64::from_le_bytes([
-        read_byte(bytes, at),
-        read_byte(bytes, at + 1),
-        read_byte(bytes, at + 2),
-        read_byte(bytes, at + 3),
-        read_byte(bytes, at + 4),
-        read_byte(bytes, at + 5),
-        read_byte(bytes, at + 6),
-        read_byte(bytes, at + 7),
-    ])
+    let window = &bytes[at..at + 8];
+    match <[u8; 8]>::try_from(window) {{
+        Ok(word) => i64::from_le_bytes(word),
+        Err(_) => 0i64,
+    }}
+}}
+
+fn store_i32(out: &mut [u8], at: usize, value: i32)
+    requires {{ at + 4 ≤ length out.old }}
+    ensures {{ out.new ≡ specs.put_i32 out.old at value }}
+{{
+    let word = value.to_le_bytes();
+    let slot = &mut out[at..at + 4];
+    slot.copy_from_slice(&word);
+}}
+
+fn store_i64(out: &mut [u8], at: usize, value: i64)
+    requires {{ at + 8 ≤ length out.old }}
+    ensures {{ out.new ≡ specs.put_i64 out.old at value }}
+{{
+    let word = value.to_le_bytes();
+    let slot = &mut out[at..at + 8];
+    slot.copy_from_slice(&word);
+}}
+
+fn store_bool(out: &mut [u8], at: usize, value: bool)
+    requires {{ at < length out.old }}
+    ensures {{ out.new ≡ specs.put_bool out.old at value }}
+{{
+    out[at] = if value {{ 1u8 }} else {{ 0u8 }};
 }}
 
 fn load_bool(bytes: &[u8], at: usize) -> bool
@@ -462,9 +486,10 @@ fn run_batch(bytes: &[u8]) -> Result<Vec<u8>, u8>
     let vlen = (nrows + 7) / 8;
 {chr(10).join(parse_columns)}
     let mut validity = vec![0u8; vlen];
-    let mut out: Vec<u8> = Vec::new();
+    let mut out = vec![0u8; nrows * {out_width}];
     for row in 0..nrows {{
 {chr(10).join(load_requires)}
+{store_requires}
 {chr(10).join(row_loads)}
         match eval_row({", ".join(call_args)}) {{
             Ok((is_null, out_val)) => {{
@@ -480,7 +505,7 @@ fn run_batch(bytes: &[u8]) -> Result<Vec<u8>, u8>
             }}
         }}
     }}
-    let mut encoded = Vec::new();
+    let mut encoded = Vec::with_capacity(13 + vlen + nrows * {out_width});
     encoded.extend_from_slice(b"RSO1");
     encoded.extend_from_slice(&0u32.to_le_bytes());
     encoded.extend_from_slice(&(nrows as u32).to_le_bytes());

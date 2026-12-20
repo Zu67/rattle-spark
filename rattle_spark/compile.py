@@ -49,7 +49,7 @@ def compile_project(
     key = kernel_key(project, proved=proved)
     hit = cache.lookup(key)
     source_text = generate_program(project)
-    from rattle_spark.specs import PROOFS, generate_invariants, generate_specs
+    from rattle_spark.specs import generate_invariants, generate_proofs, generate_specs
 
     specs_text = generate_specs(project)
     if hit is not None and hit.source.read_text() == source_text:
@@ -73,8 +73,8 @@ def compile_project(
     (entry.directory / "specs").mkdir(exist_ok=True)
     (entry.directory / "proofs").mkdir(exist_ok=True)
     (entry.directory / "specs" / "Lib.antt").write_text(specs_text)
-    (entry.directory / "proofs" / "Lib.antt").write_text(PROOFS)
-    (entry.directory / "proofs" / "Invariants.antt").write_text(generate_invariants())
+    (entry.directory / "proofs" / "Lib.antt").write_text(generate_proofs(project))
+    (entry.directory / "proofs" / "Invariants.antt").write_text(generate_invariants(project))
     started = time.perf_counter()
     if proved:
         result = _compile_proved(entry, source_text)

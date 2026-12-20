@@ -150,6 +150,74 @@ class DifferentialTests(unittest.TestCase):
         self.assertIsNotNone(result.fallback_reason)
         self.assertEqual(result.rows, self._spark_rows(sql))
 
+    def test_boolean_and_or_three_valued_logic(self):
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+        self.spark.sql(
+            """
+            CREATE OR REPLACE TEMP VIEW bool_input AS
+            SELECT * FROM VALUES
+              (CAST(NULL AS BOOLEAN), CAST(NULL AS BOOLEAN)),
+              (CAST(NULL AS BOOLEAN), FALSE),
+              (CAST(NULL AS BOOLEAN), TRUE),
+              (FALSE, CAST(NULL AS BOOLEAN)),
+              (FALSE, FALSE),
+              (FALSE, TRUE),
+              (TRUE, CAST(NULL AS BOOLEAN)),
+              (TRUE, FALSE),
+              (TRUE, TRUE)
+            AS t(a, b)
+            """
+        )
+        for sql in (
+            "SELECT a AND b AS result FROM bool_input",
+            "SELECT a OR b AS result FROM bool_input",
+        ):
+            result = execute_sql(self.spark, sql, cache=self.cache)
+            self.assertEqual(result.backend, "rattle", result.fallback_reason)
+            self.assertEqual(result.rows, self._spark_rows(sql))
+
+    def test_bigint_ansi_and_legacy_add(self):
+        self.spark.sql(
+            """
+            CREATE OR REPLACE TEMP VIEW long_input AS
+            SELECT * FROM VALUES
+              (CAST(NULL AS BIGINT), CAST(1 AS BIGINT)),
+              (CAST(1 AS BIGINT), CAST(NULL AS BIGINT)),
+              (CAST(0 AS BIGINT), CAST(0 AS BIGINT)),
+              (CAST(9223372036854775807 AS BIGINT), CAST(0 AS BIGINT)),
+              (CAST(-9223372036854775808 AS BIGINT), CAST(0 AS BIGINT)),
+              (CAST(9223372036854775806 AS BIGINT), CAST(1 AS BIGINT)),
+              (CAST(-9223372036854775807 AS BIGINT), CAST(-1 AS BIGINT))
+            AS t(a, b)
+            """
+        )
+        sql = "SELECT a + b AS result FROM long_input"
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+        ansi = execute_sql(self.spark, sql, cache=self.cache)
+        self.assertEqual(ansi.backend, "rattle", ansi.fallback_reason)
+        self.assertEqual(ansi.rows, self._spark_rows(sql))
+        self.spark.conf.set("spark.sql.ansi.enabled", "false")
+        legacy = execute_sql(self.spark, sql, cache=self.cache)
+        self.assertEqual(legacy.backend, "rattle", legacy.fallback_reason)
+        self.assertEqual(legacy.rows, self._spark_rows(sql))
+        self.spark.sql(
+            """
+            CREATE OR REPLACE TEMP VIEW long_overflow AS
+            SELECT CAST(9223372036854775807 AS BIGINT) AS a, CAST(1 AS BIGINT) AS b
+            """
+        )
+        overflow_sql = "SELECT a + b AS result FROM long_overflow"
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+        with self.assertRaises(Exception):
+            self.spark.sql(overflow_sql).collect()
+        with self.assertRaises(OverflowError):
+            execute_sql(self.spark, overflow_sql, cache=self.cache)
+        self.spark.conf.set("spark.sql.ansi.enabled", "false")
+        wrapped = execute_sql(self.spark, overflow_sql, cache=self.cache)
+        self.assertEqual(wrapped.rows, self._spark_rows(overflow_sql))
+        self.assertEqual(wrapped.rows, [(-9223372036854775808,)])
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+
     def test_bigint_and_boolean(self):
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
         self.spark.sql(

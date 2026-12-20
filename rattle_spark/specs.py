@@ -31,24 +31,280 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use with_elements, with_powers
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
-from native.List use length-set
-from Rattle.core.specs.Numbers.Bits use little_endian
-from Rattle.core.specs.Numbers.Int use unsigned
-from Rattle.kernel.crate.needs use run_batch-loop-row-preserved-goal, run_batch-returns-goal
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌%◌, ◌^◌
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-eq-get_or-cons, drop-length, drop-replicate, drop_left, get_or,
+    get_or-take, length, length-append, length-drop, length-replicate, length-set, length-take_of_le,
+    replicate, set, set-eq-take-append-cons-drop, take, take-take, take_left
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.kernel.crate.needs use
+    load_i32-returns-goal, load_i64-returns-goal, read_u32-returns-goal,
+    run_batch-loop-row-preserved-goal, run_batch-returns-goal,
+    store_bool-returns-goal, store_i32-returns-goal, store_i64-returns-goal
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌, ◌^◌
 from RattleLanguage.Target use word_bytes
 from Rattle.kernel.specs use
-    batch_agrees, c0_valid, c0_vals, c1_valid, c1_vals, no_overflow, nrows_of, row_null, row_val,
+    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, i32_at, i64_at, le32, le64,
+    no_overflow, nrows_of, put_bool, put_bytes, put_i32, put_i64, row_null, row_val,
     row_bytes, row_over, success_encoding, validity_upto, values_upto, vlen, well_formed, with_bit
-from native.List use length
-from RattleGenerated.Prelude use Ok, [], true, ltb, ◌∷◌, ◌++◌, ◌⊎◌
-from Prim.Native.Nat use ◌<◌, ◌≤◌
+from Prim.Native.Nat use ◌*◌
+from RattleGenerated.Prelude use List, Ok, [], cond, true, ltb, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
+from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
 from std.Logic use inl, inr
-from std.Path use ◌≡◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
 
 pub ruleset default_tactic = (with_elements, with_powers)
 
+pub window-length : (bytes : List ℕ) (at width : ℕ) → at + width ≤ length bytes → length (drop at (take (at + width) bytes)) ≡ width
+window-length bytes at width bound =
+  let taken : length (take (at + width) bytes) ≡ at + width = length-take_of_le (at + width) bytes bound in
+  let dropped : length (drop at (take (at + width) bytes)) ≡ length (take (at + width) bytes) - at =
+    length-drop at (take (at + width) bytes) in
+  grind only (taken, dropped, bound)
+
+pub window4 : (bytes : List ℕ) (at : ℕ) → at + 4 ≤ length bytes →
+    drop at (take (at + 4) bytes)
+      ≡ get_or bytes at 0 ∷ get_or bytes (at + 1) 0 ∷ get_or bytes (at + 2) 0 ∷ get_or bytes (at + 3) 0 ∷ []
+window4 bytes at bound =
+  let prefix = take (at + 4) bytes in
+  let plen : length prefix ≡ at + 4 = length-take_of_le (at + 4) bytes bound in
+  let d0 : drop at prefix ≡ get_or prefix at 0 ∷ drop (suc at) prefix =
+    drop-eq-get_or-cons prefix at 0 (grind only (plen)) in
+  let d1 : drop (suc at) prefix ≡ get_or prefix (suc at) 0 ∷ drop (suc (suc at)) prefix =
+    drop-eq-get_or-cons prefix (suc at) 0 (grind only (plen)) in
+  let d2 : drop (suc (suc at)) prefix ≡ get_or prefix (suc (suc at)) 0 ∷ drop (suc (suc (suc at))) prefix =
+    drop-eq-get_or-cons prefix (suc (suc at)) 0 (grind only (plen)) in
+  let d3 : drop (suc (suc (suc at))) prefix ≡ get_or prefix (suc (suc (suc at))) 0 ∷ drop (suc (suc (suc (suc at)))) prefix =
+    drop-eq-get_or-cons prefix (suc (suc (suc at))) 0 (grind only (plen)) in
+  let done : drop (at + 4) prefix ≡ [] = grind only (plen, drop-length prefix) in
+  let g0 : get_or prefix at 0 ≡ get_or bytes at 0 = get_or-take (at + 4) bytes at 0 (grind only (plen)) in
+  let g1 : get_or prefix (at + 1) 0 ≡ get_or bytes (at + 1) 0 = get_or-take (at + 4) bytes (at + 1) 0 (grind only (plen)) in
+  let g2 : get_or prefix (at + 2) 0 ≡ get_or bytes (at + 2) 0 = get_or-take (at + 4) bytes (at + 2) 0 (grind only (plen)) in
+  let g3 : get_or prefix (at + 3) 0 ≡ get_or bytes (at + 3) 0 = get_or-take (at + 4) bytes (at + 3) 0 (grind only (plen)) in
+  grind only (d0, d1, d2, d3, done, g0, g1, g2, g3, plen)
+
+pub window8 : (bytes : List ℕ) (at : ℕ) → at + 8 ≤ length bytes →
+    drop at (take (at + 8) bytes)
+      ≡ get_or bytes at 0 ∷ get_or bytes (at + 1) 0 ∷ get_or bytes (at + 2) 0 ∷ get_or bytes (at + 3) 0
+        ∷ get_or bytes (at + 4) 0 ∷ get_or bytes (at + 5) 0 ∷ get_or bytes (at + 6) 0 ∷ get_or bytes (at + 7) 0 ∷ []
+window8 bytes at bound =
+  let prefix = take (at + 8) bytes in
+  let plen : length prefix ≡ at + 8 = length-take_of_le (at + 8) bytes bound in
+  let d0 : drop at prefix ≡ get_or prefix at 0 ∷ drop (suc at) prefix =
+    drop-eq-get_or-cons prefix at 0 (grind only (plen)) in
+  let d1 : drop (suc at) prefix ≡ get_or prefix (suc at) 0 ∷ drop (suc (suc at)) prefix =
+    drop-eq-get_or-cons prefix (suc at) 0 (grind only (plen)) in
+  let d2 : drop (suc (suc at)) prefix ≡ get_or prefix (suc (suc at)) 0 ∷ drop (suc (suc (suc at))) prefix =
+    drop-eq-get_or-cons prefix (suc (suc at)) 0 (grind only (plen)) in
+  let d3 : drop (suc (suc (suc at))) prefix ≡ get_or prefix (suc (suc (suc at))) 0 ∷ drop (suc (suc (suc (suc at)))) prefix =
+    drop-eq-get_or-cons prefix (suc (suc (suc at))) 0 (grind only (plen)) in
+  let d4 : drop (suc (suc (suc (suc at)))) prefix ≡ get_or prefix (suc (suc (suc (suc at)))) 0 ∷ drop (suc (suc (suc (suc (suc at))))) prefix =
+    drop-eq-get_or-cons prefix (suc (suc (suc (suc at)))) 0 (grind only (plen)) in
+  let d5 : drop (suc (suc (suc (suc (suc at))))) prefix ≡ get_or prefix (suc (suc (suc (suc (suc at))))) 0 ∷ drop (suc (suc (suc (suc (suc (suc at)))))) prefix =
+    drop-eq-get_or-cons prefix (suc (suc (suc (suc (suc at))))) 0 (grind only (plen)) in
+  let d6 : drop (suc (suc (suc (suc (suc (suc at)))))) prefix ≡ get_or prefix (suc (suc (suc (suc (suc (suc at)))))) 0 ∷ drop (suc (suc (suc (suc (suc (suc (suc at))))))) prefix =
+    drop-eq-get_or-cons prefix (suc (suc (suc (suc (suc (suc at)))))) 0 (grind only (plen)) in
+  let d7 : drop (suc (suc (suc (suc (suc (suc (suc at))))))) prefix ≡ get_or prefix (suc (suc (suc (suc (suc (suc (suc at))))))) 0 ∷ drop (suc (suc (suc (suc (suc (suc (suc (suc at)))))))) prefix =
+    drop-eq-get_or-cons prefix (suc (suc (suc (suc (suc (suc (suc at))))))) 0 (grind only (plen)) in
+  let done : drop (at + 8) prefix ≡ [] = grind only (plen, drop-length prefix) in
+  let g0 : get_or prefix at 0 ≡ get_or bytes at 0 = get_or-take (at + 8) bytes at 0 (grind only (plen)) in
+  let g1 : get_or prefix (at + 1) 0 ≡ get_or bytes (at + 1) 0 = get_or-take (at + 8) bytes (at + 1) 0 (grind only (plen)) in
+  let g2 : get_or prefix (at + 2) 0 ≡ get_or bytes (at + 2) 0 = get_or-take (at + 8) bytes (at + 2) 0 (grind only (plen)) in
+  let g3 : get_or prefix (at + 3) 0 ≡ get_or bytes (at + 3) 0 = get_or-take (at + 8) bytes (at + 3) 0 (grind only (plen)) in
+  let g4 : get_or prefix (at + 4) 0 ≡ get_or bytes (at + 4) 0 = get_or-take (at + 8) bytes (at + 4) 0 (grind only (plen)) in
+  let g5 : get_or prefix (at + 5) 0 ≡ get_or bytes (at + 5) 0 = get_or-take (at + 8) bytes (at + 5) 0 (grind only (plen)) in
+  let g6 : get_or prefix (at + 6) 0 ≡ get_or bytes (at + 6) 0 = get_or-take (at + 8) bytes (at + 6) 0 (grind only (plen)) in
+  let g7 : get_or prefix (at + 7) 0 ≡ get_or bytes (at + 7) 0 = get_or-take (at + 8) bytes (at + 7) 0 (grind only (plen)) in
+  grind only (d0, d1, d2, d3, d4, d5, d6, d7, done, g0, g1, g2, g3, g4, g5, g6, g7, plen)
+
+pub read_u32-returns {𝓁} : read_u32-returns-goal {𝓁}
+read_u32-returns known =
+  let wide : length (drop known.args.at (take (known.args.at + 4) known.args.bytes.now)) ≡ 4 =
+    window-length known.args.bytes.now known.args.at 4 known.requires in
+  let picked : known.checked_subslice-window.result.now ≡ drop known.args.at (take (known.args.at + 4) known.args.bytes.now) =
+    grind only (known.checked_subslice-window.ensures.picks) in
+  elim known.match-try_from.branch [
+    inl way ↦
+      grind only (
+        wide, picked, way.in-Ok.is, way.value-is, way.from_le_bytes.ensures.value,
+        known.try_from.ensures.value, known.checked_subslice-window.ensures.picks,
+        window4 known.args.bytes.now known.args.at known.requires
+      )
+  | inr way ↦
+      let short : length known.checked_subslice-window.result.now ≢ 4 =
+        grind only (wide, picked, way.in-Err.is, known.try_from.ensures.value) in
+      absurd (short (grind only (wide, picked)))
+  ]
+
+pub load_i32-returns {𝓁} : load_i32-returns-goal {𝓁}
+load_i32-returns known =
+  let wide : length (drop known.args.at (take (known.args.at + 4) known.args.bytes.now)) ≡ 4 =
+    window-length known.args.bytes.now known.args.at 4 known.requires in
+  let picked : known.checked_subslice-window.result.now ≡ drop known.args.at (take (known.args.at + 4) known.args.bytes.now) =
+    grind only (known.checked_subslice-window.ensures.picks) in
+  elim known.match-try_from.branch [
+    inl way ↦
+      grind only (
+        wide, picked, way.in-Ok.is, way.value-is, way.from_le_bytes.ensures.value,
+        known.try_from.ensures.value, known.checked_subslice-window.ensures.picks,
+        window4 known.args.bytes.now known.args.at known.requires
+      )
+  | inr way ↦
+      let short : length known.checked_subslice-window.result.now ≢ 4 =
+        grind only (wide, picked, way.in-Err.is, known.try_from.ensures.value) in
+      absurd (short (grind only (wide, picked)))
+  ]
+
+pub load_i64-returns {𝓁} : load_i64-returns-goal {𝓁}
+load_i64-returns known =
+  let wide : length (drop known.args.at (take (known.args.at + 8) known.args.bytes.now)) ≡ 8 =
+    window-length known.args.bytes.now known.args.at 8 known.requires in
+  let picked : known.checked_subslice-window.result.now ≡ drop known.args.at (take (known.args.at + 8) known.args.bytes.now) =
+    grind only (known.checked_subslice-window.ensures.picks) in
+  elim known.match-try_from.branch [
+    inl way ↦
+      grind only (
+        wide, picked, way.in-Ok.is, way.value-is, way.from_le_bytes.ensures.value,
+        known.try_from.ensures.value, known.checked_subslice-window.ensures.picks,
+        window8 known.args.bytes.now known.args.at known.requires
+      )
+  | inr way ↦
+      let short : length known.checked_subslice-window.result.now ≢ 8 =
+        grind only (wide, picked, way.in-Err.is, known.try_from.ensures.value) in
+      absurd (short (grind only (wide, picked)))
+  ]
+
+pub store_i32-returns {𝓁} : store_i32-returns-goal {𝓁}
+unfolding put_i32 put_bytes
+store_i32-returns known =
+  let encoded : known.to_le_bytes-word.result ≡ little_endian 4 (unsigned 32 known.args.value) =
+    grind only (known.to_le_bytes-word.ensures.value) in
+  let encoded_len : length known.to_le_bytes-word.result ≡ 4 = known.to_le_bytes-word.range-length in
+  let lent : known.borrow-checked_subslice.new
+      ≡ (take known.args.at (take (known.args.at + 4) known.args.out.old) ++ known.checked_subslice-slot.result.new)
+        ++ drop (known.args.at + 4) known.args.out.old =
+    grind only (known.checked_subslice-slot.ensures.picks) in
+  let copied : known.checked_subslice-slot.result.new ≡ known.to_le_bytes-word.result =
+    grind only (known.copy_from_slice.ensures.value, known.end-slot) in
+  let whole : known.args.out.new
+      ≡ (take known.args.at known.args.out.old ++ known.to_le_bytes-word.result)
+        ++ drop (known.args.at + 4) known.args.out.old =
+    grind only (lent, copied, known.end-out, take-take known.args.at (known.args.at + 4) known.args.out.old, known.requires) in
+  grind only (whole, encoded, encoded_len)
+
+pub store_i64-returns {𝓁} : store_i64-returns-goal {𝓁}
+unfolding put_i64 put_bytes
+store_i64-returns known =
+  let encoded : known.to_le_bytes-word.result ≡ little_endian 8 (unsigned 64 known.args.value) =
+    grind only (known.to_le_bytes-word.ensures.value) in
+  let encoded_len : length known.to_le_bytes-word.result ≡ 8 = known.to_le_bytes-word.range-length in
+  let lent : known.borrow-checked_subslice.new
+      ≡ (take known.args.at (take (known.args.at + 8) known.args.out.old) ++ known.checked_subslice-slot.result.new)
+        ++ drop (known.args.at + 8) known.args.out.old =
+    grind only (known.checked_subslice-slot.ensures.picks) in
+  let copied : known.checked_subslice-slot.result.new ≡ known.to_le_bytes-word.result =
+    grind only (known.copy_from_slice.ensures.value, known.end-slot) in
+  let whole : known.args.out.new
+      ≡ (take known.args.at known.args.out.old ++ known.to_le_bytes-word.result)
+        ++ drop (known.args.at + 8) known.args.out.old =
+    grind only (lent, copied, known.end-out, take-take known.args.at (known.args.at + 8) known.args.out.old, known.requires) in
+  grind only (whole, encoded, encoded_len)
+
+pub store_bool-returns {𝓁} : store_bool-returns-goal {𝓁}
+unfolding put_bool put_bytes
+store_bool-returns known =
+  elim known.if-value.branch [
+    inl way ↦
+      let one : ℕ = 1 in
+      let zero : ℕ = 0 in
+      let written : known.args.out.new ≡ set known.args.out.old known.args.at one =
+        grind only (way.value-is, known.end-out) in
+      let opened : set known.args.out.old known.args.at one
+          ≡ take known.args.at known.args.out.old ++ one ∷ drop (suc known.args.at) known.args.out.old =
+        set-eq-take-append-cons-drop known.args.out.old known.args.at one known.requires in
+      let next : suc known.args.at ≡ known.args.at + 1 = omega in
+      let chunk : cond known.args.value (one ∷ []) (zero ∷ []) ≡ one ∷ [] =
+        grind only (way.if-value.is) in
+      let joined : one ∷ drop (suc known.args.at) known.args.out.old
+          ≡ (one ∷ []) ++ drop (known.args.at + 1) known.args.out.old =
+        grind only (next) in
+      let wide : length (cond known.args.value (one ∷ []) (zero ∷ [])) ≡ 1 =
+        grind only (chunk) in
+      written
+        ∙ opened
+        ∙ ap (λ tail. take known.args.at known.args.out.old ++ tail) joined
+        ∙ sym (append_assoc (take known.args.at known.args.out.old) (one ∷ []) (drop (known.args.at + 1) known.args.out.old))
+        ∙ ap (λ piece. (take known.args.at known.args.out.old ++ piece) ++ drop (known.args.at + 1) known.args.out.old) (sym chunk)
+        ∙ ap (λ n. (take known.args.at known.args.out.old ++ cond known.args.value (one ∷ []) (zero ∷ [])) ++ drop n known.args.out.old) (grind only (wide))
+  | inr way ↦
+      let one : ℕ = 1 in
+      let zero : ℕ = 0 in
+      let written : known.args.out.new ≡ set known.args.out.old known.args.at zero =
+        grind only (way.value-is, known.end-out) in
+      let opened : set known.args.out.old known.args.at zero
+          ≡ take known.args.at known.args.out.old ++ zero ∷ drop (suc known.args.at) known.args.out.old =
+        set-eq-take-append-cons-drop known.args.out.old known.args.at zero known.requires in
+      let next : suc known.args.at ≡ known.args.at + 1 = omega in
+      let chunk : cond known.args.value (one ∷ []) (zero ∷ []) ≡ zero ∷ [] =
+        grind only (way.if-value.is) in
+      let joined : zero ∷ drop (suc known.args.at) known.args.out.old
+          ≡ (zero ∷ []) ++ drop (known.args.at + 1) known.args.out.old =
+        grind only (next) in
+      let wide : length (cond known.args.value (one ∷ []) (zero ∷ [])) ≡ 1 =
+        grind only (chunk) in
+      written
+        ∙ opened
+        ∙ ap (λ tail. take known.args.at known.args.out.old ++ tail) joined
+        ∙ sym (append_assoc (take known.args.at known.args.out.old) (zero ∷ []) (drop (known.args.at + 1) known.args.out.old))
+        ∙ ap (λ piece. (take known.args.at known.args.out.old ++ piece) ++ drop (known.args.at + 1) known.args.out.old) (sym chunk)
+        ∙ ap (λ n. (take known.args.at known.args.out.old ++ cond known.args.value (one ∷ []) (zero ∷ [])) ++ drop n known.args.out.old) (grind only (wide))
+  ]
+
+pub row-width : (bytes : List ℕ) (row : ℕ) → length (row_bytes bytes row) ≡ 4
+unfolding row_bytes little_endian
+row-width bytes row =
+  let zero : ℕ = 0 in
+  let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 4 = refl in
+  let encoded : length (little_endian 4 (unsigned 32 (row_val bytes row))) ≡ 4 = refl in
+  grind only (zeros, encoded)
+
+pub values-length : (bytes : List ℕ) (row : ℕ) → length (values_upto bytes row) ≡ row * 4
+unfolding values_upto
+values-length bytes zero = refl
+values-length bytes (suc row) =
+  grind only (values-length bytes row, row-width bytes row, length-append (values_upto bytes row) (row_bytes bytes row))
+
+pub put-length : (out chunk : List ℕ) (at : ℕ) → at + length chunk ≤ length out → length (put_bytes out at chunk) ≡ length out
+unfolding put_bytes
+put-length out chunk at bound =
+  let opened : put_bytes out at chunk ≡ take at out ++ chunk ++ drop (at + length chunk) out = grind in
+  let front : length (take at out) ≡ at = length-take_of_le at out (grind only (bound)) in
+  let back : length (drop (at + length chunk) out) ≡ length out - (at + length chunk) =
+    length-drop (at + length chunk) out in
+  let measured : length (take at out ++ chunk ++ drop (at + length chunk) out) ≡ length out =
+    grind only (front, back, bound, length-append (take at out ++ chunk) (drop (at + length chunk) out), length-append (take at out) chunk) in
+  ap length opened ∙ measured
+
+pub fill-step :
+    (out prefix chunk : List ℕ) (rest : ℕ) →
+    out ≡ prefix ++ replicate (rest + 4) 0 →
+    length chunk ≡ 4 →
+    put_bytes out (length prefix) chunk ≡ prefix ++ chunk ++ replicate rest 0
+unfolding put_bytes
+fill-step out prefix chunk rest filled wide =
+  let front : take (length prefix) out ≡ prefix =
+    grind only (filled, take_left prefix (replicate (rest + 4) 0)) in
+  let tail : drop (length prefix) out ≡ replicate (rest + 4) 0 =
+    grind only (filled, drop_left prefix (replicate (rest + 4) 0)) in
+  let zero : ℕ = 0 in
+  let after : drop (length prefix + 4) out ≡ replicate rest zero =
+    grind only (tail, drop-drop 4 (length prefix) out, drop-replicate 4 (rest + 4) zero) in
+  grind only (front, after, wide)
+
 pub run_batch-loop-row-preserved {𝓁} : run_batch-loop-row-preserved-goal {𝓁}
+unfolding put_i32 row_bytes values_upto
 run_batch-loop-row-preserved known =
   let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
     grind only (known.nrows.is, known.read_u32.ensures.value) in
@@ -80,8 +336,6 @@ run_batch-loop-row-preserved known =
     ) in
   elim known.if-not-is_null.branch [
     inl way ↦
-      let same_bytes : known.extend_from_slice.ensures.value.0 ≡ known.to_le_bytes.result =
-        equal_clones known.to_le_bytes.result known.extend_from_slice.ensures.value.0 known.extend_from_slice.ensures.value.1 in
       let updated : way.borrow-deref_mut.new ≡ with_bit known.loop-row.validity known.loop-row.row =
         grind only (way.set_bit.ensures.value, way.deref_mut.ensures.before, way.deref_mut.ensures.after) in
       let next_bits : validity_upto known.args.bytes.now (suc known.loop-row.row) ≡ with_bit (validity_upto known.args.bytes.now known.loop-row.row) known.loop-row.row =
@@ -95,14 +349,36 @@ run_batch-loop-row-preserved known =
         grind only (updated, next_bits, next_row, way.validity-is, known.loop-row.invariant) in
       let same_len : length known.if-not-is_null.validity ≡ vlen known.nrows.result =
         grind only (updated, way.validity-is, length-set, known.loop-row.invariant) in
-      let row_bytes_now : known.to_le_bytes.result ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1) =
-        grind only (known.to_le_bytes.ensures.value) in
-      let appended : known.borrow-extend_from_slice.new ≡ known.loop-row.out ++ known.to_le_bytes.result =
-        grind only (same_bytes, known.extend_from_slice.ensures.value.2) in
+      let stored : known.borrow-deref_mut-in-Ok.new ≡ put_i32 known.loop-row.out (known.loop-row.row * 4) known.in-Ok.field-0.1 =
+        grind only (known.store_i32.ensures.value, known.deref_mut-in-Ok.ensures.before, known.deref_mut-in-Ok.ensures.after) in
+      let row_bytes_now : row_bytes known.args.bytes.now known.loop-row.row ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1) =
+        grind only (same_null, same_val, way.if-not-is_null.is) in
+      let wide : length (row_bytes known.args.bytes.now known.loop-row.row) ≡ 4 =
+        row-width known.args.bytes.now known.loop-row.row in
+      let prefix : length (values_upto known.args.bytes.now known.loop-row.row) ≡ known.loop-row.row * 4 =
+        values-length known.args.bytes.now known.loop-row.row in
+      let filled : known.loop-row.out ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row) * 4) 0 =
+        grind only (known.loop-row.invariant) in
+      let room : (known.nrows.result - known.loop-row.row) * 4 ≡ ((known.nrows.result - known.loop-row.row - 1) * 4) + 4 =
+        grind only (known.loop-row-test.is, known.loop-row.invariant) in
+      let filled_rest : known.loop-row.out ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate (((known.nrows.result - known.loop-row.row - 1) * 4) + 4) 0 =
+        grind only (filled, room) in
+      let stepped : put_bytes known.loop-row.out (known.loop-row.row * 4) (row_bytes known.args.bytes.now known.loop-row.row)
+          ≡ values_upto known.args.bytes.now known.loop-row.row ++ row_bytes known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row - 1) * 4) 0 =
+        grind only (
+          fill-step known.loop-row.out (values_upto known.args.bytes.now known.loop-row.row) (row_bytes known.args.bytes.now known.loop-row.row) ((known.nrows.result - known.loop-row.row - 1) * 4) filled_rest wide,
+          prefix, known.loop-row-test.is, known.loop-row.invariant
+        ) in
       let next_vals : values_upto known.args.bytes.now (suc known.loop-row.row) ≡ values_upto known.args.bytes.now known.loop-row.row ++ row_bytes known.args.bytes.now known.loop-row.row =
         grind only (same_null, same_val, way.if-not-is_null.is, row_bytes_now) in
-      let out_now : known.borrow-extend_from_slice.new ≡ values_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) =
-        grind only (appended, next_vals, next_row, known.loop-row.invariant, same_null, same_val, row_bytes_now, way.if-not-is_null.is) in
+      let out_now : known.borrow-deref_mut-in-Ok.new ≡ values_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) ++ replicate ((known.nrows.result - ((known.loop-row.row + 1) % 256 ^ word_bytes known.target)) * 4) 0 =
+        grind only (stored, stepped, next_vals, next_row, row_bytes_now, known.loop-row.invariant, known.loop-row-test.is) in
+      let out_len : length known.borrow-deref_mut-in-Ok.new ≡ known.nrows.result * 4 =
+        grind only (
+          stored, known.loop-row.invariant, wide, row_bytes_now,
+          put-length known.loop-row.out (row_bytes known.args.bytes.now known.loop-row.row) (known.loop-row.row * 4)
+            (grind only (known.at-store_i32-requires, wide, row_bytes_now, prefix))
+        ) in
       let quiet_here : ¬ row_over known.args.bytes.now known.loop-row.row =
         grind only (
           known.eval_row.ensures.value, known.in-Ok.is,
@@ -116,21 +392,18 @@ run_batch-loop-row-preserved known =
         λ j below over.
           let earlier : (j < known.loop-row.row) ⊎ (known.loop-row.row ≤ j) = omega in
           elim earlier [
-            inl before ↦ known.loop-row.invariant.5 j (grind only (before)) over
+            inl before ↦ known.loop-row.invariant.6 j (grind only (before)) over
           | inr later ↦
               let same_j : j ≡ known.loop-row.row = grind only (below, later, next_row) in
               quiet_here (grind only (same_j, over))
           ] in
       grind only (
-        same_null, same_val, same_bytes, bits_now, same_len, out_now, quiet_next, length-set,
+        same_null, same_val, bits_now, same_len, out_now, out_len, quiet_next, length-set,
         way.if-not-is_null.is, way.validity-is,
         known.loop-row.invariant, known.loop-row-test.is, known.wide_words,
-        known.to_le_bytes.ensures.value, known.extend_from_slice.ensures.value.2,
         counted
       )
   | inr way ↦
-      let same_bytes : known.extend_from_slice.ensures.value.0 ≡ known.to_le_bytes.result =
-        equal_clones known.to_le_bytes.result known.extend_from_slice.ensures.value.0 known.extend_from_slice.ensures.value.1 in
       let next_bits : validity_upto known.args.bytes.now (suc known.loop-row.row) ≡ validity_upto known.args.bytes.now known.loop-row.row =
         grind only (same_null, way.if-not-is_null.is) in
       let next_row : (known.loop-row.row + 1) % 256 ^ word_bytes known.target ≡ suc known.loop-row.row =
@@ -140,14 +413,36 @@ run_batch-loop-row-preserved known =
         ) in
       let bits_now : known.if-not-is_null.validity ≡ validity_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) =
         grind only (next_bits, next_row, way.validity-is, known.loop-row.invariant) in
-      let row_bytes_now : known.to_le_bytes.result ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1) =
-        grind only (known.to_le_bytes.ensures.value) in
-      let appended : known.borrow-extend_from_slice.new ≡ known.loop-row.out ++ known.to_le_bytes.result =
-        grind only (same_bytes, known.extend_from_slice.ensures.value.2) in
+      let stored : known.borrow-deref_mut-in-Ok.new ≡ put_i32 known.loop-row.out (known.loop-row.row * 4) known.in-Ok.field-0.1 =
+        grind only (known.store_i32.ensures.value, known.deref_mut-in-Ok.ensures.before, known.deref_mut-in-Ok.ensures.after) in
+      let row_bytes_now : row_bytes known.args.bytes.now known.loop-row.row ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1) =
+        grind only (same_null, same_val, way.if-not-is_null.is) in
+      let wide : length (row_bytes known.args.bytes.now known.loop-row.row) ≡ 4 =
+        row-width known.args.bytes.now known.loop-row.row in
+      let prefix : length (values_upto known.args.bytes.now known.loop-row.row) ≡ known.loop-row.row * 4 =
+        values-length known.args.bytes.now known.loop-row.row in
+      let filled : known.loop-row.out ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row) * 4) 0 =
+        grind only (known.loop-row.invariant) in
+      let room : (known.nrows.result - known.loop-row.row) * 4 ≡ ((known.nrows.result - known.loop-row.row - 1) * 4) + 4 =
+        grind only (known.loop-row-test.is, known.loop-row.invariant) in
+      let filled_rest : known.loop-row.out ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate (((known.nrows.result - known.loop-row.row - 1) * 4) + 4) 0 =
+        grind only (filled, room) in
+      let stepped : put_bytes known.loop-row.out (known.loop-row.row * 4) (row_bytes known.args.bytes.now known.loop-row.row)
+          ≡ values_upto known.args.bytes.now known.loop-row.row ++ row_bytes known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row - 1) * 4) 0 =
+        grind only (
+          fill-step known.loop-row.out (values_upto known.args.bytes.now known.loop-row.row) (row_bytes known.args.bytes.now known.loop-row.row) ((known.nrows.result - known.loop-row.row - 1) * 4) filled_rest wide,
+          prefix, known.loop-row-test.is, known.loop-row.invariant
+        ) in
       let next_vals : values_upto known.args.bytes.now (suc known.loop-row.row) ≡ values_upto known.args.bytes.now known.loop-row.row ++ row_bytes known.args.bytes.now known.loop-row.row =
         grind only (same_null, same_val, way.if-not-is_null.is, row_bytes_now) in
-      let out_now : known.borrow-extend_from_slice.new ≡ values_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) =
-        grind only (appended, next_vals, next_row, known.loop-row.invariant, same_null, same_val, row_bytes_now, way.if-not-is_null.is) in
+      let out_now : known.borrow-deref_mut-in-Ok.new ≡ values_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) ++ replicate ((known.nrows.result - ((known.loop-row.row + 1) % 256 ^ word_bytes known.target)) * 4) 0 =
+        grind only (stored, stepped, next_vals, next_row, row_bytes_now, known.loop-row.invariant, known.loop-row-test.is) in
+      let out_len : length known.borrow-deref_mut-in-Ok.new ≡ known.nrows.result * 4 =
+        grind only (
+          stored, known.loop-row.invariant, wide, row_bytes_now,
+          put-length known.loop-row.out (row_bytes known.args.bytes.now known.loop-row.row) (known.loop-row.row * 4)
+            (grind only (known.at-store_i32-requires, wide, row_bytes_now, prefix))
+        ) in
       let quiet_here : ¬ row_over known.args.bytes.now known.loop-row.row =
         grind only (
           known.eval_row.ensures.value, known.in-Ok.is,
@@ -161,21 +456,21 @@ run_batch-loop-row-preserved known =
         λ j below over.
           let earlier : (j < known.loop-row.row) ⊎ (known.loop-row.row ≤ j) = omega in
           elim earlier [
-            inl before ↦ known.loop-row.invariant.5 j (grind only (before)) over
+            inl before ↦ known.loop-row.invariant.6 j (grind only (before)) over
           | inr later ↦
               let same_j : j ≡ known.loop-row.row = grind only (below, later, next_row) in
               quiet_here (grind only (same_j, over))
           ] in
       grind only (
-        same_null, same_val, same_bytes, bits_now, out_now, quiet_next,
+        same_null, same_val, bits_now, out_now, out_len, quiet_next,
         way.if-not-is_null.is, way.validity-is,
         known.loop-row.invariant, known.loop-row-test.is, known.wide_words,
-        known.to_le_bytes.ensures.value, known.extend_from_slice.ensures.value.2,
         counted
       )
   ]
 
 pub run_batch-returns {𝓁} : run_batch-returns-goal {𝓁}
+unfolding replicate
 run_batch-returns known =
   let formed : well_formed known.args.bytes.now ≡ true =
     grind only (known.loop-row.invariant) in
@@ -185,35 +480,44 @@ run_batch-returns known =
     grind only (known.nrows.is, known.read_u32.ensures.value) in
   let quiet : no_overflow known.args.bytes.now =
     grind only (known.loop-row.invariant, same_row, counted) in
-  let status : known.to_le_bytes-2.result ≡ little_endian 4 0 =
-    grind only (known.to_le_bytes-2.ensures.value) in
-  let counted_bytes : known.to_le_bytes-3.result ≡ little_endian 4 (nrows_of known.args.bytes.now) =
-    grind only (known.to_le_bytes-3.ensures.value, known.read_u32.range, known.nrows.is, counted) in
+  let status : known.to_le_bytes.result ≡ little_endian 4 0 =
+    grind only (known.to_le_bytes.ensures.value) in
+  let counted_bytes : known.to_le_bytes-2.result ≡ little_endian 4 (nrows_of known.args.bytes.now) =
+    grind only (known.to_le_bytes-2.ensures.value, known.read_u32.range, known.nrows.is, counted) in
   let validity_bytes : known.deref.result.now ≡ validity_upto known.args.bytes.now (nrows_of known.args.bytes.now) =
     grind only (known.deref.ensures.value, known.loop-row.invariant, same_row, counted) in
+  let filled : known.loop-row.out ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row) * 4) 0 =
+    grind only (known.loop-row.invariant) in
+  let zero : ℕ = 0 in
+  let empty_tail : replicate ((known.nrows.result - known.loop-row.row) * 4) zero ≡ [] =
+    grind only (same_row) in
+  let same_out : known.deref-2.result.now ≡ known.loop-row.out =
+    grind only (known.deref-2.ensures.value) in
+  let closed : known.loop-row.out ≡ values_upto known.args.bytes.now known.loop-row.row =
+    grind only (filled, empty_tail, append-nil (values_upto known.args.bytes.now known.loop-row.row)) in
   let value_bytes : known.deref-2.result.now ≡ values_upto known.args.bytes.now (nrows_of known.args.bytes.now) =
-    grind only (known.deref-2.ensures.value, known.loop-row.invariant, same_row, counted) in
-  let magic : known.extend_from_slice-2.ensures.value.0 ≡ 82 ∷ 83 ∷ 79 ∷ 49 ∷ [] =
-    equal_clones (82 ∷ 83 ∷ 79 ∷ 49 ∷ []) known.extend_from_slice-2.ensures.value.0 known.extend_from_slice-2.ensures.value.1 in
-  let status_clones : known.extend_from_slice-3.ensures.value.0 ≡ known.to_le_bytes-2.result =
+    grind only (same_out, closed, same_row, counted) in
+  let magic : known.extend_from_slice.ensures.value.0 ≡ 82 ∷ 83 ∷ 79 ∷ 49 ∷ [] =
+    equal_clones (82 ∷ 83 ∷ 79 ∷ 49 ∷ []) known.extend_from_slice.ensures.value.0 known.extend_from_slice.ensures.value.1 in
+  let status_clones : known.extend_from_slice-2.ensures.value.0 ≡ known.to_le_bytes.result =
+    equal_clones known.to_le_bytes.result known.extend_from_slice-2.ensures.value.0 known.extend_from_slice-2.ensures.value.1 in
+  let count_clones : known.extend_from_slice-3.ensures.value.0 ≡ known.to_le_bytes-2.result =
     equal_clones known.to_le_bytes-2.result known.extend_from_slice-3.ensures.value.0 known.extend_from_slice-3.ensures.value.1 in
-  let count_clones : known.extend_from_slice-4.ensures.value.0 ≡ known.to_le_bytes-3.result =
-    equal_clones known.to_le_bytes-3.result known.extend_from_slice-4.ensures.value.0 known.extend_from_slice-4.ensures.value.1 in
-  let validity_clones : known.extend_from_slice-5.ensures.value.0 ≡ known.deref.result.now =
-    equal_clones known.deref.result.now known.extend_from_slice-5.ensures.value.0 known.extend_from_slice-5.ensures.value.1 in
-  let value_clones : known.extend_from_slice-6.ensures.value.0 ≡ known.deref-2.result.now =
-    equal_clones known.deref-2.result.now known.extend_from_slice-6.ensures.value.0 known.extend_from_slice-6.ensures.value.1 in
-  let encoded : known.borrow-extend_from_slice-6.new ≡ success_encoding known.args.bytes.now =
+  let validity_clones : known.extend_from_slice-4.ensures.value.0 ≡ known.deref.result.now =
+    equal_clones known.deref.result.now known.extend_from_slice-4.ensures.value.0 known.extend_from_slice-4.ensures.value.1 in
+  let value_clones : known.extend_from_slice-5.ensures.value.0 ≡ known.deref-2.result.now =
+    equal_clones known.deref-2.result.now known.extend_from_slice-5.ensures.value.0 known.extend_from_slice-5.ensures.value.1 in
+  let encoded : known.borrow-extend_from_slice-5.new ≡ success_encoding known.args.bytes.now =
     grind only (
       magic, status, status_clones, counted_bytes, count_clones,
       validity_bytes, validity_clones, value_bytes, value_clones,
-      known.new-encoded.ensures.value,
+      known.with_capacity-encoded.ensures.value,
+      known.extend_from_slice.ensures.value.2,
       known.extend_from_slice-2.ensures.value.2,
       known.extend_from_slice-3.ensures.value.2,
-      known.extend_from_slice-4.ensures.value.2,
       known.push.ensures.value,
-      known.extend_from_slice-5.ensures.value.2,
-      known.extend_from_slice-6.ensures.value.2
+      known.extend_from_slice-4.ensures.value.2,
+      known.extend_from_slice-5.ensures.value.2
     ) in
   grind only (formed, quiet, encoded)
 """
@@ -230,7 +534,7 @@ def generate_specs(project: Project) -> str:
         "from RattleGenerated.Prelude use Bool, Err, Ok, Result, bit_and, bit_or, eqb, false, leb, ltb, true, not, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌≡◌, ◌⊎◌, ◌&&◌",
         "from Rattle.core.specs.Numbers.Int use Fits, signed, unsigned, wrapped",
         "from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian",
-        "from native.List use get_or, length, replicate, set",
+        "from native.List use drop, get_or, length, replicate, set, take",
         "from std.List use List, [], ◌++◌, ◌∷◌",
         "from std.Bool use cond",
         "",
@@ -371,17 +675,21 @@ class _Spec:
         )
         self._abbrev(f"{ident}_skip", tys, "Bool", binders, skip)
         if is_and:
+            # A known FALSE makes AND false. Otherwise a NULL operand makes AND null.
             null_body = (
                 f"cond ({ident}_skip {binders}) false "
                 f"(cond ({right[0]} {binders}) true "
-                f"(cond ({right[1]} {binders}) false "
-                f"(cond ({left[0]} {binders}) true false)))"
+                f"(cond ({right[1]} {binders}) "
+                f"(cond ({left[0]} {binders}) true false) false))"
             )
             val_body = (
                 f"cond ({ident}_skip {binders}) false "
-                f"(cond ({right[0]} {binders}) false ({right[1]} {binders}))"
+                f"(cond ({left[0]} {binders}) false "
+                f"(cond ({left[1]} {binders}) "
+                f"(cond ({right[0]} {binders}) false ({right[1]} {binders})) false))"
             )
         else:
+            # A known TRUE makes OR true. Otherwise a NULL operand makes OR null.
             null_body = (
                 f"cond ({ident}_skip {binders}) false "
                 f"(cond ({right[0]} {binders}) true "
@@ -559,6 +867,18 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         "abbrev pub bit_set : List ℕ → ℕ → ℕ → Bool",
         "bit_set bytes start index = not (eqb (bit_and (byte_at bytes (start + index / 8)) (2 ^ (index % 8))) 0)",
         "",
+        "abbrev pub put_bytes : List ℕ → ℕ → List ℕ → List ℕ",
+        "put_bytes bytes at chunk = take at bytes ++ chunk ++ drop (at + length chunk) bytes",
+        "",
+        "abbrev pub put_i32 : List ℕ → ℕ → ℤ → List ℕ",
+        "put_i32 bytes at value = put_bytes bytes at (little_endian 4 (unsigned 32 value))",
+        "",
+        "abbrev pub put_i64 : List ℕ → ℕ → ℤ → List ℕ",
+        "put_i64 bytes at value = put_bytes bytes at (little_endian 8 (unsigned 64 value))",
+        "",
+        "abbrev pub put_bool : List ℕ → ℕ → Bool → List ℕ",
+        "put_bool bytes at value = put_bytes bytes at (cond value (1 ∷ []) (0 ∷ []))",
+        "",
         "abbrev pub vlen : ℕ → ℕ",
         "vlen nrows = (nrows + 7) / 8",
         "",
@@ -681,28 +1001,130 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
     return lines
 
 
-def generate_invariants() -> str:
-    """Loop invariant for the generated `run_batch` row loop."""
-    return """from RattleGenerated.Prelude use ThisTarget
+def generate_proofs(project: Project) -> str:
+    """Specialize the batch proof to this kernel's input loads and output width."""
+    text = PROOFS
+    load_for = {
+        DataType.BOOL: "load_bool",
+        DataType.INT32: "load_i32",
+        DataType.INT64: "load_i64",
+    }
+    for field in project.inputs:
+        text = text.replace(f"load_i32-{field.name}_val", f"{load_for[field.dtype]}-{field.name}_val")
+    out = project.outputs[0][1].dtype
+    if out is DataType.INT32:
+        return text
+    width = {DataType.BOOL: 1, DataType.INT64: 8}[out]
+    if out is DataType.BOOL:
+        text = text.replace("known.store_i32", "known.store_bool")
+        text = text.replace("known.at-store_i32-requires", "known.at-store_bool-requires")
+        text = text.replace("unfolding put_i32", "unfolding put_bool")
+        text = text.replace("put_i32 known.loop-row", "put_bool known.loop-row")
+        text = text.replace(
+            "known.loop-row.row * 4",
+            "known.loop-row.row",
+        )
+        text = text.replace(
+            "row_bytes known.args.bytes.now known.loop-row.row ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1)",
+            "row_bytes known.args.bytes.now known.loop-row.row ≡ cond known.in-Ok.field-0.1 (1 ∷ []) (0 ∷ [])",
+        )
+        text = text.replace(
+            """pub row-width : (bytes : List ℕ) (row : ℕ) → length (row_bytes bytes row) ≡ 4
+unfolding row_bytes little_endian
+row-width bytes row =
+  let zero : ℕ = 0 in
+  let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 4 = refl in
+  let encoded : length (little_endian 4 (unsigned 32 (row_val bytes row))) ≡ 4 = refl in
+  grind only (zeros, encoded)""",
+            """pub row-width : (bytes : List ℕ) (row : ℕ) → length (row_bytes bytes row) ≡ 1
+unfolding row_bytes
+row-width bytes row =
+  let zero : ℕ = 0 in
+  let one : ℕ = 1 in
+  let zeros : length (zero ∷ []) ≡ 1 = refl in
+  let ones : length (one ∷ []) ≡ 1 = refl in
+  grind only (zeros, ones)""",
+        )
+    else:
+        text = text.replace("known.store_i32", "known.store_i64")
+        text = text.replace("known.at-store_i32-requires", "known.at-store_i64-requires")
+        text = text.replace("unfolding put_i32", "unfolding put_i64")
+        text = text.replace("put_i32 known.loop-row", "put_i64 known.loop-row")
+        text = text.replace(
+            "little_endian 4 (unsigned 32 known.in-Ok.field-0.1)",
+            "little_endian 8 (unsigned 64 known.in-Ok.field-0.1)",
+        )
+        text = text.replace(
+            """  let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 4 = refl in
+  let encoded : length (little_endian 4 (unsigned 32 (row_val bytes row))) ≡ 4 = refl in""",
+            """  let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 8 = refl in
+  let encoded : length (little_endian 8 (unsigned 64 (row_val bytes row))) ≡ 8 = refl in""",
+        )
+        text = text.replace("length (row_bytes bytes row) ≡ 4", "length (row_bytes bytes row) ≡ 8")
+    text = text.replace(" * 4", f" * {width}")
+    text = text.replace(") + 4", f") + {width}")
+    text = text.replace("rest + 4", f"rest + {width}")
+    if out is DataType.BOOL:
+        text = text.replace(" * 1", "")
+    text = text.replace("length chunk ≡ 4", f"length chunk ≡ {width}")
+    text = text.replace("(length prefix) chunk) (rest + 4)", f"(length prefix) chunk) (rest + {width})")
+    text = text.replace("drop-drop 4 ", f"drop-drop {width} ")
+    text = text.replace("drop-replicate 4 ", f"drop-replicate {width} ")
+    text = text.replace("length prefix + 4", f"length prefix + {width}")
+    text = text.replace(
+        f"length (row_bytes known.args.bytes.now known.loop-row.row) ≡ 4",
+        f"length (row_bytes known.args.bytes.now known.loop-row.row) ≡ {width}",
+    )
+    if out is DataType.BOOL:
+        text = text.replace(
+            "    load_i32-returns-goal, load_i64-returns-goal, read_u32-returns-goal,",
+            "    eval_row-returns-goal, load_i32-returns-goal, load_i64-returns-goal, read_u32-returns-goal,",
+        )
+        text = text.replace(
+            "    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, i32_at, i64_at, le32, le64,",
+            "    agrees, batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals,\n"
+            "    e0_null, e0_over, e0_skip, e0_val, e1_null, e1_over, e1_val, e2_null, e2_over, e2_val,\n"
+            "    i32_at, i64_at, le32, le64,",
+        )
+        text += """
+pub eval_row-returns {𝓁} : eval_row-returns-goal {𝓁}
+unfolding agrees e0_null e0_val e0_over e0_skip e1_null e1_val e1_over e2_null e2_val e2_over
+eval_row-returns known = grind
+"""
+    return text
+
+
+def generate_invariants(project: Project | None = None) -> str:
+    """Loop invariant for the generated `run_batch` row loop.
+
+    The output buffer is allocated once at `nrows * width` zero bytes.
+    After `row` iterations, the written prefix is `values_upto row` and the
+    unread tail is still zeros.
+    """
+    width = 4
+    if project is not None:
+        width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[project.outputs[0][1].dtype]
+    return f"""from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.kernel.crate.given use run_batch-given
 from Rattle.kernel.specs use no_overflow_before, validity_upto, values_upto, vlen, well_formed
-from Prim.Native.Nat use ◌≤◌
-from native.List use length
-from RattleGenerated.Prelude use true
+from Prim.Native.Nat use ◌*◌, ◌-◌, ◌≤◌
+from native.List use length, replicate
+from RattleGenerated.Prelude use true, ◌++◌
 from std.Path use ◌≡◌
 
-abbrev pub run_batch {𝓁} : run_batch-given {𝓁, _}
-run_batch = record {
+abbrev pub run_batch {{𝓁}} : run_batch-given {{𝓁, _}}
+run_batch = record {{
   loop-row = λ now.
     (now.row ≤ now.nrows)
     × (length now.validity ≡ vlen now.nrows)
     × (now.validity ≡ validity_upto now.bytes.now now.row)
-    × (now.out ≡ values_upto now.bytes.now now.row)
+    × (length now.out ≡ now.nrows * {width})
+    × (now.out ≡ values_upto now.bytes.now now.row ++ replicate ((now.nrows - now.row) * {width}) 0)
     × (well_formed now.bytes.now ≡ true)
     × no_overflow_before now.bytes.now now.row;
-}
+}}
 """
 
 

@@ -12,92 +12,89 @@ The driver accepts a Spark SQL projection, extracts a typed IR, applies
 optimizer rewrites, and generates a specialized Rattle program. The example
 CASE query, NULL rows, and ANSI overflow failures ran through that path.
 
-Each generated kernel now contains `eval_row` and `run_batch`. `eval_row`
-keeps the biconditional row contract. `run_batch` parses the `RSK1` batch,
-walks every row, packs LSB-first validity bits, writes little-endian output
-values, and returns the `RSO1` encoding. On ANSI overflow it returns the
-overflow encoding. `main` still reads and writes files with unconfined
-`std::fs`, so the functional batch contract sits on `run_batch`.
+Each generated kernel contains `eval_row` and `run_batch`. `eval_row` keeps
+the biconditional row contract. `run_batch` parses the `RSK1` batch, walks
+every row, packs LSB-first validity bits, and returns the `RSO1` encoding.
+On ANSI overflow it returns the overflow encoding. `main` still reads and
+writes files with unconfined `std::fs`, so the functional batch contract
+sits on `run_batch`.
 
-A proved build of the generated ANSI add kernel and the Milestone 1 CASE
-kernel produced static-PIE executables under `rattle verdict -O3`. The add
-kernel reproduced the two-row sample, including a NULL. The CASE kernel
-matched the fused C baseline on a five-row sample, on 200,000 rows, and on
-1,000,000 rows.
+`run_batch` now loads integer values through a 4-byte or 8-byte window and
+`from_le_bytes`, allocates the output buffer once at `nrows * width`, and
+writes each row with an indexed store. BOOL values stay one byte. The
+`eval_row` and `run_batch` contracts were not weakened.
+
+Proved builds under `rattle verdict -O3` produced static-PIE executables for
+the INT32 ANSI add kernel, the Milestone 1 CASE kernel, BOOL AND, BOOL OR,
+INT64 ANSI add, and INT64 legacy add. The CASE kernel matched the fused C
+baseline on 200,000 rows and on 1,000,000 rows. The BOOL and INT64 kernels
+matched Spark on NULLs, the nine three-valued AND/OR combinations, INT64
+boundary values, ANSI overflow, and legacy wrapping.
+
+The AND contract now matches Spark three-valued logic: `NULL AND FALSE` is
+FALSE, and `NULL AND NULL` is NULL. The earlier AND formula disagreed with
+the generated kernel on those rows. The CASE kernel was reproved against
+the corrected formula.
 
 ## What was measured
 
-Unit and differential tests: 13 evaluator, optimizer, and codegen tests
-passed, and 12 Spark extraction and differential tests passed.
+Unit and differential tests: the evaluator, optimizer, codegen, Spark
+extraction, and differential suite passed, including the new BOOL and
+INT64 cases.
 
-The earlier 0.0502 s kernel figure included Python writing the batch file,
-starting the process, reading the result, and decoding it. The same engine
-timer on this run was 0.0481 s. That timer is not the kernel process.
+File-to-file medians of 9 repeats, same batch files, after one warmup.
+`before` is the previous proved CASE kernel. `after` is the widened,
+preallocated kernel. Both matched fused C byte for byte.
 
-File-to-file medians on the 200,000-row CASE batch:
+| Batch | Copy | Fused C `-O3 -march=native` | Before | After |
+|---|---|---|---|---|
+| 200,000 rows, `/dev/shm` | 0.00166 s | 0.00210 s | 0.00247 s | 0.00225 s |
+| 200,000 rows, disk | 0.00359 s | 0.00310 s | 0.00354 s | 0.00337 s |
+| 1,000,000 rows, `/dev/shm` | 0.00635 s | 0.00873 s | 0.01137 s | 0.01104 s |
+| 1,000,000 rows, disk | 0.01335 s | 0.01187 s | 0.01362 s | 0.01331 s |
 
-| Path | Median seconds | What the time includes |
+The same CASE query on the same materialized columns:
+
+| Rows | PyArrow | Spark `collect` |
 |---|---|---|
-| Fused C, `gcc -O3 -march=native`, benchmark temp files | 0.00299 | same `RSK1` file in, same `RSO1` file out |
-| Proved Rattle CASE kernel, same files | 0.00341 | same files, `rattle verdict -O3` |
-| Unproved Rattle CASE kernel, same files | 0.00550 | same files, unproved build |
-| PyArrow | 0.00360 | expression on the already materialized Arrow table |
-| Unproved Rattle warm end-to-end | 0.315 | Spark Arrow load, encode, cached kernel, decode |
-| Spark `collect` | 0.435 | Spark SQL result collection |
-| Proved Rattle warm cache hit | 0.302 | end-to-end, verdict already cached |
+| 200,000 | 0.00392 s | 0.51343 s |
+| 1,000,000 | 0.01635 s | 1.98334 s |
 
-On `/dev/shm`, the same 200,000-row file comparison was 0.00203 s for fused
-C, 0.00288 s for the previous O3 Rattle kernel, and 0.00237 s for the new
-proved kernel. A C program that only reads the input and writes those bytes
-back took 0.00167 s. On 1,000,000 rows the tmpfs medians were 0.00674 s for
-that copy, 0.00867 s for fused C, 0.01316 s for the previous kernel, and
-0.01074 s for the new proved kernel. The 1,000,000-row outputs matched.
-
-The warm end-to-end Rattle path was faster than Spark `collect` on this
-local query. That comparison includes Spark's Arrow conversion on the Rattle
-side.
+PyArrow times the expression on an already materialized Arrow table. Spark
+`collect` includes Spark SQL execution and result collection. The kernel
+times are file to file.
 
 A direct CLI proved compile of the CASE kernel, using library theorems and
-checked logic that were already built, took 6.07 s. The theorem step was
-2.98 s and the verdict step was 2.49 s. The earlier cold Bazel workspace
-took 432.6 s because it also checked the logic.
+checked logic that were already built, took 8.81 s. Contracts took 0.89 s,
+the theorem took 4.35 s, bodies took 0.02 s, and the verdict took 3.56 s.
 
-A persistent C worker reading the 200,000-row batch from a pipe had a median
-of 0.0022 s. One-shot fused C on the tmpfs file was 0.0020 s. Writing and
-reading that payload through `memfd` took 0.00066 s; the same round trip
-through a `/dev/shm` file took 0.00067 s. On this batch, the pipe worker did
-not reduce warm latency.
-
-`--whole-program` with the proved CASE verdict left the tmpfs median at
-0.0023 s.
+The verdict assembly of the new CASE kernel uses 32-bit indexed loads and
+stores. The row loop still checks bounds on every row. The finished value
+buffer is still copied into the `RSO1` encoding.
 
 ## What was formally established
 
 Assurance is not uniform. Each claim below uses the labels from the project
 specification.
 
-- Generated ANSI add and the Milestone 1 CASE kernel: specific formal
-  properties established for `eval_row` and for `run_batch`. The batch
-  contract covers malformed input, ANSI overflow, LSB-first validity bits,
-  and the success encoding. Both programs also received an end-to-end
-  `rattle verdict -O3` as static-PIE executables.
+- INT32 ANSI add, the Milestone 1 CASE kernel, BOOL AND, BOOL OR, INT64
+  ANSI add, and INT64 legacy add: specific formal properties established
+  for `eval_row` and for `run_batch`. The batch contract covers malformed
+  input, overflow, LSB-first validity bits, and the success encoding. Each
+  program also received an end-to-end `rattle verdict -O3` as a static-PIE
+  executable.
 - `main` calls unconfined `std::fs::read` and `std::fs::write`. The verdict
   covers memory safety of that program. It does not give `main` a functional
   `ensures` clause.
-- Negative checks: a `set_bit` body that leaves the validity byte unchanged
-  made `rattle theorem` reject the contract. Replacing the row value with
-  zero also made `rattle theorem` reject it. The earlier `eval_row` mutation
-  to `Ok((false, 0))` remains a rejected case.
+- Negative checks: flipping the BOOL AND output byte, leaving a BOOL OR
+  validity bit clear, replacing an INT64 ANSI output value with zero, and
+  leaving an INT64 legacy validity bit clear each made `rattle theorem`
+  reject the kernel. Earlier INT32 mutations remain rejected cases.
 - The verdict command includes `-O3` and `--bodies`. The output is a
   static-PIE ELF.
 - Library `add_i32`: crate-level contracts, theorem, and typing succeeded.
   That is not an end-to-end verdict. `rattle verdict --image` refused the
   export, and the `.so` was linked with `--unproved`.
-- Rattle's AVX-512 assembly test received a theorem and a verdict with
-  `--processor x86-64-v4+vbmi2+vnni+vpopcntdq`, and the binary printed the
-  expected sums. The same theorem was rejected by a verdict without that
-  processor flag. The Spark kernels in this experiment are scalar. Passing
-  the v4 flag to the CASE verdict left the binary unchanged.
 - Unproved executables: no Rattle theorem. Their results were differentially
   tested against Spark and against the fused C baseline.
 - Optimizer rewrites: differentially tested, not machine-checked.
@@ -115,11 +112,12 @@ specification.
 - `std::os::linux::mmap` is not available.
 - Parquet/Snappy failed to load in this Spark environment, so the benchmark
   used a cached temporary view.
-- The proved Rattle kernel is still slower than the fused C baseline on the
-  same batch files. On the 200,000-row tmpfs measurement the remaining
-  difference was 0.00237 s versus 0.00203 s.
-- A pipe worker and a `memfd` round trip did not beat the tmpfs file path
-  for this batch.
+- The wider loads and the preallocated buffer narrowed the gap to fused C.
+  They did not close it. On 1,000,000 `/dev/shm` rows the proved kernel took
+  0.01104 s and fused C took 0.00873 s.
+- The previous AND contract was wrong for `NULL AND FALSE` and `NULL AND
+  NULL`. The generated kernel already matched Spark. The contract was
+  corrected and the affected kernels were reproved.
 
 ## What remains unproven
 
@@ -128,19 +126,17 @@ specification.
   tested, not proved.
 - That `main`'s file reads and writes preserve the bytes `run_batch` returns.
   Those calls are unconfined.
-- Batch contracts for BOOL and INT64 outputs. The proved batch kernels in
-  this experiment write INT32 values.
 - That every supported expression's generated contract will be accepted.
-  The ANSI add kernel and the Milestone 1 CASE kernel were proved. Other
-  generated kernels were executed unproved.
+  The kernels named above were proved. Other generated kernels were executed
+  unproved.
 - An AVX-512 implementation of the Spark row loop.
 - Any Databricks, Photon, or distributed execution claim.
 
 ## What the next highest-value experiment is
 
-Keep the `run_batch` contract and replace the per-byte loads and per-row
-`extend_from_slice` with a wider proved load and a reserved output buffer.
-On 200,000 rows, file copy already accounts for most of the wall time, and
-the remaining gap to fused C is inside the kernel. The next measurement
-should show whether that change moves the proved kernel to the C time
-without weakening the batch contract.
+Keep both contracts and remove the remaining per-row work that the verdict
+assembly still performs: the bounds checks inside the row loop, and the copy
+from the value buffer into the `RSO1` encoding. On 1,000,000 rows that
+kernel is still about 0.0023 s behind fused C on the same `/dev/shm` files.
+The next measurement should show whether writing the encoded result in place
+moves the proved kernel to the C time.
