@@ -12,6 +12,7 @@ This is research software. It is not production ready.
 - `docs/architecture.md` — compilation, verdict, and `.so` proof boundary
 - `docs/databricks-integration.md` — unmeasured Databricks and Photon constraints
 - `docs/milestone-1-report.md` — measured results for the vertical slice
+- `docs/superopt-report.md` — verified superoptimization search vs `-static` scalar and AVX2 C
 - `docs/track-c-report.md` — binary fixtures and in-process C-ABI harness
 - `docs/helpers-5op.md` — 5-op helpers and opaque `unfoldable pub` specs
 - `rattle_spark/` — extractor, IR, optimizer, contract generator, cache, Spark driver, C-ABI harness
@@ -94,3 +95,10 @@ PYTHONPATH=. python3 benchmarks/run_track_c.py --rows 200000 --repeats 5
 in-process unproved `.so`. Pass `--proved-pie` only when a Rattle execroot
 with library theorems is available; that flag compiles the static-PIE with
 `rattle verdict -O3` and never applies a verdict to the `.so`.
+
+Verified superoptimization search (variants A–D, `rattle verdict -O3`, Pillar 5
+benches vs fused C on `/dev/shm`, seed `12345`):
+
+```
+PYTHONPATH=. python3 scripts/run_superopt.py
+```
