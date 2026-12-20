@@ -75,19 +75,9 @@ class DifferentialTests(unittest.TestCase):
 
     def test_unseen_multiply_generates_a_different_kernel(self):
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
-        sql = "SELECT a * b AS result FROM input WHERE a IS NULL OR b IS NULL OR (a > -100000 AND a < 100000 AND b > -100000 AND b < 100000)"
-        # The filter changes the plan shape. Use a plain projection instead.
+        # A WHERE clause (or a VIEW whose body is Filter) is not a leaf scan, so
+        # keep this a plain projection over the VALUES temp view.
         sql = "SELECT a * b AS product FROM input"
-        # Overflowing rows are excluded by comparing only the non-overflow subset
-        # through a separate view.
-        self.spark.sql(
-            """
-            CREATE OR REPLACE TEMP VIEW safe_input AS
-            SELECT * FROM input
-            WHERE a IS NULL OR b IS NULL OR (a BETWEEN -1000 AND 1000 AND b BETWEEN -1000 AND 1000)
-            """
-        )
-        sql = "SELECT a * b AS product FROM safe_input"
         result = execute_sql(self.spark, sql, cache=self.cache)
         case = execute_sql(self.spark, CASE_SQL, cache=self.cache)
         self.assertEqual(result.backend, "rattle")
@@ -108,7 +98,8 @@ class DifferentialTests(unittest.TestCase):
         self.spark.sql(
             """
             CREATE OR REPLACE TEMP VIEW overflow_input AS
-            SELECT CAST(2147483647 AS INT) AS a, CAST(1 AS INT) AS b
+            SELECT * FROM VALUES
+              (CAST(2147483647 AS INT), CAST(1 AS INT)) AS t(a, b)
             """
         )
         sql = CASE_SQL.replace("FROM input", "FROM overflow_input")
@@ -207,7 +198,8 @@ class DifferentialTests(unittest.TestCase):
         self.spark.sql(
             """
             CREATE OR REPLACE TEMP VIEW long_overflow AS
-            SELECT CAST(9223372036854775807 AS BIGINT) AS a, CAST(1 AS BIGINT) AS b
+            SELECT * FROM VALUES
+              (CAST(9223372036854775807 AS BIGINT), CAST(1 AS BIGINT)) AS t(a, b)
             """
         )
         overflow_sql = "SELECT a + b AS result FROM long_overflow"
