@@ -23,13 +23,14 @@ Harness: `rattle_spark/superopt.py`, `rattle_spark/variants.py`,
 
 ## 1. Setup (and retractions)
 
-- **Base:** `Zu67/rattle-spark` `main` `34bc5515` (includes PR #1), merged
-  into this branch.
+- **Base:** `Zu67/rattle-spark` `main` `dcce316e`.
 - **Rattle pin:** `3237c1496bb7566637d2bacf51c67d8c984d4e56`
-- **Root spec:** generated once from the pre-opt IR; SHA-256
-  `212d4b2309ad7a5f21c83e2537c9d1e5fce8710cae70323d07cb761d35d4df36` (CASE)
-  and `f03a18481a5ae3c8670daecf3f9f2653a00901dc160612316ccf26dc04ea9038`
-  (INT32 add). Byte-identical across A–D.
+- **Root spec:** `agrees` / `batch_agrees` generated once from the pre-opt IR
+  and **byte-identical across A–D**. Shared `chunk8_*` abbrevs sit *after*
+  `batch_agrees` so the full spec file SHA is now
+  `f1e4d5ffda6ac876dbc0928349c02114823f2a46d0afccf1a144f33d5983195e` (CASE)
+  and `0c2be9608884f651974af1fb4141feff4c7fd3103c6545335a336a50c81e10d7`
+  (INT32 add). Those extra abbrevs do not change the frozen root contracts.
 - **Batches:** seed `12345`, `/dev/shm`, periodic and signed non-periodic
   random-NULL, 200k and 1M rows. Interleaved, order-rotated **5 trials × 9
   repeats** after one warmup. `--time` read/loop/write splits are a
@@ -62,13 +63,30 @@ The tables below are the unhandicapped numbers.
 |---|---|---|---|---|
 | A | baseline unchecked RSO1 row loop | short-circuit CASE / ANSI add | `for row in 0..nrows` | **proved** |
 | B | branchless / cmov-friendly CASE | always-eval overflow-free predicates; live-arm overflow gating | same row loop as A | **proved** |
-| C | 8-row `0xFF` validity fast path | same as A | `nchunks` dense path + sparse fallback | **rejected** (unproved) |
-| D | unrolled branchless + chunked hybrid | same as B | 8-row unroll on C's loop | **rejected** (unproved) |
+| C | 8-row masked chunk helper (mixed-NULL, one-byte validity) | same as A | `nchunks` × `eval_chunk8` + scalar tail | **rejected** (unproved) |
+| D | unrolled branchless + masked 8-row chunk helper | same as B | C's chunk loop | **rejected** (unproved) |
 
-C and D keep the frozen root spec. They fail `rattle theorem` because
-`run_batch` grows nested loops (`loop-chunk`, `loop-i`) that the existing
-`loop-row` lemmas do not name. After this C rebase, that missing proved
-8-row path is the actual Pillar 5 gap.
+C no longer uses the rejected `0xFF` dense path. `eval_chunk8` is a
+standalone helper (`base = 8*bi`, lanes `0..8`):
+
+- `m = read_byte(valid0+bi) & read_byte(valid1+bi)` then one
+  `put_byte(encoded, 13+bi, m)` after the eight lanes.
+- Mixed-NULL chunks stay on this path (no scalar fallback).
+- Each lane loads `a_null = !bit_is_set(...)` so `INT32_MAX` /
+  `INT32_MIN` in NULL slots cannot trip ANSI overflow.
+- Inner `for row in base..(base+8)` is `eval_chunk8-loop-row`, not a
+  nested `run_batch` loop. A scalar tail covers `8*(nrows/8)..nrows`.
+
+Zero `axiom` / `admit` / `sorry`. `kernel::main` does not call
+`core::panicking::abort`. Frozen `agrees` / `batch_agrees` match A.
+
+`rattle verdict -O3` still rejects C. The nested-loop naming failure is
+gone; five AnTT lemmas remain grind-split after cloning A's
+`loop-row-preserved` into the helper: `run_batch-returns-in-Err`,
+`eval_chunk8-loop-row-preserved` (`row+1` usize wrap),
+`eval_chunk8-returns` (post-loop `put_byte` vs `validity_upto`),
+`eval_chunk8-returns-in-Err`, `run_batch-loop-bi-preserved`. Velocity
+cap: those goals were not closed by further grind micro-opts.
 
 ## 3. Verification
 
@@ -78,11 +96,11 @@ C and D keep the frozen root spec. They fail `rattle theorem` because
 |---|---|---|---|---|
 | CASE | A | proved-batch-contract | yes | 7.631 |
 | CASE | B | proved-batch-contract | yes | 5.943 |
-| CASE | C | rejected | — | 2.612 |
+| CASE | C | rejected (5 grind-split lemmas) | unproved `-O3` static-PIE exists | 15.8 |
 | CASE | D | rejected | — | 3.822 |
 | INT32 add | A | proved-batch-contract | yes | 5.992 |
 | INT32 add | B | proved-batch-contract | yes | 6.346 |
-| INT32 add | C | rejected | — | 2.471 |
+| INT32 add | C | rejected (same helper lemmas; not re-closed) | — | — |
 | INT32 add | D | rejected | — | 3.207 |
 
 Negative mutation (skip `a_null = !bit_is_set(...)`) against the same frozen
@@ -95,10 +113,31 @@ toolchain or invocation errors (F-032).
 | CASE | A (winner) | **FAIL_THEOREM** (rejected) | 6.318 |
 | INT32 add | A (winner) | **FAIL_THEOREM** (rejected) | 6.333 |
 
-Bit-for-bit equality held for every proved variant, unhandicapped static
+Bit-for-bit equality held for every **proved** variant, unhandicapped static
 scalar C, masked AVX2 SIMD C, and the reference evaluator on all four
 seeded batches, edge / NULL / threshold rows, ANSI overflow rows, and
 poisoned-NULL lanes (`INT32_MAX` / `INT32_MIN` in invalid slots).
+Unproved C was not entered in the winner table or the file-to-file suite.
+
+### LLVM autovectorization (`objdump -d kernel::main`, unproved `-O3`)
+
+`eval_chunk8` is inlined into `kernel::main`. The 8-row body is a
+**scalar unroll**, not AVX2 arithmetic:
+
+- eight copies of `testb` (validity bits `0x01`..`0x80`), `cmp $0x64` /
+  `cmp $0x32`, scalar `add`/`sub` with `jo`/`jno`;
+- after the eight lanes, `and %r10d,%eax` then
+  `mov %al, 0xd(%r9,%r8,1)` — the one-byte `m` store;
+- **no** `vpaddd` / `paddd` / `pcmpgtd` / `vpblend` / `pblendvb` in the
+  CASE kernel;
+- `vmovups %ymm*` copies are RSO1 buffer memcpy, not lane arithmetic.
+
+Rattle's compiler flags (`rattle-run --release` = `-O3`) plus the
+branchy `eval_row` / `set_bit` inner body do not autovectorize this
+helper. `-C target-cpu=native` and `[i32; 8]` were not applied: native
+Rattle `Simd<T,N>` is deferred. Closing that 2.27× gap needs either a
+proved SIMD IR or LLVM actually emitting `vpaddd` from a branchless
+fixed-length array body — neither landed here.
 
 Portability (F-034): `proof_execroot()` uses
 `_bazel_{getpass.getuser()}` and checks `RATTLE_PROOF_EXECROOT` then
@@ -172,12 +211,13 @@ ANSI arms). C/D are not in the table.
   still edges gcc scalar (−1.7% to −7.4%) and is mixed vs clang scalar.
 - Against **unhandicapped `-static` masked AVX2 C**, Rattle A is behind
   on every batch. The honest CASE signed-1M gap is **+126.8% vs SIMD gcc**
-  (0.015817 s vs 0.006975 s). That is the Pillar 5 target: a **proved**
-  8-row masked path (variant C) once nested-loop lemmas exist, not a
-  claim that the current scalar Rattle body beats native SIMD C.
+  (0.015817 s vs 0.006975 s), i.e. **2.27×**. Variant C now has the
+  modular mixed-NULL helper the SIMD C baseline uses, but it is **not
+  proved**, so it is not a selectable winner. Unproved `-O3` `objdump`
+  shows an 8-lane scalar unroll plus a one-byte `m` store — not `vpaddd`.
 - Startup is not the 1M story: ~0.18–0.21 ms Rattle vs ~0.27–0.31 ms
   static C.
 
 Never claimed: C/D are verified; B is faster; CASE or add beats unhandicapped
-SIMD C; CASE A beats unhandicapped scalar C; the previous two C tables still
-hold.
+SIMD C; CASE A beats unhandicapped scalar C; LLVM autovectorized the 8-row
+helper; the previous two C tables still hold.

@@ -86,9 +86,14 @@ class SuperoptVariantTests(unittest.TestCase):
         self.assertIn("for row in 0..nrows", baseline)
         self.assertNotIn("nchunks", baseline)
         self.assertIn("nchunks", chunked)
-        self.assertIn("0xFFu8", chunked)
-        self.assertIn("let a_null = false;", chunked)
-        self.assertIn("chunk * 8 + 0usize", hybrid)
+        self.assertIn("eval_chunk8", chunked)
+        self.assertIn("put_byte", chunked)
+        self.assertIn("read_byte(bytes, a_valid + bi) & read_byte(bytes, b_valid + bi)", chunked)
+        self.assertIn("let a_null = !bit_is_set(bytes, a_valid, row);", chunked)
+        self.assertNotIn("0xFFu8", chunked)
+        self.assertNotIn("let a_null = false;", chunked)
+        self.assertIn("eval_chunk8", hybrid)
+        self.assertIn("checked_add", hybrid)
         self.assertIn("checked_add", branchless)
 
     def test_branchless_case_gates_overflow_on_the_live_arm(self):

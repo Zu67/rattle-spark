@@ -14,6 +14,7 @@ from rattle_spark.helpers import (
     all_expression_spec_names,
     unfolding_names,
 )
+from rattle_spark.variants import KernelVariant, coerce_variant
 from rattle_spark.ir import (
     And,
     Arith,
@@ -52,13 +53,13 @@ from Rattle.kernel.crate.needs use
     run_batch-returns-goal, run_batch-returns-in-Err-goal,
     store_bool-returns-goal, store_i32-returns-goal, store_i64-returns-goal
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌, ◌/◌, ◌^◌
-from RattleLanguage.Target use word_bytes
+from RattleLanguage.Target use address_space, word_bytes
 from Rattle.kernel.specs use
     batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,
-    no_overflow, no_overflow_before, nrows_of, put_bool, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
+    bit_set, c0_null, c1_null, no_overflow, no_overflow_before, nrows_of, put_bool, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
     row_bytes, row_over, stamp_header, success_encoding, validity_upto, values_upto, vlen, well_formed, window, with_bit
 from Prim.Native.Nat use ◌*◌
-from RattleGenerated.Prelude use List, Ok, [], bit_or, cond, true, ltb, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
+from RattleGenerated.Prelude use Bool, List, Ok, [], bit_and, bit_or, cond, eqb, false, not, true, ltb, ℤ, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
 from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
 from std.Logic use inl, inr
 from std.List use append-nil, append_assoc
@@ -852,6 +853,7 @@ def generate_specs(project: Project, impl_project: Project | None = None) -> str
     )
     lines.append("")
     lines.extend(_batch_specs(project, null_name, val_name, over_name))
+    lines.extend(_chunk8_specs(project, null_name, val_name, over_name))
     return "\n".join(lines)
 
 
@@ -1333,9 +1335,60 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
     return lines
 
 
-def generate_proofs(project: Project, spec_project: Project | None = None) -> str:
+def _chunk8_specs(project: Project, null_name: str, val_name: str, over_name: str) -> list[str]:
+    """Per-lane 8-row helper contract. Root `agrees` / `batch_agrees` stay above.
+
+    Unused by scalar variants A/B. Shared across A–D so the generated spec
+    file remains byte-identical.
+    """
+    if len(project.inputs) != 2:
+        return []
+    if any(field.dtype is DataType.BOOL for field in project.inputs):
+        return []
+    if project.outputs[0][1].dtype is DataType.BOOL:
+        return []
+    f0, f1 = project.inputs[0].name, project.inputs[1].name
+    binders = " ".join(
+        [f"{f0}{i}" for i in range(8)] + [f"{f1}{i}" for i in range(8)] + ["m"]
+    )
+    tys = " → ".join(["ℤ"] * 16 + ["ℕ"])
+    overs = []
+    vals = []
+    for i in range(8):
+        live = f"(not (eqb (bit_and m (2 ^ {i})) 0))"
+        overs.append(
+            f"(({live} ≡ true) × ({over_name} false {f0}{i} false {f1}{i}))"
+        )
+        vals.append(
+            f"(cond ({live}) ({val_name} false {f0}{i} false {f1}{i}) (pos 0))"
+        )
+    over_body = " ⊎ ".join(overs)
+    val_body = " ∷ ".join(vals) + " ∷ []"
+    return [
+        f"abbrev pub chunk8_over : {tys} → Type 0",
+        f"chunk8_over {binders} =",
+        f"    {over_body}",
+        "",
+        f"abbrev pub chunk8_vals : {tys} → List ℤ",
+        f"chunk8_vals {binders} =",
+        f"    {val_body}",
+        "",
+        f"abbrev pub chunk8_agrees : Result (List ℤ) ℕ → {tys} → Type 0",
+        f"chunk8_agrees result {binders} =",
+        f"    ((chunk8_over {binders}) → (result ≡ Err 1))",
+        f"    × ((¬ chunk8_over {binders}) → (result ≡ Ok (chunk8_vals {binders})))",
+        "",
+    ]
+
+
+def generate_proofs(
+    project: Project,
+    spec_project: Project | None = None,
+    variant: KernelVariant | str | None = None,
+) -> str:
     """Specialize the batch proof to this kernel's input loads and output width."""
     spec_project = spec_project or project
+    variant = coerce_variant(variant)
     text = PROOFS
     load_for = {
         DataType.BOOL: "load_bool",
@@ -1437,6 +1490,8 @@ row-width bytes row =
         + ",\n    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,",
     )
     text += _returns_proofs(plan, spec_plan)
+    if variant.chunked:
+        text = _patch_chunked_proofs(text, spec_names)
     return text
 
 
@@ -1468,39 +1523,281 @@ def _returns_proofs(plan: HelperPlan, spec_plan: HelperPlan | None = None) -> st
     return "".join(chunks)
 
 
-def generate_invariants(project: Project | None = None) -> str:
+def _adapt_eval_chunk8_loop_row(src: str) -> str:
+    """Reuse the proved scalar loop-row-preserved proof inside `eval_chunk8`."""
+    text = src.replace("run_batch-loop-row-preserved", "eval_chunk8-loop-row-preserved")
+    text = text.replace("known.nrows.result", "known.args.nrows")
+    text = text.replace("known.vlen.result", "known.args.vlen")
+    text = text.replace("known.a_vals.result", "known.args.a_vals")
+    text = text.replace("known.b_vals.result", "known.args.b_vals")
+    text = text.replace("known.a_valid.result", "known.args.a_valid")
+    text = text.replace("known.b_valid.result", "known.args.b_valid")
+    text = text.replace("known.a_end.is", "known.requires")
+    text = text.replace("known.a_valid.is", "known.requires")
+    text = text.replace("known.b_valid.is", "known.requires")
+    text = text.replace("known.a_vals.is", "known.requires")
+    text = text.replace("known.b_vals.is", "known.requires")
+    text = text.replace("known.vlen.is", "known.requires")
+    text = text.replace("known.nrows.is, known.read_u32.ensures.value", "known.requires")
+    text = text.replace("known.nrows.range", "known.requires")
+    text = text.replace(
+        "≤ known.args.nrows =",
+        "≤ (8 * known.args.bi + 8) =",
+    )
+    text = text.replace("known.borrow-2.new", "known.borrow-store_i32.new")
+    text = text.replace("known.borrow-as_mut_slice-in-Ok.new", "known.borrow-store_i32.new")
+    text = text.replace(
+        "known.as_mut_slice-in-Ok.result.old ≡ known.if-not-is_null.encoded =\n        known.as_mut_slice-in-Ok.ensures.before",
+        "known.if-not-is_null.encoded ≡ known.if-not-is_null.encoded =\n        grind",
+    )
+    text = text.replace("known.as_mut_slice-in-Ok.ensures.after, known.end-value-2, stored, store_old", "stored")
+    text = text.replace("way.borrow-2.new", "way.borrow-set_bit.new")
+    text = text.replace("way.borrow-as_mut_slice-then-not-is_null.new", "way.borrow-set_bit.new")
+    text = text.replace("way.as_mut_slice-then-not-is_null.result.new", "way.borrow-set_bit.new")
+    text = text.replace(
+        "way.as_mut_slice-then-not-is_null.result.old ≡ known.loop-row.encoded =\n        way.as_mut_slice-then-not-is_null.ensures.before",
+        "known.loop-row.encoded ≡ known.loop-row.encoded =\n        grind",
+    )
+    text = text.replace(
+        "way.encoded-is, bit_vec, way.end-value-2, bit_written, bit_old",
+        "way.encoded-is, bit_written",
+    )
+    text = text.replace(
+        "way.as_mut_slice-then-not-is_null.ensures.after",
+        "grind",
+    )
+    text = text.replace(
+        "known.wide_words.address_space, known.requires, known.loop-row-test.is,\n      known.ranges-loop-row.row",
+        "known.wide_words.address_space, known.requires, known.loop-row-test.is,\n      known.loop-row.invariant, known.base.is, known.ranges-loop-row.row",
+    )
+    text = text.replace(
+        "way.as_mut_slice-then-not-is_null.result.old",
+        "known.loop-row.encoded",
+    )
+    text = text.replace("known.as_mut_slice-in-Ok.result.old", "known.if-not-is_null.encoded")
+    text = text.replace(
+        "known.loop-row-test.is",
+        "known.loop-row-test.is, known.base.is, known.requires",
+    )
+    text = text.replace(
+        "(grind only (vlen_is)) (grind only (kept_len, known.loop-row.invariant, vlen_is))",
+        "(grind only (vlen_is)) (grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is, known.base.is, known.requires, wide, row_bytes_now))",
+    )
+    marker = "let next_row : (known.loop-row.row + 1) % 256 ^ word_bytes known.target ≡ suc known.loop-row.row ="
+    idx = text.find(marker)
+    if idx >= 0:
+        end = text.find(" in\n  let wide", idx)
+        if end > idx:
+            text = (
+                text[:idx]
+                + marker
+                + "\n    grind only (known.loop-row-test.is, known.base.is, known.requires,\n"
+                "      known.wide_words.address_space, known.ranges-loop-row.row) steps 12800000"
+                + text[end:]
+            )
+    return text
+
+
+def _patch_chunked_proofs(text: str, spec_names: list[str] | None = None) -> str:
+    """Name `loop-bi` / `eval_chunk8` lemmas that the scalar `loop-row` file omits."""
+    text = text.replace(
+        "    run_batch-loop-row-init-goal, run_batch-loop-row-preserved-goal,\n",
+        "    eval_chunk8-returns-goal, eval_chunk8-returns-in-Err-goal,\n"
+        "    eval_chunk8-loop-row-init-goal, eval_chunk8-loop-row-preserved-goal,\n"
+        "    run_batch-loop-bi-init-goal, run_batch-loop-bi-preserved-goal,\n"
+        "    run_batch-loop-row-init-goal, run_batch-loop-row-preserved-goal,\n"
+        "    run_batch-returns-in-Err-2-goal,\n",
+    )
+    text = text.replace(
+        "    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,",
+        "    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64, put_byte, overflow_encoding,",
+    )
+    init_start = "pub run_batch-loop-row-init {𝓁} : run_batch-loop-row-init-goal {𝓁}"
+    preserved_start = "pub run_batch-loop-row-preserved {𝓁} : run_batch-loop-row-preserved-goal {𝓁}"
+    start = text.find(init_start)
+    end = text.find(preserved_start)
+    if start < 0 or end < 0 or end <= start:
+        raise ValueError("chunked proof patch could not find loop-row-init")
+    init_block = text[start:end]
+    bi_init = init_block.replace("run_batch-loop-row-init", "run_batch-loop-bi-init")
+    bi_init = bi_init.replace(
+        "let bound : 0 ≤ known.nrows.result = grind in",
+        "let bound : 0 ≤ known.nchunks.result = grind in",
+    )
+    tail_init = """pub run_batch-loop-row-init {𝓁} : run_batch-loop-row-init-goal {𝓁}
+run_batch-loop-row-init known =
+  grind only (known.loop-bi.invariant, known.loop-bi-test.is, known.nchunks.is)
+
+"""
+    returns_mark = "pub run_batch-returns-in-Err {𝓁}"
+    returns_at = text.find(returns_mark, end)
+    if returns_at < 0:
+        raise ValueError("chunked proof patch could not find run_batch-returns-in-Err")
+    chunk_row_preserved = _adapt_eval_chunk8_loop_row(text[end:returns_at])
+    rest = text[end:]
+    rest = rest.replace("known.in-Ok.", "known.in-Ok-eval_row.")
+    rest = rest.replace("known.in-Ok.is", "known.in-Ok-eval_row.is")
+    rest = rest.replace(
+        "grind only (known.loop-row.is-between, known.loop-row-test.is) in",
+        "grind only (known.loop-row.is-between, known.loop-row-test.is, known.nchunks.is) in",
+        1,
+    )
+    opened = " ".join(spec_names or [])
+    rest = rest.replace(
+        "run_batch-returns-in-Err known = grind\n",
+        "unfolding batch_agrees some_overflow overflow_encoding row_over replicate "
+        + opened
+        + "\n"
+        "run_batch-returns-in-Err known = grind steps 12800000\n",
+        1,
+    )
+    text = text[:start] + bi_init + tail_init + rest
+    opened_specs = " ".join(spec_names or [])
+    text += """
+pub take-header-set : (buf : List ℕ) (bi m : ℕ) → take 13 (set buf (13 + bi) m) ≡ take 13 buf
+take-header-set buf bi m =
+  take-set_of_le 13 buf (13 + bi) m (grind)
+
+pub drop-header-set : (buf : List ℕ) (bi m : ℕ) → drop 13 (set buf (13 + bi) m) ≡ set (drop 13 buf) bi m
+drop-header-set buf bi m =
+  drop-set-add 13 buf bi m
+
+pub eval_chunk8-loop-row-init {𝓁} : eval_chunk8-loop-row-init-goal {𝓁}
+eval_chunk8-loop-row-init known =
+  grind only (known.requires, known.base.is)
+
+"""
+    text += chunk_row_preserved
+    text += """
+pub eval_chunk8-returns {𝓁} : eval_chunk8-returns-goal {𝓁}
+unfolding replicate put_byte SPECS_PLACEHOLDER
+eval_chunk8-returns known =
+  let done : known.loop-row.row ≡ 8 * known.args.bi + 8 =
+    grind only (known.loop-row.invariant, known.loop-row-test.is, known.base.is) in
+  grind only (
+    known.loop-row.invariant, done, known.requires, known.base.is,
+    known.put_byte.ensures.value, known.m.is,
+    known.read_byte.ensures.value, known.read_byte-2.ensures.value,
+    take-header-set known.loop-row.encoded known.args.bi known.m.result,
+    drop-header-set known.loop-row.encoded known.args.bi known.m.result,
+    known.ranges.encoded-last_length
+  ) steps 12800000
+
+pub eval_chunk8-returns-in-Err {𝓁} : eval_chunk8-returns-in-Err-goal {𝓁}
+unfolding some_overflow row_over
+eval_chunk8-returns-in-Err known =
+  grind only (
+    known.eval_row.ensures.value, known.in-Err.is,
+    known.eval_row.range-variants.Ok,
+    known.ranges-loop-row.encoded-items,
+    known.ranges.bytes-items,
+    known.loop-row.invariant, known.loop-row-test.is, known.base.is, known.requires
+  ) steps 12800000
+
+pub run_batch-returns-in-Err-2 {𝓁} : run_batch-returns-in-Err-2-goal {𝓁}
+run_batch-returns-in-Err-2 known = grind steps 12800000
+
+pub run_batch-loop-bi-preserved {𝓁} : run_batch-loop-bi-preserved-goal {𝓁}
+run_batch-loop-bi-preserved known =
+  grind only (
+    known.eval_chunk8.ensures.value, known.in-Ok.is,
+    known.loop-bi.invariant, known.loop-bi-test.is, known.nchunks.is,
+    known.nrows.is, known.vlen.is
+  ) steps 12800000
+"""
+    opened_specs = " ".join(spec_names or [])
+    text = text.replace("SPECS_PLACEHOLDER", opened_specs, 1)
+    text = text.replace(
+        "pub eval_chunk8-loop-row-preserved {𝓁} : eval_chunk8-loop-row-preserved-goal {𝓁}\n"
+        "unfolding put_i32 row_bytes values_upto\n",
+        "pub eval_chunk8-loop-row-preserved {𝓁} : eval_chunk8-loop-row-preserved-goal {𝓁}\n"
+        f"unfolding put_i32 row_bytes values_upto replicate {opened_specs}\n",
+        1,
+    )
+    text = text.replace(
+        "pub eval_chunk8-returns-in-Err {𝓁} : eval_chunk8-returns-in-Err-goal {𝓁}\n"
+        "unfolding some_overflow row_over\n",
+        "pub eval_chunk8-returns-in-Err {𝓁} : eval_chunk8-returns-in-Err-goal {𝓁}\n"
+        f"unfolding some_overflow row_over replicate {opened_specs}\n",
+        1,
+    )
+    text = text.replace(
+        "pub run_batch-loop-bi-preserved {𝓁} : run_batch-loop-bi-preserved-goal {𝓁}\n",
+        "pub run_batch-loop-bi-preserved {𝓁} : run_batch-loop-bi-preserved-goal {𝓁}\n"
+        f"unfolding replicate {opened_specs}\n",
+        1,
+    )
+    return text
+
+
+def generate_invariants(
+    project: Project | None = None,
+    variant: KernelVariant | str | None = None,
+) -> str:
     """Loop invariant for the generated `run_batch` row loop.
 
     The RSO1 buffer is allocated once. Each write reborrows that buffer, so
     the loop state is the buffer itself. After `row` iterations the first 13
     bytes are the header, the next bytes hold `validity_upto row`, the values
     hold `values_upto row`, and the unread value tail is still zeros.
+    Chunked variants add `loop-bi` for the 8-row helper; the tail keeps `loop-row`.
     """
     width = 4
     if project is not None:
         width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[project.outputs[0][1].dtype]
-    return f"""from RattleGenerated.Prelude use ThisTarget
-mod invariants ⦃this_target : ThisTarget⦄ where
-
-from Rattle.kernel.crate.given use run_batch-given
-from Rattle.kernel.specs use header_bytes, no_overflow_before, validity_upto, values_upto, vlen, well_formed
-from Prim.Native.Nat use ◌*◌, ◌-◌, ◌≤◌
-from native.List use drop, length, replicate, take
-from Prim.Native.Nat use ◌+◌
-from RattleGenerated.Prelude use true, ◌++◌
-from std.Path use ◌≡◌
-
-abbrev pub run_batch {{𝓁}} : run_batch-given {{𝓁, _}}
-run_batch = record {{
-  loop-row = λ now.
+    variant = coerce_variant(variant)
+    row_inv = f"""    loop-row = λ now.
     (now.row ≤ now.nrows)
     × (length now.encoded ≡ 13 + vlen now.nrows + now.nrows * {width})
     × (take 13 now.encoded ≡ header_bytes now.nrows)
     × (take (vlen now.nrows) (drop 13 now.encoded) ≡ validity_upto now.bytes.now now.row)
     × (drop (13 + vlen now.nrows) now.encoded ≡ values_upto now.bytes.now now.row ++ replicate ((now.nrows - now.row) * {width}) 0)
     × (well_formed now.bytes.now ≡ true)
+    × no_overflow_before now.bytes.now now.row;"""
+    if variant.chunked:
+        loops = f"""    loop-bi = λ now.
+    (now.bi ≤ now.nchunks)
+    × (length now.encoded ≡ 13 + vlen now.nrows + now.nrows * {width})
+    × (take 13 now.encoded ≡ header_bytes now.nrows)
+    × (take (vlen now.nrows) (drop 13 now.encoded) ≡ validity_upto now.bytes.now (now.bi * 8))
+    × (drop (13 + vlen now.nrows) now.encoded ≡ values_upto now.bytes.now (now.bi * 8) ++ replicate ((now.nrows - now.bi * 8) * {width}) 0)
+    × (well_formed now.bytes.now ≡ true)
+    × no_overflow_before now.bytes.now (now.bi * 8);
+{row_inv}"""
+        chunk_inv = f"""
+abbrev pub eval_chunk8 {{𝓁}} : eval_chunk8-given {{𝓁, _}}
+eval_chunk8 = record {{
+  loop-row = λ now.
+    (now.row ≤ 8 * now.bi + 8)
+    × (length now.encoded.old ≡ 13 + vlen now.nrows + now.nrows * {width})
+    × (take 13 now.encoded.old ≡ header_bytes now.nrows)
+    × (take (vlen now.nrows) (drop 13 now.encoded.old) ≡ validity_upto now.bytes.now now.row)
+    × (drop (13 + vlen now.nrows) now.encoded.old ≡ values_upto now.bytes.now now.row ++ replicate ((now.nrows - now.row) * {width}) 0)
+    × (well_formed now.bytes.now ≡ true)
     × no_overflow_before now.bytes.now now.row;
 }}
+"""
+        given_use = "run_batch-given, eval_chunk8-given"
+    else:
+        loops = row_inv
+        chunk_inv = ""
+        given_use = "run_batch-given"
+    return f"""from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.kernel.crate.given use {given_use}
+from Rattle.kernel.specs use header_bytes, no_overflow_before, validity_upto, values_upto, vlen, well_formed
+from Prim.Native.Nat use ◌*◌, ◌-◌, ◌≤◌
+from native.List use drop, length, replicate, set, take
+from Prim.Native.Nat use ◌+◌
+from RattleGenerated.Prelude use true, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub run_batch {{𝓁}} : run_batch-given {{𝓁, _}}
+run_batch = record {{
+{loops}
+}}
+{chunk_inv}
 """
 
 

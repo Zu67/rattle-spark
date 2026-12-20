@@ -5,6 +5,12 @@ contracts (`agrees` / `batch_agrees`) are generated once from the frozen
 pre-optimization IR and reused for every variant. A candidate is selectable
 only after `rattle verdict -O3` (or `rattle-run --proved --release`) succeeds
 with zero axioms. Speculative proof attempts are capped (Velocity Policy).
+
+Variant C is a modular 8-row `eval_chunk8` helper: mixed-NULL chunks stay on
+the chunk path, `m = valid0[bi] & valid1[bi]` is one `put_byte`, and NULL
+lanes pass `a_null = !bit_is_set(...)` so poisoned `INT32_MAX`/`INT32_MIN`
+cannot false-overflow. It is not selectable until that helper's AnTT lemmas
+close under `rattle verdict -O3`.
 """
 
 from __future__ import annotations

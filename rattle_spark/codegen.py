@@ -37,15 +37,7 @@ from rattle_spark.boundary import (
     PROOF_MODE_UNPROVED_SO,
 )
 from rattle_spark.types import DataType, OverflowMode
-from rattle_spark.variants import DEFAULT_VARIANT, KernelVariant
-
-
-def coerce_variant(variant: KernelVariant | str | None = None) -> KernelVariant:
-    if variant is None:
-        return DEFAULT_VARIANT
-    if isinstance(variant, KernelVariant):
-        return variant
-    return KernelVariant(variant)
+from rattle_spark.variants import DEFAULT_VARIANT, KernelVariant, coerce_variant
 
 
 RATTLE_TYPES = {
@@ -95,7 +87,12 @@ def generate_program(
         f"// fingerprint-source: {project.canonical()}\n"
         "#![dialect(Rust)]\n"
         "#![targets(\"x86_64-linux\")]\n"
-        "\n"
+        + (
+            "ghost { from native.List use drop, length, replicate, take };\n"
+            if variant.chunked
+            else ""
+        )
+        + "\n"
         f"{kernel}\n"
         f"{harness}\n"
     )
@@ -179,6 +176,8 @@ def _emit_kernel(
             contracts=contracts,
         )
     )
+    if variant.chunked and _supports_chunk8(project, expr.dtype):
+        parts.append(_eval_chunk8_fn(project, contracts=contracts))
     return "\n".join(parts)
 
 
@@ -708,55 +707,125 @@ def _row_process(
     )
 
 
+def _supports_chunk8(project: Project, out_dtype: DataType) -> bool:
+    return (
+        out_dtype is DataType.INT32
+        and len(project.inputs) == 2
+        and all(field.dtype is DataType.INT32 for field in project.inputs)
+    )
+
+
+def _eval_chunk8_fn(project: Project, contracts: bool = True) -> str:
+    """8-row helper: mixed-NULL `set_bit` row loop, then one-byte `put_byte` of m.
+
+    Mixed-NULL chunks stay on this path. A NULL lane passes `a_null = true` so
+    `INT32_MAX` / `INT32_MIN` in invalid slots cannot trip ANSI overflow.
+    The inner `for row` is `eval_chunk8-loop-row`, not a nested `run_batch` loop.
+    `m = valid0[bi] & valid1[bi]` is written once after the eight lanes.
+    """
+    f0, f1 = project.inputs[0].name, project.inputs[1].name
+    header = (
+        "fn eval_chunk8(\n"
+        "    bytes: &[u8],\n"
+        "    encoded: &mut [u8],\n"
+        "    bi: usize,\n"
+        f"    {f0}_valid: usize,\n"
+        f"    {f0}_vals: usize,\n"
+        f"    {f1}_valid: usize,\n"
+        f"    {f1}_vals: usize,\n"
+        "    nrows: usize,\n"
+        "    vlen: usize,\n"
+        ") -> Result<(), u8>"
+    )
+    if contracts:
+        header += f"""
+    requires {{
+        8 * bi + 8 ≤ nrows
+        × 13 + vlen + nrows * 4 ≡ length encoded.old
+        × take 13 encoded.old ≡ specs.header_bytes nrows
+        × take vlen (drop 13 encoded.old) ≡ specs.validity_upto bytes.now (8 * bi)
+        × drop (13 + vlen) encoded.old ≡ specs.values_upto bytes.now (8 * bi) ++ replicate ((nrows - 8 * bi) * 4) 0
+        × specs.well_formed bytes.now ≡ true
+        × specs.no_overflow_before bytes.now (8 * bi)
+        × vlen ≡ specs.vlen nrows
+        × nrows ≡ specs.nrows_of bytes.now
+        × {f0}_valid ≡ specs.c0_valid bytes.now
+        × {f1}_valid ≡ specs.c1_valid bytes.now
+        × {f0}_vals ≡ specs.c0_vals bytes.now
+        × {f1}_vals ≡ specs.c1_vals bytes.now
+        × {f0}_valid + bi < length bytes.now
+        × {f1}_valid + bi < length bytes.now
+        × 13 + bi < length encoded.old
+    }}
+    ensures {{
+        ((result ≡ Err 1) → specs.some_overflow bytes.now)
+        × ((¬ (result ≡ Err 1)) → (
+            (length encoded.new ≡ length encoded.old)
+            × (take 13 encoded.new ≡ specs.header_bytes nrows)
+            × (take vlen (drop 13 encoded.new) ≡ specs.validity_upto bytes.now (8 * bi + 8))
+            × (drop (13 + vlen) encoded.new ≡ specs.values_upto bytes.now (8 * bi + 8) ++ replicate ((nrows - (8 * bi + 8)) * 4) 0)
+            × specs.no_overflow_before bytes.now (8 * bi + 8)
+        ))
+    }}"""
+    return f"""{header}
+{{
+    prove! {{ {f0}_valid + bi < length bytes.now }};
+    prove! {{ {f1}_valid + bi < length bytes.now }};
+    prove! {{ 13 + bi < length encoded.old }};
+    prove! {{ {f0}_valid ≡ specs.c0_valid bytes.now }};
+    prove! {{ {f1}_valid ≡ specs.c1_valid bytes.now }};
+    prove! {{ {f0}_vals ≡ specs.c0_vals bytes.now }};
+    prove! {{ {f1}_vals ≡ specs.c1_vals bytes.now }};
+    let m = read_byte(bytes, {f0}_valid + bi) & read_byte(bytes, {f1}_valid + bi);
+    let base = bi * 8;
+    for row in base..(base + 8) {{
+        prove! {{ {f0}_vals + row * 4 + 4 ≤ length bytes.now }};
+        prove! {{ {f1}_vals + row * 4 + 4 ≤ length bytes.now }};
+        prove! {{ {f0}_valid + row / 8 < length bytes.now }};
+        prove! {{ {f1}_valid + row / 8 < length bytes.now }};
+        prove! {{ 13 + vlen + row * 4 + 4 ≤ length encoded.old }};
+        let {f0}_null = !bit_is_set(bytes, {f0}_valid, row);
+        let {f1}_null = !bit_is_set(bytes, {f1}_valid, row);
+        let {f0}_val = load_i32(bytes, {f0}_vals + row * 4);
+        let {f1}_val = load_i32(bytes, {f1}_vals + row * 4);
+        match eval_row({f0}_null, {f0}_val, {f1}_null, {f1}_val) {{
+            Ok((is_null, out_val)) => {{
+                if !is_null {{
+                    prove! {{ (104 + row) / 8 < length encoded.old }};
+                    set_bit(encoded, 104 + row);
+                }}
+                store_i32(encoded, 13 + vlen + row * 4, out_val);
+            }}
+            Err(_) => {{
+                return Err(1);
+            }}
+        }}
+    }}
+    put_byte(encoded, 13 + bi, m);
+    Ok(())
+}}
+"""
+
+
 def _run_loop(project: Project, out_dtype: DataType, variant: KernelVariant) -> str:
     scalar = _row_process(project, out_dtype, "        ", dense=False)
-    if not variant.chunked:
+    if not variant.chunked or not _supports_chunk8(project, out_dtype):
+        if not variant.chunked:
+            return f"    for row in 0..nrows {{\n{scalar}\n    }}"
         return f"    for row in 0..nrows {{\n{scalar}\n    }}"
-    dense = _row_process(project, out_dtype, "                ", dense=True)
-    sparse8 = _row_process(project, out_dtype, "                ", dense=False)
     remainder = _row_process(project, out_dtype, "        ", dense=False)
-    byte_requires = []
-    byte_loads = []
-    all_valid_parts = []
-    for field in project.inputs:
-        byte_requires.append(
-            f"        prove! {{ {field.name}_valid + chunk < length bytes.now }};"
-        )
-        byte_loads.append(
-            f"        let {field.name}_bits = read_byte(bytes, {field.name}_valid + chunk);"
-        )
-        all_valid_parts.append(f"{field.name}_bits == 0xFFu8")
-    all_valid = " && ".join(all_valid_parts) if all_valid_parts else "true"
-    if variant.unroll:
-        dense_body = "\n".join(
-            f"            {{\n                let row = chunk * 8 + {index}usize;\n{dense}\n            }}"
-            for index in range(8)
-        )
-        sparse_body = "\n".join(
-            f"            {{\n                let row = chunk * 8 + {index}usize;\n{sparse8}\n            }}"
-            for index in range(8)
-        )
-    else:
-        dense_body = (
-            "            for i in 0..8usize {\n"
-            "                let row = chunk * 8 + i;\n"
-            f"{dense}\n"
-            "            }"
-        )
-        sparse_body = (
-            "            for i in 0..8usize {\n"
-            "                let row = chunk * 8 + i;\n"
-            f"{sparse8}\n"
-            "            }"
-        )
+    f0, f1 = project.inputs[0].name, project.inputs[1].name
     return f"""    let nchunks = nrows / 8;
-    for chunk in 0..nchunks {{
-{chr(10).join(byte_requires)}
-{chr(10).join(byte_loads)}
-        if {all_valid} {{
-{dense_body}
-        }} else {{
-{sparse_body}
+    for bi in 0..nchunks {{
+        prove! {{ {f0}_valid + bi < length bytes.now }};
+        prove! {{ {f1}_valid + bi < length bytes.now }};
+        prove! {{ 13 + bi < length encoded }};
+        prove! {{ 8 * bi + 8 ≤ nrows }};
+        match eval_chunk8(bytes, encoded.as_mut_slice(), bi, {f0}_valid, {f0}_vals, {f1}_valid, {f1}_vals, nrows, vlen) {{
+            Ok(()) => {{}}
+            Err(_) => {{
+                return Ok(overflow_bytes());
+            }}
         }}
     }}
     for row in (nchunks * 8)..nrows {{

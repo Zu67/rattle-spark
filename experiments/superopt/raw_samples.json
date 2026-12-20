@@ -1,5 +1,6 @@
 {
   "seed": 12345,
+  "note": "Unhandicapped Pillar 5 suite for proved winners A/B plus -static scalar/SIMD C. Variant C (modular eval_chunk8) is designed and unit-tested but not rattle-verdict-proved, so it has no timed samples here.",
   "samples": [
     {
       "engine": "fused_c_gcc",

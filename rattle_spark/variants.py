@@ -23,8 +23,8 @@ class KernelVariant(str, Enum):
         return {
             KernelVariant.A_BASELINE: "baseline unchecked RSO1 row loop",
             KernelVariant.B_BRANCHLESS: "branchless / cmov-friendly CASE",
-            KernelVariant.C_CHUNKED: "8-row all-valid validity fast path",
-            KernelVariant.D_HYBRID: "unrolled branchless + chunked fast path",
+            KernelVariant.C_CHUNKED: "8-row masked chunk helper (mixed-NULL, one-byte validity)",
+            KernelVariant.D_HYBRID: "unrolled branchless + masked 8-row chunk helper",
         }[self]
 
     @property
@@ -42,3 +42,11 @@ class KernelVariant(str, Enum):
 
 VARIANTS: tuple[KernelVariant, ...] = tuple(KernelVariant)
 DEFAULT_VARIANT = KernelVariant.A_BASELINE
+
+
+def coerce_variant(variant: KernelVariant | str | None = None) -> KernelVariant:
+    if variant is None:
+        return DEFAULT_VARIANT
+    if isinstance(variant, KernelVariant):
+        return variant
+    return KernelVariant(variant)
