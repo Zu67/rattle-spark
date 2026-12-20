@@ -22,6 +22,7 @@ from pyspark.sql import SparkSession
 
 from rattle_spark.cache import KernelCache
 from rattle_spark.codec import decode_output, encode_arrow_table
+from rattle_spark.compile import compile_project
 from rattle_spark.engine import execute_sql, overflow_mode
 from rattle_spark.extract import extract_sql
 from rattle_spark.optimize import optimize
@@ -126,6 +127,7 @@ def main() -> None:
         raise SystemExit("PyArrow baseline diverged from Spark")
 
     proved = _proved_case(spark, cache, cold.rows)
+    file_times = _file_kernel_times(payload, native, proved.get("binary"))
 
     report = {
         "rows": ROWS,
@@ -150,6 +152,7 @@ def main() -> None:
         "optimizations": cold.optimizations,
         "result_rows": len(cold.rows),
         "native_compile_flags": "-O3 -march=native",
+        "file_kernel": file_times,
     }
     out = HERE / "out"
     out.mkdir(parents=True, exist_ok=True)
@@ -182,6 +185,11 @@ def _proved_case(spark, cache: KernelCache, expected_rows) -> dict:
     warm = time.perf_counter() - warm_started
     if not again.cache_hit or not again.proved:
         raise SystemExit("proved cache miss")
+    compiled = compile_project(
+        optimize(extract_sql(spark, SQL, overflow_mode(spark)).project).project,
+        cache=cache,
+        proved=True,
+    )
     return {
         "cold_end_to_end_seconds": elapsed,
         "cold_compile_seconds": proved.compile_seconds,
@@ -189,7 +197,27 @@ def _proved_case(spark, cache: KernelCache, expected_rows) -> dict:
         "verdict": proved.verdict,
         "warm_end_to_end_seconds": warm,
         "warm_cache_hit": again.cache_hit,
+        "binary": str(compiled.binary),
     }
+
+
+def _file_kernel_times(payload: bytes, native: Path, proved_binary: str | None) -> dict:
+    """Time kernels on one already encoded batch, separate from Spark."""
+    times = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "in.bin"
+        dst = Path(tmp) / "out.bin"
+        src.write_bytes(payload)
+        for name, binary in (("fused_c", native), ("proved_rattle", Path(proved_binary) if proved_binary else None)):
+            if binary is None:
+                continue
+            samples = []
+            for _ in range(REPEATS):
+                started = time.perf_counter()
+                subprocess.run([str(binary), str(src), str(dst)], check=True)
+                samples.append(time.perf_counter() - started)
+            times[name] = {"seconds": samples, "median": statistics.median(samples)}
+    return times
 
 
 if __name__ == "__main__":

@@ -129,5 +129,10 @@ owns `main`.
 - Specific formal properties established: a proved biconditional contract
   on `eval_row`.
 - End-to-end `rattle verdict`: the static-PIE executable, not the `.so`.
-- Not established: Spark extraction, optimizer equivalence, file codec,
-  Arrow conversion, and the Python driver.
+- Not established: Spark extraction, optimizer equivalence, Arrow conversion,
+  and the Python driver.
+
+A later experiment on this branch proved `run_batch` for the generated ANSI
+add kernel and the Milestone 1 CASE kernel. That result is recorded in
+`docs/milestone-1-report.md`. The Phase Zero answers above are the earlier
+measurements.

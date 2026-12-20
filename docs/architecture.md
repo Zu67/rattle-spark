@@ -7,8 +7,9 @@
    `rattle-spark-ir/1` projection or falls back to Spark.
 3. The reference evaluator defines the IR semantics.
 4. The optimizer applies rewrites with explicit applicability conditions.
-5. The code generator emits a specialized Rattle program and a full functional
-   contract for `eval_row`. The kernel body is produced by walking the IR.
+5. The code generator emits a specialized Rattle program and full functional
+   contracts for `eval_row` and `run_batch`. The kernel body is produced by
+   walking the IR.
 6. Rattle compiles the program. An unproved build is the development path. A
    proved build requires `rattle verdict` and fails if the verdict is missing.
 7. The driver materializes the input columns, encodes a columnar batch, runs
@@ -23,12 +24,15 @@ program that owns `main`, reads a batch file, and writes a result file.
 Spark, the JVM, Arrow conversion, and the Python driver stay outside the
 Rattle proof boundary.
 
-A proved build asks Bazel for `rattle_binary` with `o3 = True`. The verdict
-command measured on this machine includes `-O3` and `--bodies`. The resulting
-file is a static-PIE ELF. That verdict covers the MIR of that program,
-including the stated contract on `eval_row`. It does not prove that Spark
-extraction, the optimizer, or the file codec match Spark SQL. Those claims
-remain differentially tested.
+A proved build first calls the Rattle CLI directly when an existing Bazel
+execroot already holds the library theorems and checked logic. If that
+execroot is missing, the build asks Bazel for `rattle_binary` with
+`o3 = True`. The verdict command measured on this machine includes `-O3` and
+`--bodies`. The resulting file is a static-PIE ELF. That verdict covers the
+MIR of that program, including the stated contracts on `eval_row` and
+`run_batch`. `main` uses unconfined file I/O, so it has no functional
+`ensures` clause. The verdict does not prove that Spark extraction or the
+optimizer match Spark SQL. Those claims remain differentially tested.
 
 ## Shared-library boundary
 

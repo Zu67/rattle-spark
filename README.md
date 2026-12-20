@@ -26,9 +26,10 @@ false. NULL validity bits are LSB-first.
 ## Proof boundary
 
 The verified execution path is a standalone static-PIE Rattle executable.
-A shared library linked with `rattle link --unproved --image` can be called
-from C, Python, or Java, and it is not an end-to-end `rattle verdict`
-artifact.
+The proved contract covers `eval_row` and `run_batch`. `main` uses unconfined
+file I/O. A shared library linked with `rattle link --unproved --image` can
+be called from C, Python, or Java, and it is not an end-to-end
+`rattle verdict` artifact.
 
 ## Toolchain
 

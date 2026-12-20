@@ -101,6 +101,13 @@ expression overflows in ANSI mode, the result must be `Err 1`. Otherwise the
 result must be exactly the specified NULL flag and value for that row. A body
 that returns a constant does not satisfy the contract.
 
+Each generated `run_batch` carries `specs.batch_agrees`. A malformed `RSK1`
+batch must return `Err 4`. A well-formed batch that overflows in ANSI mode
+must return the overflow encoding. A well-formed batch with no overflow must
+return the `RSO1` encoding whose validity bits are LSB-first and whose values
+are the little-endian row results. `main` calls this function and then uses
+unconfined file I/O.
+
 ## What is out of scope for this IR
 
 Strings, decimals, floating point, arrays, division, filters, joins, and

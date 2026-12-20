@@ -314,42 +314,180 @@ def _int_lit(value: int, dtype: DataType) -> str:
 
 
 def _harness(project: Project, out_dtype: DataType) -> str:
-    readers = []
-    row_args = []
-    for field in project.inputs:
-        readers.append(_column_reader(field.name, field.dtype))
-        row_args.append(f"{field.name}_null")
-        row_args.append(f"{field.name}_val")
-    reader_block = "\n".join(readers)
-    call_args = ", ".join(row_args)
     out_ty = RATTLE_TYPES[out_dtype]
     out_code = {DataType.BOOL: 3, DataType.INT32: 1, DataType.INT64: 2}[out_dtype]
+    parse_columns = []
+    row_loads = []
+    call_args = []
+    at_expr = "12usize"
+    for field in project.inputs:
+        width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[field.dtype]
+        parse_columns.append(
+            f"""    if !({at_expr} < bytes.len()) {{
+        return Err(4);
+    }}
+    if read_byte(bytes, {at_expr}) != {_type_code(field.dtype)}u8 {{
+        return Err(4);
+    }}
+    let {field.name}_valid = {at_expr} + 1;
+    let {field.name}_vals = {field.name}_valid + vlen;
+    let {field.name}_end = {field.name}_vals + nrows * {width};
+    if {field.name}_end > bytes.len() {{
+        return Err(4);
+    }}"""
+        )
+        at_expr = f"{field.name}_end"
+        row_loads.append(
+            f"        let {field.name}_null = !bit_is_set(bytes, {field.name}_valid, row);"
+        )
+        row_loads.append(
+            f"        let {field.name}_val = {_load_call(field.dtype, field.name)};"
+        )
+        call_args.append(f"{field.name}_null")
+        call_args.append(f"{field.name}_val")
     value_push = {
-        DataType.BOOL: "        out.push(if out_val { 1u8 } else { 0u8 });",
-        DataType.INT32: "        out.extend_from_slice(&out_val.to_le_bytes());",
-        DataType.INT64: "        out.extend_from_slice(&out_val.to_le_bytes());",
+        DataType.BOOL: "            out.push(if out_val { 1u8 } else { 0u8 });",
+        DataType.INT32: "            out.extend_from_slice(&out_val.to_le_bytes());",
+        DataType.INT64: "            out.extend_from_slice(&out_val.to_le_bytes());",
     }[out_dtype]
+    load_requires = []
+    for field in project.inputs:
+        width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[field.dtype]
+        if field.dtype is DataType.BOOL:
+            load_requires.append(
+                f"        prove! {{ {field.name}_vals + row < length bytes.now }};"
+            )
+        else:
+            load_requires.append(
+                f"        prove! {{ {field.name}_vals + row * {width} + {width} ≤ length bytes.now }};"
+            )
+        load_requires.append(
+            f"        prove! {{ {field.name}_valid + row / 8 < length bytes.now }};"
+        )
     return f"""
-fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {{
-    let b0 = *bytes.get(at)?;
-    let b1 = *bytes.get(at + 1)?;
-    let b2 = *bytes.get(at + 2)?;
-    let b3 = *bytes.get(at + 3)?;
-    Some(u32::from_le_bytes([b0, b1, b2, b3]))
+fn read_byte(bytes: &[u8], at: usize) -> u8
+    requires {{ at < length bytes.now }}
+    ensures {{ result ≡ specs.byte_at bytes.now at }}
+{{
+    bytes[at]
 }}
 
-fn bit_is_set(bytes: &[u8], index: usize) -> bool {{
-    match bytes.get(index / 8) {{
-        Some(byte) => (byte & (1u8 << (index % 8))) != 0,
-        None => false,
-    }}
+fn read_u32(bytes: &[u8], at: usize) -> u32
+    requires {{ at + 4 ≤ length bytes.now }}
+    ensures {{ result ≡ specs.le32 bytes.now at }}
+{{
+    u32::from_le_bytes([
+        read_byte(bytes, at),
+        read_byte(bytes, at + 1),
+        read_byte(bytes, at + 2),
+        read_byte(bytes, at + 3),
+    ])
 }}
 
-fn set_bit(bytes: &mut [u8], index: usize) {{
+fn load_i32(bytes: &[u8], at: usize) -> i32
+    requires {{ at + 4 ≤ length bytes.now }}
+    ensures {{ result ≡ specs.i32_at bytes.now at }}
+{{
+    i32::from_le_bytes([
+        read_byte(bytes, at),
+        read_byte(bytes, at + 1),
+        read_byte(bytes, at + 2),
+        read_byte(bytes, at + 3),
+    ])
+}}
+
+fn load_i64(bytes: &[u8], at: usize) -> i64
+    requires {{ at + 8 ≤ length bytes.now }}
+    ensures {{ result ≡ specs.i64_at bytes.now at }}
+{{
+    i64::from_le_bytes([
+        read_byte(bytes, at),
+        read_byte(bytes, at + 1),
+        read_byte(bytes, at + 2),
+        read_byte(bytes, at + 3),
+        read_byte(bytes, at + 4),
+        read_byte(bytes, at + 5),
+        read_byte(bytes, at + 6),
+        read_byte(bytes, at + 7),
+    ])
+}}
+
+fn load_bool(bytes: &[u8], at: usize) -> bool
+    requires {{ at < length bytes.now }}
+    ensures {{ result ≡ not (eqb (specs.byte_at bytes.now at) 0) }}
+{{
+    read_byte(bytes, at) != 0
+}}
+
+fn bit_is_set(bytes: &[u8], start: usize, index: usize) -> bool
+    requires {{ start + index / 8 < length bytes.now }}
+    ensures {{ result ≡ specs.bit_set bytes.now start index }}
+{{
+    let byte = read_byte(bytes, start + index / 8);
+    (byte & (1u8 << (index % 8))) != 0
+}}
+
+fn set_bit(bytes: &mut [u8], index: usize)
+    requires {{ index / 8 < length bytes.old }}
+    ensures {{ bytes.new ≡ specs.with_bit bytes.old index }}
+{{
     let slot = index / 8;
-    if let Some(byte) = bytes.get_mut(slot) {{
-        *byte |= 1u8 << (index % 8);
+    bytes[slot] |= 1u8 << (index % 8);
+}}
+
+fn overflow_bytes() -> Vec<u8>
+    ensures {{ result ≡ specs.overflow_encoding }}
+{{
+    let mut err = Vec::new();
+    err.extend_from_slice(b"RSO1");
+    err.extend_from_slice(&1u32.to_le_bytes());
+    err.extend_from_slice(&0u32.to_le_bytes());
+    err
+}}
+
+fn run_batch(bytes: &[u8]) -> Result<Vec<u8>, u8>
+    ensures {{ specs.batch_agrees result bytes.now }}
+{{
+    if bytes.len() < 12 {{
+        return Err(4);
     }}
+    if read_byte(bytes, 0) != b'R' || read_byte(bytes, 1) != b'S' || read_byte(bytes, 2) != b'K' || read_byte(bytes, 3) != b'1' {{
+        return Err(4);
+    }}
+    let nrows = read_u32(bytes, 4) as usize;
+    let ncols = read_u32(bytes, 8) as usize;
+    if ncols != {len(project.inputs)} {{
+        return Err(4);
+    }}
+    let vlen = (nrows + 7) / 8;
+{chr(10).join(parse_columns)}
+    let mut validity = vec![0u8; vlen];
+    let mut out: Vec<u8> = Vec::new();
+    for row in 0..nrows {{
+{chr(10).join(load_requires)}
+{chr(10).join(row_loads)}
+        match eval_row({", ".join(call_args)}) {{
+            Ok((is_null, out_val)) => {{
+                let _: {out_ty} = out_val;
+                if !is_null {{
+                    prove! {{ row / 8 < length validity }};
+                    set_bit(&mut validity, row);
+                }}
+{value_push}
+            }}
+            Err(_) => {{
+                return Ok(overflow_bytes());
+            }}
+        }}
+    }}
+    let mut encoded = Vec::new();
+    encoded.extend_from_slice(b"RSO1");
+    encoded.extend_from_slice(&0u32.to_le_bytes());
+    encoded.extend_from_slice(&(nrows as u32).to_le_bytes());
+    encoded.push({out_code}u8);
+    encoded.extend_from_slice(&validity);
+    encoded.extend_from_slice(&out);
+    Ok(encoded)
 }}
 
 fn main() -> u8 {{
@@ -367,131 +505,26 @@ fn main() -> u8 {{
         Ok(bytes) => bytes,
         Err(_) => return 3,
     }};
-    if bytes.len() < 12 {{
-        return 4;
-    }}
-    if bytes.get(0) != Some(&b'R') || bytes.get(1) != Some(&b'S') || bytes.get(2) != Some(&b'K') || bytes.get(3) != Some(&b'1') {{
-        return 4;
-    }}
-    let nrows = match read_u32(&bytes, 4) {{
-        Some(n) => n as usize,
-        None => return 4,
-    }};
-    let ncols = match read_u32(&bytes, 8) {{
-        Some(n) => n as usize,
-        None => return 4,
-    }};
-    if ncols != {len(project.inputs)} {{
-        return 4;
-    }}
-    let mut at = 12usize;
-{reader_block}
-    let mut validity = vec![0u8; (nrows + 7) / 8];
-    let mut out: Vec<u8> = Vec::new();
-    let mut row = 0usize;
-    while row < nrows {{
-        let mut overflow_row = false;
-{_row_loads(project)}
-        match eval_row({call_args}) {{
-            Ok((is_null, out_val)) => {{
-                let _: {out_ty} = out_val;
-                if !is_null {{
-                    set_bit(&mut validity, row);
-                }}
-{value_push}
-            }}
-            Err(_) => {{
-                overflow_row = true;
+    match run_batch(&bytes) {{
+        Err(code) => code,
+        Ok(encoded) => {{
+            let overflow = encoded.get(4) == Some(&1u8);
+            match std::fs::write(&output_path, &encoded) {{
+                Ok(()) => if overflow {{ 10 }} else {{ 0 }},
+                Err(_) => 3,
             }}
         }}
-        if overflow_row {{
-            let mut err = Vec::new();
-            err.extend_from_slice(b"RSO1");
-            err.extend_from_slice(&1u32.to_le_bytes());
-            err.extend_from_slice(&0u32.to_le_bytes());
-            let _ = std::fs::write(&output_path, &err);
-            return 10;
-        }}
-        row += 1;
-    }}
-    let mut encoded = Vec::new();
-    encoded.extend_from_slice(b"RSO1");
-    encoded.extend_from_slice(&0u32.to_le_bytes());
-    encoded.extend_from_slice(&(nrows as u32).to_le_bytes());
-    encoded.push({out_code}u8);
-    encoded.extend_from_slice(&validity);
-    encoded.extend_from_slice(&out);
-    match std::fs::write(&output_path, &encoded) {{
-        Ok(()) => 0,
-        Err(_) => 3,
     }}
 }}
 """
 
 
-def _column_reader(name: str, dtype: DataType) -> str:
-    width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[dtype]
-    ty = RATTLE_TYPES[dtype]
+def _load_call(dtype: DataType, name: str) -> str:
     if dtype is DataType.BOOL:
-        load = f"""        let raw = match bytes.get(at) {{
-            Some(v) => *v,
-            None => return 4,
-        }};
-        {name}_vals.push(raw != 0);
-        at += 1;"""
-    elif dtype is DataType.INT32:
-        load = f"""        let b0 = match bytes.get(at) {{ Some(v) => *v, None => return 4 }};
-        let b1 = match bytes.get(at + 1) {{ Some(v) => *v, None => return 4 }};
-        let b2 = match bytes.get(at + 2) {{ Some(v) => *v, None => return 4 }};
-        let b3 = match bytes.get(at + 3) {{ Some(v) => *v, None => return 4 }};
-        {name}_vals.push(i32::from_le_bytes([b0, b1, b2, b3]));
-        at += 4;"""
-    else:
-        load = f"""        let mut raw = [0u8; 8];
-        let mut k = 0usize;
-        while k < 8 {{
-            raw[k] = match bytes.get(at + k) {{ Some(v) => *v, None => return 4 }};
-            k += 1;
-        }}
-        {name}_vals.push(i64::from_le_bytes(raw));
-        at += 8;"""
-    return f"""    let {name}_type = match bytes.get(at) {{
-        Some(v) => *v,
-        None => return 4,
-    }};
-    if {name}_type != {_type_code(dtype)} {{
-        return 4;
-    }}
-    at += 1;
-    let {name}_valid_len = (nrows + 7) / 8;
-    if at + {name}_valid_len > bytes.len() {{
-        return 4;
-    }}
-    let {name}_valid = bytes[at..at + {name}_valid_len].to_vec();
-    at += {name}_valid_len;
-    let mut {name}_vals: Vec<{ty}> = Vec::new();
-    let mut i_{name} = 0usize;
-    while i_{name} < nrows {{
-{load}
-        i_{name} += 1;
-    }}
-    let _ = {width};
-"""
-
-
-def _row_loads(project: Project) -> str:
-    lines = []
-    for field in project.inputs:
-        lines.append(
-            f"        let {field.name}_null = !bit_is_set(&{field.name}_valid, row);"
-        )
-        lines.append(
-            f"        let {field.name}_val = match {field.name}_vals.get(row) {{"
-        )
-        lines.append("            Some(v) => *v,")
-        lines.append(f"            None => return 4,")
-        lines.append("        };")
-    return "\n".join(lines)
+        return f"load_bool(bytes, {name}_vals + row)"
+    if dtype is DataType.INT64:
+        return f"load_i64(bytes, {name}_vals + row * 8)"
+    return f"load_i32(bytes, {name}_vals + row * 4)"
 
 
 def _type_code(dtype: DataType) -> int:

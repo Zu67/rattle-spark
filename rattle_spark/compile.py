@@ -35,7 +35,7 @@ def kernel_key(project: Project, proved: bool) -> str:
             "canonical": project.canonical(),
             "proved": proved,
             "rattle": _rattle_id(),
-            "compiler": "rattle-spark-0.1.0",
+            "compiler": "rattle-spark-0.1.1",
         }
     )
 
@@ -49,7 +49,7 @@ def compile_project(
     key = kernel_key(project, proved=proved)
     hit = cache.lookup(key)
     source_text = generate_program(project)
-    from rattle_spark.specs import PROOFS, generate_specs
+    from rattle_spark.specs import PROOFS, generate_invariants, generate_specs
 
     specs_text = generate_specs(project)
     if hit is not None and hit.source.read_text() == source_text:
@@ -74,6 +74,7 @@ def compile_project(
     (entry.directory / "proofs").mkdir(exist_ok=True)
     (entry.directory / "specs" / "Lib.antt").write_text(specs_text)
     (entry.directory / "proofs" / "Lib.antt").write_text(PROOFS)
+    (entry.directory / "proofs" / "Invariants.antt").write_text(generate_invariants())
     started = time.perf_counter()
     if proved:
         result = _compile_proved(entry, source_text)
@@ -116,10 +117,272 @@ def _compile_proved(entry: CacheEntry, source_text: str) -> CompileResult:
     A failed proof is an error. The caller asked for verification, so this
     path does not substitute an `--unproved` binary.
     """
+    direct = _direct_proved(entry)
+    if direct is not None:
+        return direct
     bazel = _bazel_proved(entry)
     if bazel is None:
         raise RuntimeError("proved build requires Bazel and the Rattle library theorems")
     return bazel
+
+
+_LOGIC = (
+    ("std", "antt/lib/src"),
+    ("native", "antt/lib/native/src"),
+    ("collections", "antt/port/collections/src"),
+    ("seplogic", "antt/port/seplogic/src"),
+    ("RattleIntegers", "logic/semantics/integers/src"),
+    ("RattleTrees", "logic/semantics/trees/src"),
+    ("RattleIeee", "logic/semantics/ieee/src"),
+    ("RattleLanguage", "logic/semantics/language/src"),
+    ("RattleTypeCheck", "logic/guarantees/typecheck/src"),
+    ("RattleMemory", "logic/semantics/memory/src"),
+    ("RattleDenotation", "logic/semantics/denotation/src"),
+    ("RattleMachine", "logic/semantics/machine/src"),
+    ("RattleGuarantees", "logic/guarantees/src"),
+    ("RattleLinuxInputs", "logic/linux/inputs/src"),
+    ("RattleAssembly", "logic/assembly/src"),
+    ("RattleRoutines", "logic/routines/src"),
+    ("RattleCallTable", None),
+    ("RattleLinux", "logic/linux/calls/src"),
+    ("RattleAssertions", "logic/assertions/src"),
+    ("RattleTriples", "logic/triples/src"),
+    ("RattleOwnership", "logic/ownership/src"),
+    ("RattleSpecs", "logic/specs/src"),
+    ("RattleLinuxSignatures", "logic/linux/signatures/src"),
+    ("RattleDescriptions", "logic/descriptions/src"),
+    ("RattleGenerated", "logic/generated/src"),
+    ("RattleSep", "logic/sep/src"),
+    ("RattleTypes", "logic/types/src"),
+    ("RattleContracts", "logic/contracts/src"),
+    ("RattleStatements", "logic/statements/src"),
+    ("RattleCoroutines", "logic/coroutines/src"),
+    ("RattleTyping", "logic/typing/src"),
+    ("RattleFutures", "logic/futures/src"),
+    ("RattleGlue", "logic/glue/src"),
+    ("reals", "antt/lib/reals/src"),
+    ("RattleFloats", "logic/floats/src"),
+    ("RattleForeign", "logic/foreign/src"),
+    ("RattleSwapping", "logic/swapping/src"),
+    ("text", "antt/lib/native-text/src"),
+    ("RattleChecker", "logic/checker/src"),
+    ("RattleLinuxDescriptors", "logic/linux/descriptors/src"),
+    ("RattleReordering", "logic/reordering/src"),
+)
+
+
+def _proof_ready(root: Path) -> bool:
+    lib = root / "bazel-out/k8-fastbuild/bin/external/rattle+"
+    return (
+        (lib / "library/std/std.theorem").is_file()
+        and (lib / "library/std/std.rtb").is_file()
+        and (lib / "bazel/checked_logic").is_dir()
+        and (lib / "bazel/checked_linux_logic").is_dir()
+        and (lib / "bazel/logic.hashes").is_file()
+        and (lib / "bazel/linux_logic.hashes").is_file()
+    )
+
+
+def proof_execroot() -> Path | None:
+    """Bazel execroot that already holds library theorems and checked logic."""
+    env = os.environ.get("RATTLE_PROOF_EXECROOT")
+    if env and _proof_ready(Path(env)):
+        return Path(env)
+    cache = Path.home() / ".cache/bazel/_bazel_ubuntu"
+    if not cache.is_dir():
+        return None
+    for child in sorted(cache.iterdir()):
+        root = child / "execroot/_main"
+        if _proof_ready(root):
+            return root
+    return None
+
+
+def _logic_args(root: Path, linux_host: bool) -> list[str]:
+    args: list[str] = []
+    rattle = root / "external/rattle+"
+    for name, rel in _LOGIC:
+        if rel is None:
+            path = root / "external/rattle++call_table+call_table/src"
+        else:
+            path = rattle / rel
+        args.extend(["--logic", f"{name}={path}"])
+    if linux_host:
+        args.extend(["--logic", f"RattleLinuxHost={rattle / 'logic/linux/host/src'}"])
+    return args
+
+
+def _run_rattle(cmd: list[str], cwd: Path) -> tuple[int, str, float]:
+    started = time.perf_counter()
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    return proc.returncode, proc.stdout + proc.stderr, time.perf_counter() - started
+
+
+def _direct_proved(entry: CacheEntry) -> CompileResult | None:
+    """Prove and verdict the generated program with the Rattle CLI.
+
+    Library theorems and checked logic come from an existing Bazel execroot.
+    This path does not rebuild those libraries. Contracts do not receive
+    `Invariants.antt`; the theorem step does.
+    """
+    root = proof_execroot()
+    if root is None:
+        return None
+    lib = root / "bazel-out/k8-fastbuild/bin/external/rattle+"
+    source = entry.directory / "src"
+    source.mkdir(exist_ok=True)
+    main = source / "main.rt"
+    main.write_text(entry.source.read_text())
+    specs = entry.directory / "specs" / "Lib.antt"
+    proofs = entry.directory / "proofs" / "Lib.antt"
+    invariants = entry.directory / "proofs" / "Invariants.antt"
+    contracts = entry.directory / "kernel.contracts"
+    theorem = entry.directory / "kernel.theorem"
+    bodies = entry.directory / "kernel.rtb"
+    binary = entry.binary
+    compiler = str(rattle_bin())
+    logs: list[str] = []
+    started = time.perf_counter()
+
+    contracts_cmd = [
+        compiler,
+        "contracts",
+        "--crate-name",
+        "kernel",
+        "--library-crates",
+        ",".join(LIBRARY_CRATES),
+        "--output",
+        str(contracts),
+        "--threads",
+        "4",
+        "--logic-hashes",
+        str(lib / "bazel/logic.hashes"),
+        *_logic_args(root, linux_host=False),
+        "--checked-logic",
+        str(lib / "bazel/checked_logic"),
+        "--interface",
+        str(lib / "library/core/core.rti"),
+        "--interface",
+        str(lib / "library/std/std.rti"),
+    ]
+    for crate in LIBRARY_CRATES:
+        contracts_cmd.extend(["--contracts", str(lib / "library" / crate / f"{crate}.contracts")])
+    contracts_cmd.extend(["--antt", f"Lib.antt={specs}", "--untracked", str(main)])
+    code, log, _ = _run_rattle(contracts_cmd, root)
+    logs.append(log)
+    if code != 0:
+        raise RuntimeError(f"proved contracts failed ({code}):\n{log}")
+
+    theorem_cmd = [
+        compiler,
+        "theorem",
+        "--crate-name",
+        "kernel",
+        "--output",
+        str(theorem),
+        "--threads",
+        "4",
+        "--logic-hashes",
+        str(lib / "bazel/logic.hashes"),
+        *_logic_args(root, linux_host=False),
+        "--checked-logic",
+        str(lib / "bazel/checked_logic"),
+        "--interface",
+        str(lib / "library/core/core.rti"),
+        "--interface",
+        str(lib / "library/std/std.rti"),
+    ]
+    for crate in LIBRARY_CRATES:
+        theorem_cmd.extend(["--contracts", str(lib / "library" / crate / f"{crate}.contracts")])
+    theorem_cmd.extend(
+        [
+            "--antt",
+            f"Lib.antt={proofs}",
+            "--antt",
+            f"Invariants.antt={invariants}",
+            "--spec",
+            f"Lib.antt={specs}",
+            "--untracked",
+            str(main),
+        ]
+    )
+    code, log, theorem_seconds = _run_rattle(theorem_cmd, root)
+    logs.append(log)
+    if code != 0 or not theorem.is_file():
+        raise RuntimeError(f"proved theorem failed ({code}):\n{log}")
+
+    bodies_cmd = [
+        compiler,
+        "bodies",
+        "--crate-name",
+        "kernel",
+        "--threads",
+        "1",
+        "--output",
+        str(bodies),
+        "--interface",
+        str(lib / "library/core/core.rti"),
+        "--interface",
+        str(lib / "library/std/std.rti"),
+        "--codegen-interface",
+        str(lib / "library/core/core.rtc"),
+        "--codegen-interface",
+        str(lib / "library/std/std.rtc"),
+        "--export-output",
+        str(entry.directory / "kernel.rtg"),
+        str(main),
+    ]
+    code, log, _ = _run_rattle(bodies_cmd, root)
+    logs.append(log)
+    if code != 0 or not bodies.is_file():
+        raise RuntimeError(f"proved bodies failed ({code}):\n{log}")
+
+    verdict_cmd = [
+        compiler,
+        "verdict",
+        "--crate-name",
+        "kernel",
+        "--output",
+        str(binary),
+        "--threads",
+        "4",
+        "--logic-hashes",
+        str(lib / "bazel/linux_logic.hashes"),
+        *_logic_args(root, linux_host=True),
+        "--checked-logic",
+        str(lib / "bazel/checked_linux_logic"),
+        "-O3",
+    ]
+    for crate in LIBRARY_CRATES:
+        verdict_cmd.extend(["--bodies", str(lib / "library" / crate / f"{crate}.rtb")])
+    verdict_cmd.extend(["--bodies", str(bodies)])
+    for crate in LIBRARY_CRATES:
+        verdict_cmd.append(str(lib / "library" / crate / f"{crate}.theorem"))
+    verdict_cmd.append(str(theorem))
+    code, log, verdict_seconds = _run_rattle(verdict_cmd, root)
+    logs.append(log)
+    if code != 0 or not binary.is_file():
+        raise RuntimeError(f"proved verdict failed ({code}):\n{log}")
+    binary.chmod(0o755)
+    # The CLI verdict writes the static-PIE executable. Record that success
+    # beside it so a cache hit can require the same artifact Bazel produced.
+    (entry.directory / "kernel.verdict").write_text(
+        "rattle verdict -O3\n"
+        f"theorem_seconds={theorem_seconds:.3f}\n"
+        f"verdict_seconds={verdict_seconds:.3f}\n"
+    )
+    elapsed = time.perf_counter() - started
+    return CompileResult(
+        key=entry.key,
+        binary=binary,
+        source=entry.source,
+        cache_hit=False,
+        proved=True,
+        compile_seconds=elapsed,
+        verify_seconds=elapsed,
+        verdict="proved-batch-contract",
+        log="".join(logs),
+    )
 
 
 def _bazel_proved(entry: CacheEntry) -> CompileResult | None:
@@ -190,10 +453,13 @@ def _write_bazel_package(module: Path, entry: CacheEntry) -> None:
     (module / "src" / "main.rt").write_text(entry.source.read_text())
     specs = entry.directory / "specs" / "Lib.antt"
     proofs = entry.directory / "proofs" / "Lib.antt"
+    invariants = entry.directory / "proofs" / "Invariants.antt"
     (module / "specs").mkdir(exist_ok=True)
     (module / "proofs").mkdir(exist_ok=True)
     (module / "specs" / "Lib.antt").write_text(specs.read_text())
     (module / "proofs" / "Lib.antt").write_text(proofs.read_text())
+    if invariants.is_file():
+        (module / "proofs" / "Invariants.antt").write_text(invariants.read_text())
     (module / "BUILD.bazel").write_text(
         'load("@rattle//bazel:rules.bzl", "rattle_binary")\n'
         "rattle_binary(\n"
