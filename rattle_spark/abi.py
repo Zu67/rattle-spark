@@ -39,6 +39,12 @@ _CTYPES = {
     DataType.INT64: ctypes.c_int64,
 }
 
+_ITEMSIZE = {
+    DataType.BOOL: 1,
+    DataType.INT32: 4,
+    DataType.INT64: 8,
+}
+
 
 def _ctype(dtype: DataType):
     return _CTYPES[dtype]
@@ -102,6 +108,29 @@ def _ptr(buf, ctype):
         arr = (ctypes.c_uint8 * len(buf)).from_buffer_copy(buf)
         return ctypes.cast(arr, ctypes.POINTER(ctype))
     return ctypes.cast(buf, ctypes.POINTER(ctype))
+
+
+def _numpy_dtype(dtype: DataType):
+    import numpy as np
+
+    return {DataType.BOOL: np.uint8, DataType.INT32: np.int32, DataType.INT64: np.int64}[dtype]
+
+
+def _expected_arrow_type(dtype: DataType):
+    import pyarrow as pa
+
+    return {DataType.BOOL: pa.bool_(), DataType.INT32: pa.int32(), DataType.INT64: pa.int64()}[dtype]
+
+
+def _require_buffer(name: str, buf: Any, nbytes: int, align: int) -> None:
+    if buf is None:
+        raise ValueError(f"{name} is missing")
+    size = int(getattr(buf, "size", 0))
+    addr = int(buf.address)
+    if size < nbytes:
+        raise ValueError(f"{name} buffer is {size} bytes, need at least {nbytes}")
+    if align > 1 and addr % align != 0:
+        raise ValueError(f"{name} buffer is not {align}-byte aligned")
 
 
 def _zero_offset_array(column: Any) -> Any:
@@ -282,10 +311,13 @@ class ArrowHarness:
                 valid_bufs.append(np.ascontiguousarray(bits))
         value_bufs = []
         for field, array in zip(self.project.inputs, arrays):
-            np_dtype = {DataType.BOOL: np.uint8, DataType.INT32: np.int32, DataType.INT64: np.int64}[
-                field.dtype
-            ]
-            value_bufs.append(np.ascontiguousarray(array, dtype=np_dtype))
+            expected = np.dtype(_numpy_dtype(field.dtype))
+            arr = np.asarray(array)
+            if arr.dtype != expected:
+                raise TypeError(
+                    f"column {field.name} dtype {arr.dtype} does not match kernel {expected}"
+                )
+            value_bufs.append(np.ascontiguousarray(arr, dtype=expected))
         out_valid = np.zeros(max(vlen, 1), dtype=np.uint8)
         out_np = {
             DataType.BOOL: np.uint8,
@@ -337,6 +369,11 @@ class ArrowHarness:
         for field in self.project.inputs:
             column = _zero_offset_array(table.column(field.name))
             keep_alive.append(column)
+            expected = _expected_arrow_type(field.dtype)
+            if column.type != expected:
+                raise TypeError(
+                    f"column {field.name} type {column.type} does not match kernel {expected}"
+                )
             buffers = column.buffers()
             if column.null_count == 0 or buffers[0] is None:
                 valid = (ctypes.c_uint8 * max(vlen, 1))()
@@ -345,6 +382,7 @@ class ArrowHarness:
                 keep_alive.append(valid)
                 valid_ptr = _ptr(valid, ctypes.c_uint8)
             else:
+                _require_buffer(f"{field.name} validity", buffers[0], vlen, 1)
                 addr = buffers[0].address
                 valid_ptr = ctypes.cast(addr, ctypes.POINTER(ctypes.c_uint8))
                 keep_alive.append(buffers[0])
@@ -354,8 +392,8 @@ class ArrowHarness:
                 value_ptr = _ptr(values, ctypes.c_uint8)
             else:
                 data = buffers[1]
-                if data is None:
-                    raise ValueError(f"column {field.name} has no value buffer")
+                itemsize = _ITEMSIZE[field.dtype]
+                _require_buffer(f"{field.name} values", data, nrows * itemsize, itemsize)
                 keep_alive.append(data)
                 value_ptr = ctypes.cast(data.address, ctypes.POINTER(_ctype(field.dtype)))
             setattr(batch, f"{field.name}_valid", valid_ptr)

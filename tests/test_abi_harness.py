@@ -163,6 +163,18 @@ class AbiHarnessTests(unittest.TestCase):
         self.assertIn(VERDICT_UNPROVED_SO, meta)
         self.assertNotIn('"proved": true', meta)
 
+    def test_run_numpy_rejects_mismatched_dtypes(self):
+        import numpy as np
+
+        project = int_add_project(DataType.INT64, OverflowMode.ANSI)
+        harness, _ = self._harness(project)
+        right = np.array([1, 2], dtype=np.int64)
+        for bad in (np.float64, np.int16, np.int32):
+            left = np.array([1, 2], dtype=bad)
+            with self.assertRaises(TypeError) as ctx:
+                harness.run_numpy([left, right])
+            self.assertIn("dtype", str(ctx.exception))
+
     def test_run_numpy_rejects_mismatched_lengths(self):
         import numpy as np
 
@@ -217,6 +229,33 @@ class AbiHarnessTests(unittest.TestCase):
             self.assertEqual(sliced_got.values, expected, msg=f"sliced offset={offset}")
             self.assertEqual(mat_got.values, expected, msg=f"materialized offset={offset}")
             self.assertEqual(sliced_got.values, mat_got.values, msg=f"agreement offset={offset}")
+
+    def test_arrow_rejects_mismatched_column_types(self):
+        try:
+            import pyarrow as pa
+        except ImportError:
+            self.skipTest("pyarrow is not installed")
+        cases = (
+            (DataType.INT64, pa.int32(), "INT32"),
+            (DataType.INT64, pa.uint64(), "UINT64"),
+            (DataType.INT64, pa.float64(), "FLOAT64"),
+            (DataType.INT32, pa.int16(), "INT16"),
+            (DataType.INT32, pa.int64(), "INT64"),
+        )
+        for kernel_dt, bad_type, label in cases:
+            with self.subTest(kernel=kernel_dt.value, bad=label):
+                project = int_add_project(kernel_dt, OverflowMode.ANSI)
+                harness, _ = self._harness(project)
+                good = pa.int64() if kernel_dt is DataType.INT64 else pa.int32()
+                table = pa.table(
+                    {
+                        "a": pa.array([1, 2], type=bad_type),
+                        "b": pa.array([3, 4], type=good),
+                    }
+                )
+                with self.assertRaises((TypeError, ValueError)) as ctx:
+                    harness.run_arrow_table(table)
+                self.assertIn("type", str(ctx.exception).lower())
 
 
 class ValidityFromMaskTests(unittest.TestCase):

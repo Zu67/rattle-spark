@@ -70,6 +70,29 @@ class FixtureCacheTests(unittest.TestCase):
         self.assertTrue(again.cache_hit)
         self.assertEqual(again.key, first.key)
 
+    def test_builder_only_different_content_does_not_collide(self):
+        fields = case_int32_fields()
+
+        def build(columns):
+            return self.cache.get_or_build(
+                "builder-only",
+                fields,
+                extra={"nrows": 2},
+                builder=lambda: encode_input(fields, columns),
+            )
+
+        first = build([[1, 2], [3, 4]])
+        second = build([[5, 6], [7, 8]])
+        self.assertNotEqual(first.key, second.key)
+        self.assertNotEqual(first.payload, second.payload)
+        _, decoded_first = decode_input(first.payload)
+        _, decoded_second = decode_input(second.payload)
+        self.assertEqual(decoded_first[0][1], [1, 2])
+        self.assertEqual(decoded_second[0][1], [5, 6])
+        again = build([[1, 2], [3, 4]])
+        self.assertTrue(again.cache_hit)
+        self.assertEqual(again.key, first.key)
+
     def test_encode_roundtrip_negatives_and_bounds(self):
         fields = (Field("a", DataType.INT64, True),)
         column = [None, -1, 0, 1, -(2**63), 2**63 - 1]

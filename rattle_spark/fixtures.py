@@ -10,6 +10,7 @@ skip RSK1 entirely; see ``rattle_spark.abi``.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 from dataclasses import dataclass
@@ -39,6 +40,32 @@ def columns_digest(columns: Sequence[Sequence[SqlValue]]) -> str:
             else:
                 hasher.update(b"\x02")
                 hasher.update(int(value).to_bytes(8, "little", signed=True))
+    return hasher.hexdigest()
+
+
+def builder_digest(builder: Callable[[], bytes]) -> str:
+    """Fingerprint a builder, including closed-over values.
+
+    Two builders with the same source but different captured data must not
+    share a cache key. ``inspect.getsource`` alone is not enough when the
+    payload lives in a closure cell.
+    """
+    hasher = hashlib.sha256()
+    try:
+        hasher.update(inspect.getsource(builder).encode())
+    except (OSError, TypeError):
+        code = getattr(builder, "__code__", None)
+        if code is not None:
+            hasher.update(code.co_code)
+            hasher.update(repr(code.co_consts).encode())
+        else:
+            hasher.update(repr(builder).encode())
+    closure = getattr(builder, "__closure__", None) or ()
+    for cell in closure:
+        try:
+            hasher.update(repr(cell.cell_contents).encode())
+        except Exception:
+            hasher.update(b"?")
     return hasher.hexdigest()
 
 
@@ -72,6 +99,7 @@ class FixtureCache:
         nrows: int,
         extra: Optional[dict] = None,
         columns: Sequence[Sequence[SqlValue]] | None = None,
+        builder: Callable[[], bytes] | None = None,
     ) -> str:
         payload: dict = {
             "codec": CODEC_VERSION,
@@ -82,6 +110,8 @@ class FixtureCache:
         }
         if columns is not None:
             payload["content"] = columns_digest(columns)
+        elif builder is not None:
+            payload["content"] = builder_digest(builder)
         return fingerprint(payload)
 
     def lookup(self, key: str) -> Path | None:
@@ -103,7 +133,7 @@ class FixtureCache:
             nrows = len(columns[0]) if columns else 0
         if nrows is None:
             raise ValueError("nrows is required when using a builder")
-        key = self.key_for(name, fields, int(nrows), extra, columns=columns)
+        key = self.key_for(name, fields, int(nrows), extra, columns=columns, builder=builder)
         directory = self.root / key
         path = directory / "batch.rsk1"
         meta_path = directory / "meta.json"
