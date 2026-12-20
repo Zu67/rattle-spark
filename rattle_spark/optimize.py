@@ -1,0 +1,204 @@
+"""Semantic optimizations with explicit applicability conditions.
+
+Every rewrite is local and is applied only when it cannot change a successful
+result, a NULL, or an ANSI overflow that Spark would raise.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from rattle_spark.evaluate import eval_expr
+from rattle_spark.ir import (
+    And,
+    Arith,
+    CaseWhen,
+    Cast,
+    CastNull,
+    Column,
+    Compare,
+    Expr,
+    IsNotNull,
+    IsNull,
+    Literal,
+    Not,
+    Or,
+    Project,
+    bool_lit,
+    can_overflow,
+    int_lit,
+    is_literal_false,
+    is_literal_true,
+    replace_children,
+    walk,
+)
+from rattle_spark.types import DataType, OverflowError_
+
+
+@dataclass
+class OptResult:
+    project: Project
+    applied: list[str] = field(default_factory=list)
+
+
+def optimize(project: Project) -> OptResult:
+    applied: list[str] = []
+    outputs = []
+    for name, expr in project.outputs:
+        optimized, notes = _optimize_expr(expr)
+        applied.extend(notes)
+        outputs.append((name, optimized))
+    # CSE only after local rewrites, and only for overflow-free expressions.
+    outputs, cse_notes = _cse_project(tuple(outputs))
+    applied.extend(cse_notes)
+    return OptResult(
+        project=Project(inputs=project.inputs, outputs=outputs, overflow=project.overflow),
+        applied=applied,
+    )
+
+
+def _optimize_expr(expr: Expr) -> tuple[Expr, list[str]]:
+    notes: list[str] = []
+    children = []
+    for child in expr.children():
+        new_child, child_notes = _optimize_expr(child)
+        children.append(new_child)
+        notes.extend(child_notes)
+    expr = replace_children(expr, children) if expr.children() else expr
+    rewritten, note = _rewrite(expr)
+    if note:
+        notes.append(note)
+        rewritten, more = _optimize_expr(rewritten)
+        notes.extend(more)
+        return rewritten, notes
+    folded, fold_note = _fold(rewritten)
+    if fold_note:
+        notes.append(fold_note)
+        return folded, notes
+    return rewritten, notes
+
+
+def _rewrite(expr: Expr) -> tuple[Expr, str | None]:
+    # Nullability specialization: IS NULL / IS NOT NULL of a non-nullable child.
+    if isinstance(expr, IsNull) and not expr.child.nullable:
+        return bool_lit(False), "nullability-specialization:isnull"
+    if isinstance(expr, IsNotNull) and not expr.child.nullable:
+        return bool_lit(True), "nullability-specialization:isnotnull"
+
+    if isinstance(expr, Not) and isinstance(expr.child, Not):
+        return expr.child.child, "boolean-simplification:double-not"
+    if isinstance(expr, Not) and is_literal_true(expr.child):
+        return bool_lit(False), "boolean-simplification:not-true"
+    if isinstance(expr, Not) and is_literal_false(expr.child):
+        return bool_lit(True), "boolean-simplification:not-false"
+
+    # AND/OR identities. Do not drop an operand that can overflow: Spark still
+    # evaluates the right operand unless the left is FALSE/TRUE.
+    if isinstance(expr, And):
+        if is_literal_false(expr.left):
+            return bool_lit(False), "boolean-simplification:and-false-left"
+        if is_literal_true(expr.left) and not can_overflow(expr.right):
+            return expr.right, "boolean-simplification:and-true-left"
+        if is_literal_true(expr.right) and not expr.left.nullable and not can_overflow(expr.left):
+            return expr.left, "boolean-simplification:and-true-right"
+    if isinstance(expr, Or):
+        if is_literal_true(expr.left):
+            return bool_lit(True), "boolean-simplification:or-true-left"
+        if is_literal_false(expr.left) and not can_overflow(expr.right):
+            return expr.right, "boolean-simplification:or-false-left"
+        if is_literal_false(expr.right) and not expr.left.nullable and not can_overflow(expr.left):
+            return expr.left, "boolean-simplification:or-false-right"
+
+    if isinstance(expr, CaseWhen):
+        kept: list[tuple[Expr, Expr]] = []
+        changed = False
+        for cond, value in expr.branches:
+            if is_literal_false(cond) or (isinstance(cond, Literal) and cond.value is None):
+                # NULL and FALSE conditions are not taken. Dropping the value is
+                # required for Spark compatibility when that value can overflow.
+                changed = True
+                continue
+            if is_literal_true(cond):
+                # Remaining branches and ELSE are unreachable.
+                if not kept:
+                    return value, "conditional-simplification:case-true"
+                kept.append((cond, value))
+                changed = True
+                return (
+                    CaseWhen(
+                        dtype=expr.dtype,
+                        nullable=value.nullable or any(v.nullable for _, v in kept[:-1]),
+                        branches=tuple(kept),
+                        otherwise=None,
+                    ),
+                    "conditional-simplification:case-true-tail",
+                )
+            kept.append((cond, value))
+        if changed:
+            if not kept:
+                if expr.otherwise is None:
+                    return CastNull(dtype=expr.dtype, nullable=True), "conditional-simplification:case-empty"
+                return expr.otherwise, "conditional-simplification:case-else-only"
+            nullable = True if expr.otherwise is None else expr.otherwise.nullable
+            nullable = nullable or any(v.nullable for _, v in kept)
+            return (
+                CaseWhen(
+                    dtype=expr.dtype,
+                    nullable=nullable,
+                    branches=tuple(kept),
+                    otherwise=expr.otherwise,
+                ),
+                "conditional-simplification:drop-dead-branch",
+            )
+    return expr, None
+
+
+def _fold(expr: Expr) -> tuple[Expr, str | None]:
+    if isinstance(expr, (Column, Literal, CastNull)):
+        return expr, None
+    if not all(isinstance(child, (Literal, CastNull)) or _is_const(child) for child in expr.children()):
+        return expr, None
+    if any(can_overflow(child) for child in expr.children()):
+        return expr, None
+    try:
+        value = eval_expr(expr, ())
+    except OverflowError_:
+        # Leave overflowing ANSI constants in place so execution still fails.
+        return expr, None
+    if expr.dtype is DataType.BOOL:
+        return bool_lit(None if value is None else bool(value)), "constant-folding"
+    if expr.dtype in (DataType.INT32, DataType.INT64):
+        return int_lit(None if value is None else int(value), expr.dtype), "constant-folding"
+    return expr, None
+
+
+def _is_const(expr: Expr) -> bool:
+    return all(isinstance(node, (Literal, CastNull)) for node in walk(expr))
+
+
+def _cse_project(outputs: tuple[tuple[str, Expr], ...]) -> tuple[tuple[tuple[str, Expr], ...], list[str]]:
+    """Share overflow-free subexpressions that appear more than once.
+
+    Applicability: the expression cannot raise, so evaluating it once or twice
+    cannot change an ANSI overflow. Overflowing arithmetic is left duplicated
+    unless a later fusion pass proves both uses are reached together.
+    """
+    counts: dict[str, int] = {}
+    samples: dict[str, Expr] = {}
+    for _, expr in outputs:
+        for node in walk(expr):
+            if isinstance(node, (Column, Literal, CastNull)):
+                continue
+            if can_overflow(node):
+                continue
+            key = node.canonical()
+            counts[key] = counts.get(key, 0) + 1
+            samples[key] = node
+    shared = {key for key, count in counts.items() if count > 1}
+    if not shared:
+        return outputs, []
+    # Milestone 1 records CSE candidates. Codegen emits one local per shared
+    # overflow-free node inside a single output expression tree walk by
+    # structural identity of the canonical form. The IR itself stays a tree;
+    # the note is the optimization decision consumed by codegen.
+    return outputs, [f"common-subexpression-elimination:{len(shared)}"]

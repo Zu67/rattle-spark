@@ -1,0 +1,61 @@
+{
+  "rows": 200000,
+  "repeats": 5,
+  "ansi_enabled": true,
+  "cold_end_to_end_seconds": 0.4016508489999069,
+  "cold_compile_seconds": 0.020701948999885644,
+  "cold_kernel_seconds": 0.0522869169999467,
+  "cold_cache_hit": false,
+  "cold_verdict": "unproved",
+  "warm_end_to_end_seconds": [
+    0.323846924999998,
+    0.32175708800014036,
+    0.3265550579999399,
+    0.32616292000011526,
+    0.3189836329997888
+  ],
+  "warm_end_to_end_median": 0.323846924999998,
+  "warm_kernel_seconds": [
+    0.050040015000377025,
+    0.0501950630000465,
+    0.04960613499997635,
+    0.050212449000355264,
+    0.05018143500001315
+  ],
+  "warm_kernel_median": 0.05018143500001315,
+  "spark_collect_seconds": [
+    0.5670272460001797,
+    0.51621745500006,
+    0.42627577900020697,
+    0.467373594000037,
+    0.3959318410002197
+  ],
+  "spark_collect_median": 0.467373594000037,
+  "native_file_seconds": [
+    0.0026628980003806646,
+    0.0036672530000032566,
+    0.0035513949997039163,
+    0.003202388999852701,
+    0.0029406370003925986
+  ],
+  "native_file_median": 0.003202388999852701,
+  "pyarrow_seconds": [
+    0.006634181000208628,
+    0.004363466000086191,
+    0.003659295000034035,
+    0.0036245449996386014,
+    0.0036078779999115795
+  ],
+  "pyarrow_median": 0.003659295000034035,
+  "proved": {
+    "cold_end_to_end_seconds": 1.577005138000004,
+    "cold_compile_seconds": 1.1938574529999642,
+    "cold_kernel_seconds": 0.046754473999953916,
+    "verdict": "proved-functional-contract",
+    "warm_end_to_end_seconds": 0.30811633499979507,
+    "warm_cache_hit": true
+  },
+  "optimizations": [],
+  "result_rows": 200000,
+  "native_compile_flags": "-O3 -march=native"
+}

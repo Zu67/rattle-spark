@@ -1,0 +1,128 @@
+import unittest
+
+from rattle_spark.codegen import generate_program
+from rattle_spark.ir import (
+    Arith,
+    CaseWhen,
+    Column,
+    Compare,
+    Literal,
+    Project,
+)
+from rattle_spark.optimize import optimize
+from rattle_spark.specs import generate_specs
+from rattle_spark.types import DataType, Field, OverflowMode
+
+
+def col(name, index):
+    return Column(dtype=DataType.INT32, nullable=True, name=name, index=index)
+
+
+class CodegenTests(unittest.TestCase):
+    def test_different_expressions_generate_different_kernels(self):
+        a = col("a", 0)
+        b = col("b", 1)
+        add = Arith(
+            dtype=DataType.INT32,
+            nullable=True,
+            op="add",
+            left=a,
+            right=b,
+            overflow=OverflowMode.ANSI,
+        )
+        sub = Arith(
+            dtype=DataType.INT32,
+            nullable=True,
+            op="sub",
+            left=a,
+            right=b,
+            overflow=OverflowMode.ANSI,
+        )
+        inputs = (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True))
+        src_add = generate_program(Project(inputs, (("result", add),), OverflowMode.ANSI))
+        src_sub = generate_program(Project(inputs, (("result", sub),), OverflowMode.ANSI))
+        self.assertIn("checked_add", src_add)
+        self.assertIn("checked_sub", src_sub)
+        self.assertNotEqual(src_add, src_sub)
+        self.assertNotIn("checked_sub", src_add)
+
+    def test_case_does_not_evaluate_later_branch_unconditionally(self):
+        a = col("a", 0)
+        overflow = Arith(
+            dtype=DataType.INT32,
+            nullable=False,
+            op="add",
+            left=Literal(dtype=DataType.INT32, nullable=False, value=2147483647),
+            right=Literal(dtype=DataType.INT32, nullable=False, value=1),
+            overflow=OverflowMode.ANSI,
+        )
+        expr = CaseWhen(
+            dtype=DataType.INT32,
+            nullable=True,
+            branches=(
+                (
+                    Compare(
+                        dtype=DataType.BOOL,
+                        nullable=True,
+                        op="gt",
+                        left=a,
+                        right=Literal(dtype=DataType.INT32, nullable=False, value=0),
+                    ),
+                    a,
+                ),
+            ),
+            otherwise=overflow,
+        )
+        src = generate_program(
+            Project((Field("a", DataType.INT32, True),), (("result", expr),), OverflowMode.ANSI)
+        )
+        # The overflowing ELSE must sit under the not-taken guard.
+        else_at = src.index("checked_add")
+        guard_at = src.rfind("if !taken", 0, else_at)
+        self.assertGreater(guard_at, 0)
+
+    def test_optimizer_changes_generated_source(self):
+        expr = CaseWhen(
+            dtype=DataType.INT32,
+            nullable=False,
+            branches=(
+                (
+                    Literal(dtype=DataType.BOOL, nullable=False, value=False),
+                    Literal(dtype=DataType.INT32, nullable=False, value=1),
+                ),
+            ),
+            otherwise=Literal(dtype=DataType.INT32, nullable=False, value=7),
+        )
+        project = Project((), (("result", expr),), OverflowMode.ANSI)
+        before = generate_program(project)
+        after = generate_program(optimize(project).project)
+        self.assertNotEqual(before, after)
+        self.assertIn("7i32", after)
+
+    def test_generated_contract_is_biconditional(self):
+        a = col("a", 0)
+        b = col("b", 1)
+        expr = Arith(
+            dtype=DataType.INT32,
+            nullable=True,
+            op="add",
+            left=a,
+            right=b,
+            overflow=OverflowMode.ANSI,
+        )
+        project = Project(
+            (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+            (("result", expr),),
+            OverflowMode.ANSI,
+        )
+        source = generate_program(project)
+        specs = generate_specs(project)
+        self.assertIn("ensures { specs.agrees result a_null a_val b_null b_val }", source)
+        self.assertIn("(e0_over a_null a_val b_null b_val) → (result ≡ Err 1)", specs)
+        self.assertIn("¬ e0_over a_null a_val b_null b_val", specs)
+        self.assertIn("result ≡ Ok (e0_null a_null a_val b_null b_val, e0_val a_null a_val b_null b_val)", specs)
+        self.assertNotIn("result ≤", specs)
+
+
+if __name__ == "__main__":
+    unittest.main()

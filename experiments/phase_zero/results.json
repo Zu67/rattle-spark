@@ -1,0 +1,54 @@
+{
+  "compiler": "/tmp/rattle/rattle/build/rattle",
+  "compiler_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+  "compiler_bytes": 111869920,
+  "file_copy_build": {
+    "returncode": 0,
+    "seconds": 0.03290227900015452,
+    "log": [
+      "note: this build checks no proof, so no theorem covers it"
+    ]
+  },
+  "file_copy_run": {
+    "returncode": 0,
+    "matched": true
+  },
+  "syscall_build": {
+    "returncode": 0,
+    "seconds": 0.02720279599998321,
+    "log": [
+      "note: this build checks no proof, so no theorem covers it"
+    ]
+  },
+  "syscall_run": 0,
+  "mmap_build": {
+    "returncode": 1,
+    "seconds": 0.015055761000439816,
+    "log": [
+      "3 | fn main() -> u8 { let _ = std::os::linux::mmap; 0 }",
+      "  |                                           ^^^^",
+      "",
+      "found 1 error"
+    ]
+  },
+  "simd_build": {
+    "returncode": 0,
+    "seconds": 0.0343552610002007,
+    "log": [
+      "note: this build checks no proof, so no theorem covers it"
+    ]
+  },
+  "simd_run": 0,
+  "shared_library": {
+    "link_seconds": 0.07150811500014242,
+    "file": "/tmp/rattle-spark-phase-zero/so/libadd.so: ELF 64-bit LSB shared object, x86-64, version 1 (SYSV), dynamically linked, BuildID[sha1]=086515503edc206b712007ec5c194ac3ed7d1e8d, not stripped",
+    "add_i32_wrap": -2147483648,
+    "add_columns_status": 0,
+    "add_columns_out": [
+      5,
+      7,
+      9
+    ],
+    "sha256": "a90441daf3949a130b7961a27b7911499d0ea278dd6a621ff965d463b79f1f62"
+  }
+}

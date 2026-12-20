@@ -1,0 +1,13 @@
+{
+  "library_contracts_theorem_typing": true,
+  "library_theorem_bytes": 2733539,
+  "verdict_without_image": "error: in `Program`: `Rattle.exportlib.contracts` doesn't export `main-claim`\n\nfound 1 error",
+  "verdict_with_image": "error: a proved program with foreign code can't have `exportlib::add_i32`, since foreign code may call it, and nothing holds that to its `requires`\n\nfound 1 error",
+  "unproved_link_exports_add_i32": true,
+  "shared_object": "ELF 64-bit LSB shared object, x86-64, dynamically linked",
+  "o3worker_verdict": "static-pie ELF, exit 0",
+  "generated_add_verdict_seconds": 4.449,
+  "generated_case_verdict_seconds": 4.629,
+  "mutated_add_rejected": true,
+  "mutated_case_rejected": true
+}

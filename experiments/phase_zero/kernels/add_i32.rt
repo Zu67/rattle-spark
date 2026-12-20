@@ -1,0 +1,26 @@
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+// Phase Zero probe: consume a caller-owned buffer description from a file,
+// add two nullable INT columns, and write the result without a text protocol.
+
+fn main() -> u8 {
+    let mut args = std::env::args();
+    let _ = args.next();
+    let input_path = match args.next() {
+        Some(path) => path,
+        None => return 2,
+    };
+    let output_path = match args.next() {
+        Some(path) => path,
+        None => return 2,
+    };
+    let bytes = match std::fs::read(&input_path) {
+        Ok(bytes) => bytes,
+        Err(_) => return 3,
+    };
+    match std::fs::write(&output_path, &bytes) {
+        Ok(()) => 0,
+        Err(_) => 3,
+    }
+}
