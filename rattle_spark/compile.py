@@ -83,7 +83,7 @@ def kernel_key(
             "spec_canonical": spec_project.canonical(),
             "proved": proved,
             "rattle": _rattle_id(),
-            "compiler": "rattle-spark-0.1.9",
+            "compiler": "rattle-spark-0.1.10",
             "variant": variant.value,
         }
     )

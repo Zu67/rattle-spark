@@ -32,6 +32,7 @@ from tests.kernels import (
     milestone_case,
     select_a_plus_one,
     three_col_case,
+    three_col_mixed_bool_int64,
 )
 
 RATTLE = bool(
@@ -103,6 +104,10 @@ class ParametricProofShapeTests(unittest.TestCase):
         self.assertIn("abbrev pub agrees", expected)
         self.assertIn("abbrev pub batch_agrees", expected)
         for variant in KernelVariant:
+            if variant.unroll:
+                with self.assertRaises(NotImplementedError):
+                    generate_proofs(_opt(pre), spec_project=pre, variant=variant)
+                continue
             specs = contract_bundle(_opt(pre), spec_project=pre, variant=variant)[1]
             self.assertEqual(specs, expected, variant.value)
 
@@ -114,6 +119,33 @@ class ParametricProofShapeTests(unittest.TestCase):
         self.assertIn("&&", source + specs)
         self.assertIn("e0_null", specs)
         self.assertIn("fn eval_row(", source)
+
+    def test_one_column_chunked_proofs_use_bit_is_set_and_all_valid(self):
+        proofs = generate_proofs(
+            _opt(select_a_plus_one()),
+            spec_project=select_a_plus_one(),
+            variant=KernelVariant.C_CHUNKED,
+        )
+        self.assertIn("known.bit_is_set.ensures.value", proofs)
+        self.assertNotIn("known.bit_is_set-else-all_valid.ensures.value", proofs)
+        self.assertIn("known.all_valid.is", proofs)
+        self.assertNotIn("after-if-a_bits-eq255", proofs)
+
+    def test_mixed_three_col_dense_live_uses_first_column_name(self):
+        proofs = generate_proofs(
+            _opt(three_col_mixed_bool_int64()),
+            spec_project=three_col_mixed_bool_int64(),
+            variant=KernelVariant.C_CHUNKED,
+        )
+        self.assertIn("known.after-if-f_bits-eq255", proofs)
+        self.assertNotIn("known.after-if-a_bits-eq255", proofs)
+        self.assertIn("known.if-all_valid.is", proofs)
+
+    def test_hybrid_batch_proofs_are_not_generated(self):
+        with self.assertRaises(NotImplementedError):
+            generate_invariants(int32_ansi_add(), variant=KernelVariant.D_HYBRID)
+        with self.assertRaises(NotImplementedError):
+            generate_proofs(int32_ansi_add(), variant=KernelVariant.D_HYBRID)
 
     def test_fifteen_op_chain_extracts_helpers(self):
         pre = add_chain(15)
@@ -161,6 +193,18 @@ class ParametricTheoremTests(unittest.TestCase):
     def test_chunked_milestone_case_theorem(self):
         with tempfile.TemporaryDirectory() as tmp:
             self._theorem(milestone_case(), KernelVariant.C_CHUNKED, tmp)
+
+    def test_chunked_one_column_theorem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._theorem(select_a_plus_one(), KernelVariant.C_CHUNKED, tmp)
+
+    def test_chunked_mixed_three_column_theorem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._theorem(three_col_mixed_bool_int64(), KernelVariant.C_CHUNKED, tmp)
+
+    def test_chunked_five_column_theorem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._theorem(five_col_sum(), KernelVariant.C_CHUNKED, tmp)
 
     def test_negative_mutation_multi_column(self):
         pre = three_col_case()
@@ -218,6 +262,15 @@ class ParametricVerdictTests(unittest.TestCase):
 
     def test_chunked_milestone_case_verdict(self):
         self._verdict(milestone_case(), KernelVariant.C_CHUNKED)
+
+    def test_chunked_one_column_verdict(self):
+        self._verdict(select_a_plus_one(), KernelVariant.C_CHUNKED)
+
+    def test_chunked_mixed_three_column_verdict(self):
+        self._verdict(three_col_mixed_bool_int64(), KernelVariant.C_CHUNKED)
+
+    def test_chunked_five_column_verdict(self):
+        self._verdict(five_col_sum(), KernelVariant.C_CHUNKED)
 
 
 @unittest.skipUnless(RATTLE, "Rattle toolchain is required for kernel execution")

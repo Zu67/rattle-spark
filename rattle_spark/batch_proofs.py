@@ -160,13 +160,16 @@ def generate_invariants_record(project: Project, variant: KernelVariant) -> str:
     (8 * now.chunk ≤ now.nrows)
 {buf("8 * now.chunk")}""",
         )
-        if not variant.unroll:
-            inner = f"""  loop-i = λ now.
+        if variant.unroll:
+            raise NotImplementedError(
+                "KernelVariant.D_HYBRID (unrolled) batch proofs are not generated"
+            )
+        inner = f"""  loop-i = λ now.
     (8 * now.chunk + now.i ≤ now.nrows)
 {buf("8 * now.chunk + now.i")}"""
-            sparse = inner.replace("loop-i =", f"{SPARSE_INNER} =")
-            fields.insert(1, inner)
-            fields.insert(2, sparse)
+        sparse = inner.replace("loop-i =", f"{SPARSE_INNER} =")
+        fields.insert(1, inner)
+        fields.insert(2, sparse)
     joined = ";\n".join(fields) + ";"
     return f"""from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
@@ -204,82 +207,85 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
     if variant.chunked:
         parts.append(_chunk_lemmas())
         parts.append(_chunk_init(out.width))
-        if not variant.unroll:
-            dense = _Loop(
-                name="loop-i",
-                row="known.row.result",
-                encoded="known.loop-i.encoded",
-                test="known.loop-i-test.is",
-                ranges="known.ranges-loop-i.i",
-                invariant="known.loop-i.invariant",
-                dense=True,
-                quiet_idx=6,
-                chunk="known.loop-chunk.chunk",
-                i="known.loop-i.i",
-                processed="8 * known.loop-chunk.chunk + known.loop-i.i",
-                next_processed="8 * known.loop-chunk.chunk + ((known.loop-i.i + 1) % address_space known.target)",
-                bounds="row_lt, chunk_lt, nchunks_is, row_from_i",
+        if variant.unroll:
+            raise NotImplementedError(
+                "KernelVariant.D_HYBRID (unrolled) batch proofs are not generated"
             )
-            sparse = _Loop(
-                name=SPARSE_INNER,
-                row="known.row.result",
-                encoded=f"known.{SPARSE_INNER}.encoded",
-                test=f"known.{SPARSE_INNER}-test.is",
-                ranges=f"known.ranges-{SPARSE_INNER}.i",
-                invariant=f"known.{SPARSE_INNER}.invariant",
-                dense=False,
-                quiet_idx=6,
-                in_ok="known.in-Ok-eval_row",
-                eval_row="known.eval_row-else-all_valid",
-                if_not="known.if-not-is_null-in-Ok",
-                if_not_way="way.if-not-is_null-in-Ok",
-                load_suffix="-else-all_valid",
-                bit_kind="sparse",
-                store_id=f"known.{out.store}-in-Ok",
-                at_store_requires=f"known.at-{out.store}-in-Ok-requires",
-                as_mut_in_ok="known.as_mut_slice-in-Ok-2",
-                borrow_as_mut_in_ok="known.borrow-as_mut_slice-in-Ok-2",
-                as_mut_then="way.as_mut_slice-then-not-is_null-2",
-                borrow_as_mut_then="way.borrow-as_mut_slice-then-not-is_null-2",
-                set_bit="way.set_bit-then-not-is_null",
-                chunk="known.loop-chunk.chunk",
-                i=f"known.{SPARSE_INNER}.i",
-                processed=f"8 * known.loop-chunk.chunk + known.{SPARSE_INNER}.i",
-                next_processed=f"8 * known.loop-chunk.chunk + ((known.{SPARSE_INNER}.i + 1) % address_space known.target)",
-                bounds="row_lt, chunk_lt, nchunks_is, row_from_i",
+        dense = _Loop(
+            name="loop-i",
+            row="known.row.result",
+            encoded="known.loop-i.encoded",
+            test="known.loop-i-test.is",
+            ranges="known.ranges-loop-i.i",
+            invariant="known.loop-i.invariant",
+            dense=True,
+            quiet_idx=6,
+            chunk="known.loop-chunk.chunk",
+            i="known.loop-i.i",
+            processed="8 * known.loop-chunk.chunk + known.loop-i.i",
+            next_processed="8 * known.loop-chunk.chunk + ((known.loop-i.i + 1) % address_space known.target)",
+            bounds="row_lt, chunk_lt, nchunks_is, row_from_i",
+        )
+        sparse = _Loop(
+            name=SPARSE_INNER,
+            row="known.row.result",
+            encoded=f"known.{SPARSE_INNER}.encoded",
+            test=f"known.{SPARSE_INNER}-test.is",
+            ranges=f"known.ranges-{SPARSE_INNER}.i",
+            invariant=f"known.{SPARSE_INNER}.invariant",
+            dense=False,
+            quiet_idx=6,
+            in_ok="known.in-Ok-eval_row",
+            eval_row="known.eval_row-else-all_valid",
+            if_not="known.if-not-is_null-in-Ok",
+            if_not_way="way.if-not-is_null-in-Ok",
+            load_suffix="-else-all_valid",
+            bit_kind="sparse",
+            store_id=f"known.{out.store}-in-Ok",
+            at_store_requires=f"known.at-{out.store}-in-Ok-requires",
+            as_mut_in_ok="known.as_mut_slice-in-Ok-2",
+            borrow_as_mut_in_ok="known.borrow-as_mut_slice-in-Ok-2",
+            as_mut_then="way.as_mut_slice-then-not-is_null-2",
+            borrow_as_mut_then="way.borrow-as_mut_slice-then-not-is_null-2",
+            set_bit="way.set_bit-then-not-is_null",
+            chunk="known.loop-chunk.chunk",
+            i=f"known.{SPARSE_INNER}.i",
+            processed=f"8 * known.loop-chunk.chunk + known.{SPARSE_INNER}.i",
+            next_processed=f"8 * known.loop-chunk.chunk + ((known.{SPARSE_INNER}.i + 1) % address_space known.target)",
+            bounds="row_lt, chunk_lt, nchunks_is, row_from_i",
+        )
+        row_loop = _Loop(
+            name="loop-row",
+            row="known.loop-row.row",
+            encoded="known.loop-row.encoded",
+            test="known.loop-row-test.is",
+            ranges="known.ranges-loop-row.row",
+            invariant="known.loop-row.invariant",
+            dense=False,
+            quiet_idx=6,
+            in_ok="known.in-Ok-eval_row-2",
+            eval_row="known.eval_row-2",
+            if_not="known.if-not-is_null-in-Ok-2",
+            if_not_way="way.if-not-is_null-in-Ok-2",
+            load_suffix="-2",
+            bit_kind="tail",
+            store_id=f"known.{out.store}-in-Ok-2",
+            at_store_requires=f"known.at-{out.store}-in-Ok-2-requires",
+            as_mut_in_ok="known.as_mut_slice-in-Ok-3",
+            borrow_as_mut_in_ok="known.borrow-as_mut_slice-in-Ok-3",
+            as_mut_then="way.as_mut_slice-then-not-is_null-3",
+            borrow_as_mut_then="way.borrow-as_mut_slice-then-not-is_null-3",
+            set_bit="way.set_bit-then-not-is_null-2",
+        )
+        parts.append(_inner_init("run_batch-loop-i-init", "run_batch-loop-i-init-goal"))
+        parts.append(_row_preserved(project, out, dense))
+        parts.append(
+            _inner_init(
+                f"run_batch-{SPARSE_INNER}-init",
+                f"run_batch-{SPARSE_INNER}-init-goal",
             )
-            row_loop = _Loop(
-                name="loop-row",
-                row="known.loop-row.row",
-                encoded="known.loop-row.encoded",
-                test="known.loop-row-test.is",
-                ranges="known.ranges-loop-row.row",
-                invariant="known.loop-row.invariant",
-                dense=False,
-                quiet_idx=6,
-                in_ok="known.in-Ok-eval_row-2",
-                eval_row="known.eval_row-2",
-                if_not="known.if-not-is_null-in-Ok-2",
-                if_not_way="way.if-not-is_null-in-Ok-2",
-                load_suffix="-2",
-                bit_kind="tail",
-                store_id=f"known.{out.store}-in-Ok-2",
-                at_store_requires=f"known.at-{out.store}-in-Ok-2-requires",
-                as_mut_in_ok="known.as_mut_slice-in-Ok-3",
-                borrow_as_mut_in_ok="known.borrow-as_mut_slice-in-Ok-3",
-                as_mut_then="way.as_mut_slice-then-not-is_null-3",
-                borrow_as_mut_then="way.borrow-as_mut_slice-then-not-is_null-3",
-                set_bit="way.set_bit-then-not-is_null-2",
-            )
-            parts.append(_inner_init("run_batch-loop-i-init", "run_batch-loop-i-init-goal"))
-            parts.append(_row_preserved(project, out, dense))
-            parts.append(
-                _inner_init(
-                    f"run_batch-{SPARSE_INNER}-init",
-                    f"run_batch-{SPARSE_INNER}-init-goal",
-                )
-            )
-            parts.append(_row_preserved(project, out, sparse))
+        )
+        parts.append(_row_preserved(project, out, sparse))
         parts.append(_chunk_preserved(variant))
         parts.append(_tail_init())
     else:
@@ -356,8 +362,7 @@ def _bit_facts(project: Project, loop: _Loop) -> list[str]:
         # Else-branch calls are `bit_is_set-else-all_valid` then
         # `bit_is_set-else-all_valid-2` …; the last column reuses the
         # un-suffixed `bit_is_set` name from the shared `run_batch` crate.
-        if n == 1:
-            return ["known.bit_is_set-else-all_valid.ensures.value"]
+        # N = 1 has only that un-suffixed `bit_is_set` (no else-all_valid call).
         names = [
             f"{_call('known.bit_is_set-else-all_valid', index)}.ensures.value"
             for index in range(n - 1)
@@ -480,24 +485,47 @@ unfolding validity_upto values_upto stamp_header
 
 
 def _inner_init(name: str, goal: str) -> str:
+    # i = 0, so 8 * chunk + i matches the outer chunk invariant.
     return f"""pub {name} {{𝓁}} : {goal} {{𝓁}}
-{name} known = grind
+{name} known = grind only (known.loop-chunk.invariant)
 
 """
 
 
-def _chunk_preserved(variant: KernelVariant) -> str:
-    # Connecting inner 8-row loops (or unrolled bodies) to the next chunk.
+def _chunk_preserved(_variant: KernelVariant) -> str:
+    # Inner 8-row loops sit under `if all_valid`. The outer chunk
+    # invariant plus that branch is enough; unbounded grind hits the
+    # step limit once N grows.
     return """pub run_batch-loop-chunk-preserved {𝓁} : run_batch-loop-chunk-preserved-goal {𝓁}
-run_batch-loop-chunk-preserved known = grind
+run_batch-loop-chunk-preserved known =
+  let next_chunk : (known.loop-chunk.chunk + 1) % address_space known.target ≡ suc known.loop-chunk.chunk =
+    grind only (known.wide_words.address_space, known.loop-chunk-test.is, known.nchunks.is, known.nrows.range) in
+  let eight : 8 * known.loop-chunk.chunk + 8 ≡ 8 * suc known.loop-chunk.chunk = grind in
+  elim known.if-all_valid.branch [
+    inl way ↦
+      let done : way.loop-i.i ≡ 8 =
+        grind only (way.loop-i.is-between, way.loop-i-test.is) in
+      let proc : 8 * known.loop-chunk.chunk + way.loop-i.i ≡ 8 * suc known.loop-chunk.chunk =
+        grind only (done, eight) in
+      grind only (way.loop-i.invariant, proc, next_chunk, way.encoded-is, known.loop-chunk-test.is, known.nchunks.is, mul8-le)
+  | inr way ↦
+      let done : way.loop-i-else-all_valid.i ≡ 8 =
+        grind only (way.loop-i-else-all_valid.is-between, way.loop-i-else-all_valid-test.is) in
+      let proc : 8 * known.loop-chunk.chunk + way.loop-i-else-all_valid.i ≡ 8 * suc known.loop-chunk.chunk =
+        grind only (done, eight) in
+      grind only (way.loop-i-else-all_valid.invariant, proc, next_chunk, way.encoded-is, known.loop-chunk-test.is, known.nchunks.is, mul8-le)
+  ]
 
 """
 
 
 def _tail_init() -> str:
-    # After loop-chunk, processed = 8 * nchunks. The scalar tail starts there.
+    # After loop-chunk, chunk has reached nchunks, so processed = 8 * nchunks.
     return """pub run_batch-loop-row-init {𝓁} : run_batch-loop-row-init-goal {𝓁}
-run_batch-loop-row-init known = grind
+run_batch-loop-row-init known =
+  let done : known.loop-chunk.chunk ≡ known.nchunks.result =
+    grind only (known.loop-chunk.is-between, known.loop-chunk-test.is, known.nchunks.is) in
+  grind only (known.loop-chunk.invariant, done, known.nchunks.is)
 
 """
 
@@ -594,10 +622,15 @@ def _dense_live(project: Project, loop: _Loop) -> str:
     read_facts = ", ".join(
         f"known.read_byte-{field.name}_bits.ensures.value" for field in project.inputs
     )
+    if len(project.inputs) == 1:
+        valid_hyps = "known.all_valid.is, known.if-all_valid.is"
+    else:
+        first = project.inputs[0].name
+        valid_hyps = f"known.if-all_valid.is, known.after-if-{first}_bits-eq255"
     for index, field in enumerate(project.inputs):
         lines.append(
             f"  let {field.name}_live : c{index}_null known.args.bytes.now {loop.row} ≡ false =\n"
-            f"    grind only (known.if-all_valid.is, known.after-if-a_bits-eq255,\n"
+            f"    grind only ({valid_hyps},\n"
             f"      {read_facts},\n"
             f"      {field.name}_bits, {field.name}_place, counted, row_from_i, ones-bit, chunk-quot, chunk-rem,\n"
             f"      {loop.test}, {loop.invariant}, nchunks_is, chunk_lt, row_lt) in"

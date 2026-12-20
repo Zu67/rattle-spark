@@ -155,6 +155,35 @@ def four_col_null_logic() -> Project:
     )
 
 
+def three_col_mixed_bool_int64() -> Project:
+    """3-column mixed `BOOL`/`INT64` with non-`a` names: `f`, `x`, `y`."""
+    flag = col("f", 0, DataType.BOOL)
+    x = col("x", 1, DataType.INT64)
+    y = col("y", 2, DataType.INT64)
+    expr = CaseWhen(
+        dtype=DataType.INT64,
+        nullable=True,
+        branches=((flag, ansi_add(x, y, dtype=DataType.INT64)),),
+        otherwise=Arith(
+            DataType.INT64,
+            True,
+            "sub",
+            y,
+            x,
+            OverflowMode.ANSI,
+        ),
+    )
+    return Project(
+        (
+            Field("f", DataType.BOOL, True),
+            Field("x", DataType.INT64, True),
+            Field("y", DataType.INT64, True),
+        ),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
 def five_col_sum() -> Project:
     """5-column `SELECT a + b + c + d + e`."""
     cols = [col(name, index) for index, name in enumerate("abcde")]
