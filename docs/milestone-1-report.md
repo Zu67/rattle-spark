@@ -76,16 +76,16 @@ On this VM:
 | `PYTHONPATH=. python3 -m rattle_spark.gate` | 0.0047 s | 2.0 s |
 | `python3 -m pytest tests/test_extract_check.py tests/test_adversarial.py tests/test_preopt_specs.py tests/test_eval_optimize.py tests/test_codegen.py -q` | 0.07 s | 2.0 s |
 
-`PYTHONPATH=. python3 scripts/prove_kernels.py` with the unofficial prebuilt whose compiler SHA-256 is `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0` proved every Milestone 1 kernel against pre-optimization specs. `rattle-run --proved --release` is `rattle verdict -O3`. Optimizer notes were empty on each kernel, so the pre-opt spec matched the implementation IR. Each output was a static-PIE ELF.
+`PYTHONPATH=. python3 scripts/prove_kernels.py` with the unofficial prebuilt whose compiler SHA-256 is `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0` proved every Milestone 1 kernel against pre-optimization specs after merging the unchecked-RSO1 writes from `main`. `rattle-run --proved --release` is `rattle verdict -O3`. Optimizer notes were empty on each kernel, so the pre-opt spec matched the implementation IR. Each output was a static-PIE ELF.
 
 | Kernel | `rattle-run --proved --release` |
 |---|---|
-| Milestone 1 CASE | 7.157 s |
-| BOOL AND | 5.536 s |
-| BOOL OR | 5.267 s |
-| INT32 ANSI add | 6.796 s |
-| INT64 ANSI add | 6.491 s |
-| INT64 legacy add | 5.693 s |
+| Milestone 1 CASE | 6.783 s |
+| BOOL AND | 5.852 s |
+| BOOL OR | 5.499 s |
+| INT32 ANSI add | 5.916 s |
+| INT64 ANSI add | 6.465 s |
+| INT64 legacy add | 5.815 s |
 
 File-to-file medians of 9 repeats, same batch files, after one warmup.
 `ebe6dfc6` is the previous proved CASE kernel. `proved` is the kernel that
@@ -145,8 +145,9 @@ specification.
   Catalyst-vs-IR checker emit a concrete witness (`a = 100`, a negative
   row, and `a = 101, b = 50`).
 - Track B re-ran `rattle verdict -O3` (`rattle-run --proved --release`)
-  with specs generated from the pre-optimization IR. All six Milestone 1
-  kernels still proved as static-PIE executables.
+  with specs generated from the pre-optimization IR after merging the
+  unchecked-RSO1 kernel writes. All six Milestone 1 kernels still proved
+  as static-PIE executables.
 - The verdict command includes `-O3` and `--bodies`. The output is a
   static-PIE ELF.
 - Library `add_i32`: crate-level contracts, theorem, and typing succeeded.
