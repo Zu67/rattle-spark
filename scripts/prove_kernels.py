@@ -210,6 +210,7 @@ def main() -> int:
         "add_chain_20": lambda: add_chain(20),
         "nested_case": nested_case_arith,
         "add_chain_12_inner_fold": lambda: add_chain_with_constant_fold(12),
+        "add_chain_50_inner_fold": lambda: add_chain_with_constant_fold(50),
         **DEAD_CASE_KERNELS,
     }
     only = os.environ.get("PROVE_KERNELS", "")

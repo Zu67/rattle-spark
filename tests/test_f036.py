@@ -12,7 +12,12 @@ import unittest
 from pathlib import Path
 
 from rattle_spark.compile import contract_bundle, run_theorem
-from rattle_spark.helpers import aligned_plans, plan_helpers
+from rattle_spark.helpers import (
+    aligned_plans,
+    all_expression_spec_names,
+    plan_helpers,
+    unfolding_names,
+)
 from rattle_spark.ir import Arith, Literal, origin_of, walk
 from rattle_spark.optimize import optimize
 from rattle_spark.toolchain import libraries_ready
@@ -79,6 +84,29 @@ class F036OriginBindingTests(unittest.TestCase):
         self.assertIn("-returns known = grind", proofs)
         body_plan = plan_helpers(folded)
         self.assertTrue(body_plan.helper_indices)
+
+    def test_eval_row_unfolding_stops_at_callee_helpers(self):
+        """F-038: callee helper unfoldable pubs must not leak into eval_row."""
+        pre = add_chain_with_constant_fold(50)
+        post = optimize(pre).project
+        impl, spec = aligned_plans(post.outputs[0][1], pre.outputs[0][1])
+        names = unfolding_names(impl, 0, spec_plan=spec)
+        self.assertTrue(impl.helper_indices)
+        for index in spec.helper_indices:
+            ident = spec.ident(index)
+            for suffix in ("_val", "_null", "_over"):
+                self.assertNotIn(
+                    f"{ident}{suffix}",
+                    names,
+                    f"callee helper {ident}{suffix} leaked into eval_row unfolding",
+                )
+        self.assertLess(
+            len(names),
+            50,
+            f"eval_row unfolding is not compact: {len(names)} names {names}",
+        )
+        self.assertLess(len(names), len(all_expression_spec_names(spec)) // 2)
+        self.assertGreaterEqual(len(impl.helper_indices), 8)
 
     def test_canonical_match_fails_without_origin_after_fold(self):
         pre = add_chain_with_constant_fold(12)

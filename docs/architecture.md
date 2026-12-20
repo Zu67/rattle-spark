@@ -21,6 +21,8 @@
 6. The code generator emits a specialized Rattle program from the optimized
    IR. Subtrees larger than five operators become helper functions.
    Helper-root `eN_null` / `eN_val` / `eN_over` are `unfoldable pub`.
+   Callers stop unfolding at callee helper boundaries so those opaque
+   specs never leak into `eval_row`.
    Helper contracts are bound to the kernel body by pre-opt subtree origin
    (F-036) so a semantics-preserving rewrite such as constant folding
    inside a surviving helper still maps onto the original spec node, falling

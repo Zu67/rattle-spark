@@ -45,13 +45,23 @@ def explain_sql(spark: Any, sql: str) -> dict:
     mode = overflow_mode(spark)
     try:
         extracted = extract_sql(spark, sql, mode)
+        optimized = optimize(extracted.project)
     except Unsupported as exc:
         return {
             "supported": False,
             "fallback_reason": exc.reason,
             "backend": "spark",
         }
-    optimized = optimize(extracted.project)
+    except Exception as exc:
+        from rattle_spark.check import ExtractionMismatch
+
+        if isinstance(exc, ExtractionMismatch):
+            raise
+        return {
+            "supported": False,
+            "fallback_reason": f"extraction failed: {exc}",
+            "backend": "spark",
+        }
     from rattle_spark.codegen import generate_program
     from rattle_spark.specs import generate_specs
 

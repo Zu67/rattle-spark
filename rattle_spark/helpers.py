@@ -198,10 +198,18 @@ def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | N
 
 
 def _spec_descendants(spec_plan: HelperPlan, spec_id: int) -> list[int]:
+    """Spec-tree children of `spec_id` that stay in this function's cone.
+
+    Stop at callee helper roots (F-038) so their `unfoldable pub`
+    `eN_null` / `eN_val` / `eN_over` never leak into the caller's
+    `unfolding` line.
+    """
     found: list[int] = []
 
     def rec(node: TNode) -> None:
         for child in node.children:
+            if child.index in spec_plan.helper_indices:
+                continue
             found.append(child.index)
             rec(child)
 
