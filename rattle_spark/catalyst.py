@@ -302,7 +302,10 @@ def _walk_to_leaf(node: Any) -> Any:
 
 
 def _catalog_table_name(view: Any) -> str:
-    desc = view.desc()
+    return _desc_table_name(view.desc())
+
+
+def _desc_table_name(desc: Any) -> str:
     qualified = getattr(desc, "qualifiedName", None)
     if callable(qualified):
         name = str(qualified()).strip()
@@ -315,16 +318,46 @@ def _catalog_table_name(view: Any) -> str:
     return str(ident.table())
 
 
+def _logical_relation_catalog_name(node: Any) -> Optional[str]:
+    getter = getattr(node, "catalogTable", None)
+    if not callable(getter):
+        return None
+    try:
+        option = getter()
+    except Exception:
+        return None
+    defined = getattr(option, "isDefined", None)
+    if not callable(defined) or not bool(defined()):
+        return None
+    getter = getattr(option, "get", None)
+    if not callable(getter):
+        return None
+    return _desc_table_name(getter())
+
+
+def _innermost_alias_identifier(node: Any) -> Optional[str]:
+    ident = None
+    current = node
+    while simple_name(current) == "SubqueryAlias":
+        raw = current.identifier()
+        unquoted = getattr(raw, "unquotedString", None)
+        ident = str(unquoted()) if callable(unquoted) else str(raw)
+        current = current.child()
+    return ident
+
+
 def require_source_binding(analyzed: Any, optimized: Any, spark: Any) -> str:
     """Fail closed unless analyzed and optimized plans bind to the same leaf.
 
     Spark 4.0.1 `df.createOrReplaceTempView` / parquet temp views are
     `Project → SubqueryAlias → View → LogicalRDD|LogicalRelation` in
     `analyzed()`, with the View's output ExprIds identical to the leaf.
-    Computed, swapped, and renamed views wrap a `Project` under `View`.
-    Subqueries keep an inner `Project` after `SubqueryAlias`. CTEs are
-    `WithCTE`. Optimizer inlining would otherwise extract expressions over
-    the base table while input loading still reads the view (F-058 / F-059).
+    Managed catalog tables (`saveAsTable`, `db.table`) have no View wrapper:
+    `Project → SubqueryAlias → LogicalRelation` (F-062). Computed, swapped,
+    and renamed views wrap a `Project` under `View`. Subqueries keep an inner
+    `Project` after `SubqueryAlias`. CTEs are `WithCTE`. Optimizer inlining
+    would otherwise extract expressions over the base table while input
+    loading still reads the view (F-058 / F-059).
 
     `optimizedPlan()` is still the tree that is frozen and translated, so
     F-054 `(b + 1) + a` reassociation is preserved. The source table's
@@ -337,17 +370,26 @@ def require_source_binding(analyzed: Any, optimized: Any, spark: Any) -> str:
         raise UnsupportedPlanError("unsupported Project child WithCTE")
     if cls != "Project":
         raise UnsupportedPlanError(f"plan root is {cls}, not Project")
-    child = peel_subquery_alias(root.child())
+    raw_child = root.child()
+    child = peel_subquery_alias(raw_child)
     child_cls = simple_name(child)
-    if child_cls != "View":
-        raise UnsupportedPlanError(f"unsupported Project child {child_cls}")
-    leaf = _leaf_scan(child.child())
-    if leaf is None:
-        inner = peel_subquery_alias(child.child())
-        raise UnsupportedPlanError(f"unsupported Project child {simple_name(inner)}")
-    if output_signature(child) != output_signature(leaf):
-        raise UnsupportedPlanError("view output does not match the leaf relation")
-    source_name = _catalog_table_name(child)
+    if child_cls == "View":
+        leaf = _leaf_scan(child.child())
+        if leaf is None:
+            inner = peel_subquery_alias(child.child())
+            raise UnsupportedPlanError(f"unsupported Project child {simple_name(inner)}")
+        if output_signature(child) != output_signature(leaf):
+            raise UnsupportedPlanError("view output does not match the leaf relation")
+        source_name = _catalog_table_name(child)
+    else:
+        leaf = _leaf_scan(child)
+        if leaf is None:
+            raise UnsupportedPlanError(f"unsupported Project child {child_cls}")
+        source_name = _logical_relation_catalog_name(leaf) or _innermost_alias_identifier(
+            raw_child
+        )
+        if not source_name:
+            raise UnsupportedPlanError(f"unsupported Project child {child_cls}")
 
     opt_root = peel_subquery_alias(optimized)
     if simple_name(opt_root) != "Project":

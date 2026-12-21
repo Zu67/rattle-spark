@@ -39,6 +39,17 @@ class JExprId:
         return self._id
 
 
+class JOption:
+    def __init__(self, value=None):
+        self._value = value
+
+    def isDefined(self) -> bool:
+        return self._value is not None
+
+    def get(self):
+        return self._value
+
+
 class JDesc:
     def __init__(self, name: str):
         self._name = name
@@ -93,6 +104,7 @@ class JNode:
         expose_children: bool = True,
         expr_id: int = 0,
         desc=None,
+        identifier: str | None = None,
     ):
         self._cls = cls
         self._child = child
@@ -113,6 +125,7 @@ class JNode:
         self._expose_children = expose_children
         self._expr_id = expr_id
         self._desc = desc
+        self._identifier = identifier
 
     def getClass(self) -> JName:
         return JName(self._cls)
@@ -149,6 +162,17 @@ class JNode:
 
     def desc(self):
         return self._desc
+
+    def identifier(self):
+        if self._identifier is None:
+            raise AttributeError("identifier")
+        return self._identifier
+
+    def catalogTable(self):
+        catalog = getattr(self, "_catalog", None)
+        if catalog is None and "_catalog" not in self.__dict__:
+            raise AttributeError("catalogTable")
+        return JOption(catalog)
 
     def __getattr__(self, item: str):
         if item == "children" and self._expose_children:
@@ -426,6 +450,12 @@ def _identity_view(fields: list[JNode], leaf: JNode, name: str = "t") -> JNode:
     return _unary("SubqueryAlias", view, output=fields)
 
 
+def _catalog_alias(fields: list[JNode], leaf: JNode, identifier: str) -> JNode:
+    alias = _unary("SubqueryAlias", leaf, output=fields)
+    alias._identifier = identifier
+    return alias
+
+
 def _spark_with_table(leaf: JNode):
     spark = MagicMock()
     spark.table.return_value._jdf.queryExecution().optimizedPlan.return_value = leaf
@@ -522,6 +552,38 @@ class SourceBindingTests(unittest.TestCase):
         with self.assertRaises(UnsupportedPlanError) as ctx:
             require_source_binding(analyzed, optimized, _spark_with_table(table_leaf))
         self.assertEqual(ctx.exception.reason, "optimized leaf does not match the source table")
+
+    def test_direct_catalog_leaf_binds(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        leaf = _leaf("LogicalRelation", fields)
+        analyzed = _add_project(_catalog_alias(fields, leaf, "spark_catalog.default.mt"), fields)
+        optimized = _add_project(leaf, fields)
+        self.assertEqual(
+            require_source_binding(analyzed, optimized, _spark_with_table(leaf)),
+            "spark_catalog.default.mt",
+        )
+
+    def test_qualified_catalog_leaf_binds_via_catalog_table(self):
+        fields = [_attr("a", expr_id=3), _attr("b", expr_id=4)]
+        leaf = _leaf("LogicalRelation", fields)
+        leaf._catalog = JDesc("spark_catalog.default.bt")
+        analyzed = _add_project(_catalog_alias(fields, leaf, "bt"), fields)
+        optimized = _add_project(leaf, fields)
+        self.assertEqual(
+            require_source_binding(analyzed, optimized, _spark_with_table(leaf)),
+            "spark_catalog.default.bt",
+        )
+
+    def test_direct_local_relation_without_table_is_rejected(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        leaf = _leaf("LocalRelation", fields)
+        analyzed = _add_project(_catalog_alias(fields, leaf, "v"), fields)
+        optimized = _add_project(leaf, fields)
+        spark = MagicMock()
+        spark.table.side_effect = Exception("TABLE_OR_VIEW_NOT_FOUND")
+        with self.assertRaises(UnsupportedPlanError) as ctx:
+            require_source_binding(analyzed, optimized, spark)
+        self.assertEqual(ctx.exception.reason, "source table 'v' is not a leaf relation")
 
     def test_view_output_exprid_mismatch_is_rejected(self):
         leaf_fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]

@@ -14,6 +14,7 @@ from rattle_spark.engine import execute_sql, explain_sql
 from rattle_spark.evaluate import eval_expr, eval_project
 from rattle_spark.extract import Unsupported, extract_sql
 from rattle_spark.ir import Arith, CaseWhen, Cast, Column, Literal
+from rattle_spark.toolchain import libraries_ready
 from rattle_spark.types import OverflowError_, OverflowMode
 
 
@@ -307,11 +308,13 @@ class ViewBindingExecuteTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls._warehouse = tempfile.mkdtemp()
         cls.spark = (
             SparkSession.builder.master("local[1]")
             .appName("rattle-spark-view-binding")
             .config("spark.ui.enabled", "false")
             .config("spark.sql.shuffle.partitions", "1")
+            .config("spark.sql.warehouse.dir", cls._warehouse)
             .getOrCreate()
         )
         cls.spark.sparkContext.setLogLevel("ERROR")
@@ -403,6 +406,54 @@ class ViewBindingExecuteTests(unittest.TestCase):
         self.assertEqual(expr.op, "add")
         self.assertIsInstance(expr.right, Literal)
         self.assertEqual(expr.right.value, 1)
+
+    def _assert_catalog_source(self, source: str, table: str) -> None:
+        self.assertEqual(source.split(".")[-1], table, source)
+
+    def _assert_catalog_extracts_on_rattle(self, sql: str, table: str, rows) -> None:
+        extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+        self._assert_catalog_source(extracted.source_table, table)
+        explained = explain_sql(self.spark, sql)
+        self.assertTrue(explained["supported"], explained)
+        live = self._spark_rows(sql)
+        self.assertEqual(
+            [tuple(row) for row in eval_project(extracted.project, rows)],
+            live,
+        )
+        if not libraries_ready():
+            return
+        result = execute_sql(self.spark, sql)
+        self.assertEqual(result.backend, "rattle", result.fallback_reason)
+        self.assertIsNone(result.fallback_reason)
+        self.assertEqual(result.rows, live)
+
+    def test_managed_catalog_table_extracts_and_matches_spark(self):
+        rows = [(1, 10), (2, 20), (None, 30)]
+        self.spark.createDataFrame(rows, INT_SCHEMA).write.mode("overwrite").saveAsTable("mt")
+        try:
+            sql = "SELECT a + b AS result FROM mt"
+            self._assert_catalog_extracts_on_rattle(sql, "mt", rows)
+            extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+            expr = extracted.project.outputs[0][1]
+            self.assertIsInstance(expr, Arith)
+            self.assertEqual(expr.op, "add")
+        finally:
+            self.spark.sql("DROP TABLE IF EXISTS mt")
+
+    def test_qualified_catalog_table_extracts_and_matches_spark(self):
+        rows = [(3, 4), (None, 5)]
+        self.spark.createDataFrame(rows, INT_SCHEMA).write.mode("overwrite").saveAsTable(
+            "default.bt"
+        )
+        try:
+            sql = "SELECT a + b AS result FROM default.bt"
+            self._assert_catalog_extracts_on_rattle(sql, "bt", rows)
+            extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+            expr = extracted.project.outputs[0][1]
+            self.assertIsInstance(expr, Arith)
+            self.assertEqual(expr.op, "add")
+        finally:
+            self.spark.sql("DROP TABLE IF EXISTS default.bt")
 
     def test_parquet_table_still_extracts_via_optimized_plan(self):
         tmp = tempfile.mkdtemp()
