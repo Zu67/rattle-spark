@@ -116,7 +116,14 @@ def execute_sql(
         proved=proved,
         spec_project=extracted.project,
     )
-    payload, input_fields = _load_inputs(spark, extracted)
+    try:
+        payload, input_fields = _load_inputs(spark, extracted)
+    except Exception as exc:
+        from rattle_spark.check import ExtractionMismatch
+
+        if isinstance(exc, ExtractionMismatch):
+            raise
+        return _spark_fallback(spark, sql, f"input loading failed: {exc}")
     started = time.perf_counter()
     values = _run_kernel(compiled, payload)
     elapsed = time.perf_counter() - started
@@ -153,25 +160,16 @@ def _spark_fallback(spark: Any, sql: str, reason: str) -> Execution:
 
 def _load_inputs(spark: Any, extracted: Extracted) -> tuple[bytes, list[Field]]:
     # Materialize the input columns as an Arrow table, then encode that columnar
-    # batch for the Rattle kernel. Selecting the inputs keeps Catalyst from
-    # dropping columns the projection reads.
+    # batch for the Rattle kernel. The source table is the catalog name whose
+    # optimized leaf matched the extracted plan's ExprIds (F-058). Selecting
+    # by those names keeps Catalyst from dropping columns the projection reads.
     names = [field.name for field in extracted.project.inputs]
-    select = ", ".join(names)
-    source_sql = _input_sql(extracted.source, select)
-    frame = spark.sql(source_sql)
+    if not extracted.source_table:
+        raise Unsupported("query has no bound source table")
+    frame = spark.table(extracted.source_table).select(*names)
     table = frame.toArrow()
     fields = list(extracted.project.inputs)
     return encode_arrow_table(fields, table), fields
-
-
-def _input_sql(sql: str, select: str) -> str:
-    # SQL text may put FROM on its own line, so the separator is any whitespace.
-    import re
-
-    matches = list(re.finditer(r"(?is)\bfrom\b", sql))
-    if not matches:
-        raise Unsupported("query has no FROM clause")
-    return f"SELECT {select} {sql[matches[-1].start():]}"
 
 
 def _run_kernel(compiled: CompileResult, payload: bytes) -> list[SqlValue]:

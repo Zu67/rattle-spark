@@ -8,8 +8,10 @@ from unittest.mock import MagicMock, patch
 from rattle_spark.catalyst import (
     LEAF_SCAN_RELATIONS,
     Unsupported,
+    UnsupportedPlanError,
     freeze_plan,
     require_leaf_relation,
+    require_source_binding,
     simple_name,
     strip_aliases,
 )
@@ -27,6 +29,31 @@ class JName:
 
     def getSimpleName(self) -> str:
         return self._name
+
+
+class JExprId:
+    def __init__(self, ident: int):
+        self._id = ident
+
+    def id(self) -> int:
+        return self._id
+
+
+class JDesc:
+    def __init__(self, name: str):
+        self._name = name
+
+    def qualifiedName(self) -> str:
+        return self._name
+
+    def identifier(self) -> "JDesc":
+        return self
+
+    def unquotedString(self) -> str:
+        return self._name
+
+    def table(self) -> str:
+        return self._name.split(".")[-1]
 
 
 class JSeq:
@@ -64,6 +91,8 @@ class JNode:
         right=None,
         value=None,
         expose_children: bool = True,
+        expr_id: int = 0,
+        desc=None,
     ):
         self._cls = cls
         self._child = child
@@ -82,6 +111,8 @@ class JNode:
         self._right = right
         self._value = value
         self._expose_children = expose_children
+        self._expr_id = expr_id
+        self._desc = desc
 
     def getClass(self) -> JName:
         return JName(self._cls)
@@ -113,6 +144,12 @@ class JNode:
     def value(self):
         return self._value
 
+    def exprId(self) -> JExprId:
+        return JExprId(self._expr_id)
+
+    def desc(self):
+        return self._desc
+
     def __getattr__(self, item: str):
         if item == "children" and self._expose_children:
             return lambda: JSeq(self._children)
@@ -123,8 +160,14 @@ def _int_type() -> JType:
     return JType(INT)
 
 
-def _attr(name: str, dtype: JType | None = None, nullable: bool = True) -> JNode:
-    return JNode("AttributeReference", name=name, dtype=dtype or _int_type(), nullable=nullable)
+def _attr(name: str, dtype: JType | None = None, nullable: bool = True, expr_id: int = 0) -> JNode:
+    return JNode(
+        "AttributeReference",
+        name=name,
+        dtype=dtype or _int_type(),
+        nullable=nullable,
+        expr_id=expr_id,
+    )
 
 
 def _alias(name: str, body: JNode) -> JNode:
@@ -330,7 +373,9 @@ class ExtractAndFreezeLeafTests(unittest.TestCase):
         child = _unary("Filter", _leaf("LocalRelation", fields), output=fields)
         plan = _add_project(child, fields)
         spark = MagicMock()
-        spark.sql.return_value._jdf.queryExecution().optimizedPlan.return_value = plan
+        qe = spark.sql.return_value._jdf.queryExecution()
+        qe.optimizedPlan.return_value = plan
+        qe.analyzed.return_value = plan
         with self.assertRaises(Unsupported) as ctx:
             extract_sql(spark, "SELECT a + b AS result FROM t WHERE a > 0", OverflowMode.ANSI)
         self.assertEqual(ctx.exception.reason, "unsupported Project child Filter")
@@ -375,12 +420,130 @@ class ExtractAndFreezeLeafTests(unittest.TestCase):
             eval_snapshot(freeze_plan(optimized, OverflowMode.ANSI), row_zero)
 
 
+def _identity_view(fields: list[JNode], leaf: JNode, name: str = "t") -> JNode:
+    view = _unary("View", leaf, output=fields)
+    view._desc = JDesc(name)
+    return _unary("SubqueryAlias", view, output=fields)
+
+
+def _spark_with_table(leaf: JNode):
+    spark = MagicMock()
+    spark.table.return_value._jdf.queryExecution().optimizedPlan.return_value = leaf
+    return spark
+
+
+class SourceBindingTests(unittest.TestCase):
+    def test_identity_view_over_leaf_binds(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        leaf = _leaf("LogicalRDD", fields)
+        analyzed = _add_project(_identity_view(fields, leaf), fields)
+        optimized = _add_project(leaf, fields)
+        self.assertEqual(require_source_binding(analyzed, optimized, _spark_with_table(leaf)), "t")
+
+    def test_parquet_identity_view_binds(self):
+        fields = [_attr("a", expr_id=7), _attr("b", expr_id=8)]
+        leaf = _leaf("LogicalRelation", fields)
+        analyzed = _add_project(_identity_view(fields, leaf, "pq"), fields)
+        optimized = _add_project(leaf, fields)
+        self.assertEqual(
+            require_source_binding(analyzed, optimized, _spark_with_table(leaf)), "pq"
+        )
+
+    def test_view_wrapping_project_is_rejected(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        rel = _leaf("LogicalRDD", fields)
+        inner = _add_project(rel, fields)
+        view = _unary("View", inner, output=fields)
+        view._desc = JDesc("v")
+        analyzed = _add_project(_unary("SubqueryAlias", view, output=fields), fields)
+        optimized = _add_project(rel, fields)
+        with self.assertRaises(UnsupportedPlanError) as ctx:
+            require_source_binding(analyzed, optimized, _spark_with_table(rel))
+        self.assertEqual(ctx.exception.reason, "unsupported Project child Project")
+
+    def test_passthrough_rename_under_view_is_rejected(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        rel = _leaf("LogicalRDD", fields)
+        renamed = _identity_project(fields, rel)
+        view = _unary("View", renamed, output=fields)
+        view._desc = JDesc("w")
+        analyzed = _add_project(_unary("SubqueryAlias", view, output=fields), fields)
+        optimized = _add_project(rel, fields)
+        with self.assertRaises(UnsupportedPlanError) as ctx:
+            require_source_binding(analyzed, optimized, _spark_with_table(rel))
+        self.assertEqual(ctx.exception.reason, "unsupported Project child Project")
+
+    def test_subquery_project_is_rejected(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        rel = _leaf("LogicalRDD", fields)
+        child = _unary("SubqueryAlias", _identity_project(fields, rel), output=fields)
+        analyzed = _add_project(child, fields)
+        optimized = _add_project(rel, fields)
+        with self.assertRaises(UnsupportedPlanError) as ctx:
+            require_source_binding(analyzed, optimized, _spark_with_table(rel))
+        self.assertEqual(ctx.exception.reason, "unsupported Project child Project")
+
+    def test_cte_root_is_rejected(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        rel = _leaf("LogicalRDD", fields)
+        analyzed = _unary("WithCTE", _add_project(rel, fields), output=fields)
+        optimized = _add_project(rel, fields)
+        with self.assertRaises(UnsupportedPlanError) as ctx:
+            require_source_binding(analyzed, optimized, _spark_with_table(rel))
+        self.assertEqual(ctx.exception.reason, "unsupported Project child WithCTE")
+
+    def test_filter_under_project_is_rejected(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        rel = _leaf("LogicalRDD", fields)
+        child = _unary("Filter", rel, output=fields)
+        analyzed = _add_project(child, fields)
+        optimized = _add_project(child, fields)
+        with self.assertRaises(UnsupportedPlanError) as ctx:
+            require_source_binding(analyzed, optimized, _spark_with_table(rel))
+        self.assertEqual(ctx.exception.reason, "unsupported Project child Filter")
+
+    def test_table_plan_project_is_rejected(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        leaf = _leaf("LogicalRDD", fields)
+        analyzed = _add_project(_identity_view(fields, leaf), fields)
+        optimized = _add_project(leaf, fields)
+        table_project = _identity_project(fields, leaf)
+        with self.assertRaises(UnsupportedPlanError) as ctx:
+            require_source_binding(analyzed, optimized, _spark_with_table(table_project))
+        self.assertEqual(ctx.exception.reason, "unsupported Project child Project")
+
+    def test_exprid_mismatch_is_rejected(self):
+        fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        other = [_attr("a", expr_id=10), _attr("b", expr_id=11)]
+        leaf = _leaf("LogicalRDD", fields)
+        table_leaf = _leaf("LogicalRDD", other)
+        analyzed = _add_project(_identity_view(fields, leaf), fields)
+        optimized = _add_project(leaf, fields)
+        with self.assertRaises(UnsupportedPlanError) as ctx:
+            require_source_binding(analyzed, optimized, _spark_with_table(table_leaf))
+        self.assertEqual(ctx.exception.reason, "optimized leaf does not match the source table")
+
+    def test_view_output_exprid_mismatch_is_rejected(self):
+        leaf_fields = [_attr("a", expr_id=1), _attr("b", expr_id=2)]
+        view_fields = [_attr("a", expr_id=9), _attr("b", expr_id=2)]
+        leaf = _leaf("LogicalRDD", leaf_fields)
+        view = _unary("View", leaf, output=view_fields)
+        view._desc = JDesc("t")
+        analyzed = _add_project(_unary("SubqueryAlias", view, output=view_fields), view_fields)
+        optimized = _add_project(leaf, leaf_fields)
+        with self.assertRaises(UnsupportedPlanError) as ctx:
+            require_source_binding(analyzed, optimized, _spark_with_table(leaf))
+        self.assertEqual(ctx.exception.reason, "view output does not match the leaf relation")
+
+
 class EngineFallbackTests(unittest.TestCase):
     def _spark_with_plan(self, plan: JNode):
         spark = MagicMock()
         spark.conf.get.return_value = "true"
         frame = MagicMock()
-        frame._jdf.queryExecution().optimizedPlan.return_value = plan
+        qe = frame._jdf.queryExecution()
+        qe.optimizedPlan.return_value = plan
+        qe.analyzed.return_value = plan
         frame.columns = ["result"]
         frame.collect.return_value = [{"result": 3}]
         spark.sql.return_value = frame

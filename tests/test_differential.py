@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -295,6 +296,38 @@ class DifferentialTests(unittest.TestCase):
         self.assertIn("ARITHMETIC_OVERFLOW", str(ctx.exception))
         with self.assertRaises(OverflowError):
             execute_sql(self.spark, sql, cache=self.cache)
+
+    def test_f054_legacy_logicalrdd_and_parquet_match_spark(self):
+        sql_view = "SELECT (b + 1) + a AS result FROM f054_legacy"
+        _view(
+            self.spark,
+            "f054_legacy",
+            [(None, 2147483647), (1, 10)],
+            [("a", IntegerType()), ("b", IntegerType())],
+        )
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "f054_legacy.parquet")
+        self.spark.createDataFrame(
+            [(None, 2147483647), (1, 10)],
+            StructType(
+                [StructField("a", IntegerType(), True), StructField("b", IntegerType(), True)]
+            ),
+        ).write.mode("overwrite").parquet(path)
+        self.spark.read.parquet(path).createOrReplaceTempView("f054_legacy_pq")
+        sql_pq = "SELECT (b + 1) + a AS result FROM f054_legacy_pq"
+        for enabled, sql in (
+            ("true", sql_view),
+            ("false", sql_view),
+            ("true", sql_pq),
+            ("false", sql_pq),
+        ):
+            with self.subTest(ansi=enabled, sql=sql):
+                self.spark.conf.set("spark.sql.ansi.enabled", enabled)
+                live = self._spark_rows(sql)
+                result = execute_sql(self.spark, sql, cache=self.cache)
+                self.assertEqual(result.backend, "rattle", result.fallback_reason)
+                self.assertEqual(result.rows, live)
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
 
 
 if __name__ == "__main__":

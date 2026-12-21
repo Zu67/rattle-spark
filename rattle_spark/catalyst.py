@@ -1,6 +1,10 @@
 """Frozen snapshot of an optimized Catalyst expression tree.
 
 Live Spark executes `QueryExecution.optimizedPlan()`, not `analyzed()`.
+Extraction still freezes and translates that optimized tree (F-054). Input
+binding also inspects `analyzed()` and `spark.table(source).optimizedPlan()`
+so inlined views, subqueries, and CTEs fail closed instead of loading the
+wrong columns (F-058 / F-059).
 The snapshot stores Spark class names (`GreaterThan`, `And`, `CaseWhen`, ...)
 and is independent of `rattle-spark-ir/1`. A checker interprets this tree
 with Spark 4.3 semantics and compares that interpretation to the extracted IR.
@@ -46,6 +50,10 @@ class Unsupported(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+
+
+class UnsupportedPlanError(Unsupported):
+    """Plan shape is outside the extractable leaf-projection subset."""
 
 
 @dataclass(frozen=True)
@@ -178,6 +186,13 @@ def strip_aliases(node: Any) -> Any:
     return node
 
 
+def peel_subquery_alias(node: Any) -> Any:
+    """Peel SubqueryAlias wrappers only. Does not skip View or Project."""
+    while simple_name(node) == "SubqueryAlias":
+        node = node.child()
+    return node
+
+
 def require_leaf_relation(child: Any) -> Any:
     """Reject Project children that are not optimized leaf scans.
 
@@ -243,6 +258,118 @@ def _is_passthrough_expr(expr: Any) -> bool:
 def optimized_plan(frame: Any) -> Any:
     """Return the logical plan live Spark executes (`QueryExecution.optimizedPlan`)."""
     return frame._jdf.queryExecution().optimizedPlan()
+
+
+def analyzed_plan(frame: Any) -> Any:
+    """Return the analyzed logical plan (`QueryExecution.analyzed`)."""
+    return frame._jdf.queryExecution().analyzed()
+
+
+def output_signature(node: Any) -> tuple[tuple[str, int], ...]:
+    """Column names paired with Catalyst ExprId ids, in output order."""
+    output = node.output()
+    signature = []
+    for index in range(int(output.size())):
+        attr = output.apply(index)
+        signature.append((str(attr.name()), int(attr.exprId().id())))
+    return tuple(signature)
+
+
+def _leaf_scan(node: Any) -> Optional[Any]:
+    """Return `node` if it is an allowlisted scan with no plan children."""
+    node = peel_subquery_alias(node)
+    cls = simple_name(node)
+    if cls not in LEAF_SCAN_RELATIONS:
+        return None
+    _require_zero_plan_children(node, cls)
+    return node
+
+
+def _walk_to_leaf(node: Any) -> Any:
+    """Walk passthrough Projects and aliases down to the allowlisted scan."""
+    current = node
+    for _ in range(64):
+        current = strip_aliases(current)
+        cls = simple_name(current)
+        if cls in LEAF_SCAN_RELATIONS:
+            _require_zero_plan_children(current, cls)
+            return current
+        if cls == "Project" and _is_passthrough_project(current):
+            current = current.child()
+            continue
+        raise Unsupported(f"unsupported Project child {cls}")
+    raise Unsupported(f"unsupported Project child {simple_name(current)}")
+
+
+def _catalog_table_name(view: Any) -> str:
+    desc = view.desc()
+    qualified = getattr(desc, "qualifiedName", None)
+    if callable(qualified):
+        name = str(qualified()).strip()
+        if name:
+            return name
+    ident = desc.identifier()
+    unquoted = getattr(ident, "unquotedString", None)
+    if callable(unquoted):
+        return str(unquoted())
+    return str(ident.table())
+
+
+def require_source_binding(analyzed: Any, optimized: Any, spark: Any) -> str:
+    """Fail closed unless analyzed and optimized plans bind to the same leaf.
+
+    Spark 4.0.1 `df.createOrReplaceTempView` / parquet temp views are
+    `Project → SubqueryAlias → View → LogicalRDD|LogicalRelation` in
+    `analyzed()`, with the View's output ExprIds identical to the leaf.
+    Computed, swapped, and renamed views wrap a `Project` under `View`.
+    Subqueries keep an inner `Project` after `SubqueryAlias`. CTEs are
+    `WithCTE`. Optimizer inlining would otherwise extract expressions over
+    the base table while input loading still reads the view (F-058 / F-059).
+
+    `optimizedPlan()` is still the tree that is frozen and translated, so
+    F-054 `(b + 1) + a` reassociation is preserved. The source table's
+    optimized plan must itself be the same leaf scan with identical names
+    and ExprIds.
+    """
+    root = peel_subquery_alias(analyzed)
+    cls = simple_name(root)
+    if cls == "WithCTE":
+        raise UnsupportedPlanError("unsupported Project child WithCTE")
+    if cls != "Project":
+        raise UnsupportedPlanError(f"plan root is {cls}, not Project")
+    child = peel_subquery_alias(root.child())
+    child_cls = simple_name(child)
+    if child_cls != "View":
+        raise UnsupportedPlanError(f"unsupported Project child {child_cls}")
+    leaf = _leaf_scan(child.child())
+    if leaf is None:
+        inner = peel_subquery_alias(child.child())
+        raise UnsupportedPlanError(f"unsupported Project child {simple_name(inner)}")
+    if output_signature(child) != output_signature(leaf):
+        raise UnsupportedPlanError("view output does not match the leaf relation")
+    source_name = _catalog_table_name(child)
+
+    opt_root = peel_subquery_alias(optimized)
+    if simple_name(opt_root) != "Project":
+        raise UnsupportedPlanError(f"plan root is {simple_name(opt_root)}, not Project")
+    opt_child = peel_subquery_alias(opt_root.child())
+    require_leaf_relation(opt_child)
+    opt_leaf = _walk_to_leaf(opt_child)
+
+    try:
+        table_plan = peel_subquery_alias(optimized_plan(spark.table(source_name)))
+    except Unsupported:
+        raise
+    except Exception as exc:
+        raise UnsupportedPlanError(
+            f"source table {source_name!r} is not a leaf relation"
+        ) from exc
+    table_leaf = _leaf_scan(table_plan)
+    if table_leaf is None:
+        raise UnsupportedPlanError(f"unsupported Project child {simple_name(table_plan)}")
+    if output_signature(opt_leaf) != output_signature(table_leaf):
+        raise UnsupportedPlanError("optimized leaf does not match the source table")
+    return source_name
 
 
 def freeze_sql(spark: Any, sql: str, overflow: OverflowMode) -> CatalystSnapshot:
