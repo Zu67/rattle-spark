@@ -1,17 +1,34 @@
-"""F-036: semantics-preserving rewrites inside surviving helper subtrees.
+"""F-036 / F-086: semantics-preserving rewrites inside surviving helper subtrees.
 
 Constant folding `a + (1 + 2)` inside a 12-add ANSI chain changes helper
 `canonical()` forms. Binding uses pre-opt subtree origin; `agrees` stays on
 the original pre-optimization root spec.
+
+F-086 mutation gate:
+1. Prove the unmodified 12-term fold first (ok == True).
+2. Mutate only the helper body in a separate work dir with byte-identical
+   specs and proofs.
+3. Credit a kill ONLY when the original passes AND the mutant fails a
+   functional obligation (not a parse/elaboration/missing-field error or a
+   generic `found N errors` match).
+4. Negative controls: injecting a missing contract field into both original
+   and mutant MUST fail the gate; an unchanged mutant MUST fail the gate.
 """
 
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
 from pathlib import Path
 
-from rattle_spark.compile import contract_bundle, run_theorem
+from rattle_spark.cache import CacheEntry
+from rattle_spark.compile import (
+    _run_theorem_entry,
+    _run_theorem_rattle_run,
+    contract_bundle,
+    proof_execroot,
+)
 from rattle_spark.helpers import (
     aligned_plans,
     all_expression_spec_names,
@@ -25,6 +42,22 @@ from rattle_spark.types import OverflowMode
 
 from tests.kernels import add_chain_with_constant_fold
 from tests.test_helpers import _mutate_first_helper
+
+_NON_FUNCTIONAL_ERROR_MARKERS = (
+    "has no field",
+    "unbound",
+    "parse error",
+    "syntax error",
+    "doesn't cover",
+    "no proof execroot",
+    "cannot find",
+)
+
+_FUNCTIONAL_OBLIGATION_MARKERS = (
+    "`grind` found no proof",
+    "the goal fails",
+    "FAIL_THEOREM",
+)
 
 
 def _strip_origins(expr) -> None:
@@ -40,6 +73,132 @@ def _theorem_ready() -> bool:
     homes = [Path(env)] if env else []
     homes.append(Path.home() / ".rattle")
     return any((home / "bin" / "rattle-run").is_file() for home in homes)
+
+
+def _write_bundle(
+    work_dir: Path,
+    source_text: str,
+    specs_text: str,
+    proofs_text: str,
+    invariants_text: str,
+) -> CacheEntry:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    entry = CacheEntry(key=work_dir.name, directory=work_dir)
+    (entry.directory / "specs").mkdir(exist_ok=True)
+    (entry.directory / "proofs").mkdir(exist_ok=True)
+    entry.source.write_text(source_text)
+    (entry.directory / "specs" / "Lib.antt").write_text(specs_text)
+    (entry.directory / "proofs" / "Lib.antt").write_text(proofs_text)
+    (entry.directory / "proofs" / "Invariants.antt").write_text(invariants_text)
+    return entry
+
+
+def _run_entry_theorem(entry: CacheEntry) -> tuple[bool, str, float]:
+    if proof_execroot() is not None:
+        return _run_theorem_entry(entry)
+    return _run_theorem_rattle_run(entry)
+
+
+def _is_functional_obligation_failure(log: str) -> bool:
+    lower = log.lower()
+    if any(marker.lower() in lower for marker in _NON_FUNCTIONAL_ERROR_MARKERS):
+        return False
+    return any(marker in log for marker in _FUNCTIONAL_OBLIGATION_MARKERS)
+
+
+def _evaluate_f086_mutation_gate(
+    original_source: str,
+    mutant_source: str,
+    specs_text: str,
+    proofs_text: str,
+    invariants_text: str,
+) -> tuple[bool, str, dict]:
+    """Run the F-086 original-passes + functional-obligation-kill gate."""
+    with tempfile.TemporaryDirectory(prefix="rattle-f086-") as tmp:
+        root = Path(tmp)
+        orig_entry = _write_bundle(
+            root / "orig", original_source, specs_text, proofs_text, invariants_text
+        )
+        mut_entry = _write_bundle(
+            root / "mut", mutant_source, specs_text, proofs_text, invariants_text
+        )
+        specs_identical = (
+            (orig_entry.directory / "specs" / "Lib.antt").read_bytes()
+            == (mut_entry.directory / "specs" / "Lib.antt").read_bytes()
+        )
+        proofs_identical = (
+            (orig_entry.directory / "proofs" / "Lib.antt").read_bytes()
+            == (mut_entry.directory / "proofs" / "Lib.antt").read_bytes()
+        )
+        invariants_identical = (
+            (orig_entry.directory / "proofs" / "Invariants.antt").read_bytes()
+            == (mut_entry.directory / "proofs" / "Invariants.antt").read_bytes()
+        )
+        if not (specs_identical and proofs_identical and invariants_identical):
+            return (
+                False,
+                "specs/proofs/invariants were not byte-identical between original and mutant",
+                {
+                    "specs_identical": specs_identical,
+                    "proofs_identical": proofs_identical,
+                    "invariants_identical": invariants_identical,
+                },
+            )
+
+        ok_orig, log_orig, sec_orig = _run_entry_theorem(orig_entry)
+        details = {
+            "ok_orig": ok_orig,
+            "log_orig": log_orig,
+            "sec_orig": sec_orig,
+            "ok_mut": None,
+            "log_mut": "",
+            "sec_mut": 0.0,
+            "specs_identical": specs_identical,
+            "proofs_identical": proofs_identical,
+            "invariants_identical": invariants_identical,
+        }
+        if not ok_orig:
+            return (
+                False,
+                "unmodified original failed theorem; refusing to credit mutation kill",
+                details,
+            )
+
+        ok_mut, log_mut, sec_mut = _run_entry_theorem(mut_entry)
+        details["ok_mut"] = ok_mut
+        details["log_mut"] = log_mut
+        details["sec_mut"] = sec_mut
+        if ok_mut:
+            return (
+                False,
+                "mutant unexpectedly passed theorem; mutation survived",
+                details,
+            )
+
+        if not _is_functional_obligation_failure(log_mut):
+            return (
+                False,
+                "mutant failed, but not on a functional proof obligation",
+                details,
+            )
+
+        return (
+            True,
+            "original proved and mutant killed by functional proof obligation",
+            details,
+        )
+
+
+def _inject_missing_contract_field(proofs_text: str) -> str:
+    """Inject an F-084-style nonexistent contract-record field reference."""
+    target = "-returns known = grind"
+    if target not in proofs_text:
+        raise AssertionError("expected helper return proof line in proofs/Lib.antt")
+    return proofs_text.replace(
+        target,
+        "-returns known = grind known.if-bytes.len-lt12.is",
+        1,
+    )
 
 
 class F036OriginBindingTests(unittest.TestCase):
@@ -122,21 +281,56 @@ class F036OriginBindingTests(unittest.TestCase):
             self.skipTest("Rattle toolchain is not ready")
         pre = add_chain_with_constant_fold(12)
         post = optimize(pre).project
-        source, specs, _proofs, _inv = contract_bundle(post, spec_project=pre)
+        source, specs, proofs, inv = contract_bundle(post, spec_project=pre)
         mutated = _mutate_first_helper(source)
         self.assertNotEqual(source, mutated)
         self.assertIn("Ok((false, 0i32))", mutated)
         self.assertIn("pos 1", specs)
-        ok, log, _seconds = run_theorem(
-            post, source_text=mutated, spec_project=pre
+
+        killed, reason, details = _evaluate_f086_mutation_gate(
+            source, mutated, specs, proofs, inv
         )
-        self.assertFalse(ok, log[-2000:])
         self.assertTrue(
-            "FAIL_THEOREM" in log
-            or "grind found no proof" in log
-            or "found 1 error" in log,
-            log[-2000:],
+            killed,
+            f"{reason}\nORIG: {details['log_orig'][-1000:]}\nMUT: {details['log_mut'][-1500:]}",
         )
+        self.assertTrue(details["ok_orig"])
+        self.assertFalse(details["ok_mut"])
+        self.assertTrue(details["specs_identical"])
+        self.assertTrue(details["proofs_identical"])
+        self.assertTrue(details["invariants_identical"])
+
+    def test_f086_negative_control_missing_contract_field_fails_gate(self):
+        """Injecting a missing contract field into both original and mutant MUST fail the gate."""
+        if not _theorem_ready():
+            self.skipTest("Rattle toolchain is not ready")
+        pre = add_chain_with_constant_fold(12)
+        post = optimize(pre).project
+        source, specs, proofs, inv = contract_bundle(post, spec_project=pre)
+        mutated = _mutate_first_helper(source)
+        broken_proofs = _inject_missing_contract_field(proofs)
+
+        killed, reason, details = _evaluate_f086_mutation_gate(
+            source, mutated, specs, broken_proofs, inv
+        )
+        self.assertFalse(killed, f"missing contract field was wrongly credited as a kill: {reason}")
+        self.assertFalse(details["ok_orig"])
+        self.assertIn("has no field", details["log_orig"])
+
+    def test_f086_negative_control_unchanged_mutant_fails_gate(self):
+        """An unchanged mutant (identical helper body) MUST fail the gate."""
+        if not _theorem_ready():
+            self.skipTest("Rattle toolchain is not ready")
+        pre = add_chain_with_constant_fold(12)
+        post = optimize(pre).project
+        source, specs, proofs, inv = contract_bundle(post, spec_project=pre)
+
+        killed, reason, details = _evaluate_f086_mutation_gate(
+            source, source, specs, proofs, inv
+        )
+        self.assertFalse(killed, f"unchanged mutant was wrongly credited as a kill: {reason}")
+        self.assertTrue(details["ok_orig"])
+        self.assertTrue(details["ok_mut"])
 
 
 class F036EvalTests(unittest.TestCase):

@@ -957,36 +957,232 @@ def time_call(fn: Callable[[], Any], repeats: int = TIMED_ITERS, warmups: int = 
     return timed, last
 
 
-def numpy_from_arrow(column) -> tuple[np.ndarray, np.ndarray]:
-    """Return (values, LSB-first validity bytes) matching the C-ABI layout."""
+def arrow_logical_type(column) -> DataType | None:
+    """Map an Arrow array/chunked-array type to a supported Rattle logical type."""
+    import pyarrow as pa
+
+    dtype = getattr(column, "type", None)
+    if dtype is None:
+        return None
+    if pa.types.is_int32(dtype):
+        return DataType.INT32
+    if pa.types.is_int64(dtype):
+        return DataType.INT64
+    if pa.types.is_boolean(dtype):
+        return DataType.BOOL
+    return None
+
+
+def numpy_logical_type(
+    dtype: Any,
+    *,
+    expected_dtype: DataType | None = None,
+    declared_dtype: DataType | None = None,
+) -> DataType | None:
+    """Map a NumPy dtype strictly to a Rattle logical type (no lossy casts)."""
+    np_dt = np.dtype(dtype)
+    if np_dt == np.dtype(np.int32):
+        return DataType.INT32
+    if np_dt == np.dtype(np.int64):
+        return DataType.INT64
+    if np_dt == np.dtype(np.bool_):
+        return DataType.BOOL
+    if np_dt == np.dtype(np.uint8) and (
+        declared_dtype is DataType.BOOL or expected_dtype is DataType.BOOL
+    ):
+        return DataType.BOOL
+    return None
+
+
+def numpy_from_arrow(
+    column,
+    expected_dtype: DataType | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return (values, LSB-first validity bytes) matching the C-ABI layout without lossy casts."""
     import pyarrow as pa
 
     array = column.combine_chunks() if hasattr(column, "combine_chunks") else column
     if int(getattr(array, "offset", 0)) != 0:
         array = pa.concat_arrays([array])
-    nrows = len(array)
+    logical = arrow_logical_type(array)
+    if logical is None:
+        raise TypeError(f"unsupported Arrow logical type for lossless parity: {array.type}")
+    if expected_dtype is not None and logical is not expected_dtype:
+        raise TypeError(
+            f"Arrow logical type {logical.value} ({array.type}) != expected {expected_dtype.value}"
+        )
     valid = ~array.is_null().to_numpy(zero_copy_only=False)
-    if pa.types.is_int64(array.type):
-        values = array.fill_null(0).to_numpy(zero_copy_only=False).astype(np.int64, copy=False)
+    if logical is DataType.INT64:
+        values = array.fill_null(0).to_numpy(zero_copy_only=False)
+        if values.dtype != np.dtype(np.int64):
+            raise TypeError(f"expected int64 NumPy buffer, got {values.dtype}")
+    elif logical is DataType.INT32:
+        values = array.fill_null(0).to_numpy(zero_copy_only=False)
+        if values.dtype != np.dtype(np.int32):
+            raise TypeError(f"expected int32 NumPy buffer, got {values.dtype}")
     else:
-        values = array.fill_null(0).to_numpy(zero_copy_only=False).astype(np.int32, copy=False)
+        values = array.fill_null(False).to_numpy(zero_copy_only=False)
+        if values.dtype != np.dtype(np.bool_):
+            raise TypeError(f"expected bool NumPy buffer, got {values.dtype}")
     return np.ascontiguousarray(values), validity_from_mask(valid)
 
 
-def results_match(harness_result, spark_col) -> tuple[bool, str]:
-    spark_vals, spark_valid = numpy_from_arrow(spark_col)
+def results_match(
+    harness_result,
+    spark_col,
+    expected_dtype: DataType | None = None,
+) -> tuple[bool, str]:
+    """Lossless, type-safe parity check between a native harness result and Spark Arrow column (F-083)."""
+    spark_logical = arrow_logical_type(spark_col)
+    if spark_logical is None:
+        return False, f"unsupported Spark logical type: {getattr(spark_col, 'type', type(spark_col))}"
+
+    declared_raw = getattr(harness_result, "dtype", None)
+    declared_dtype = declared_raw if isinstance(declared_raw, DataType) else None
     got_vals = np.asarray(harness_result.numpy_values)
     got_valid = np.asarray(harness_result.numpy_valid)
-    if got_vals.dtype != spark_vals.dtype:
-        got_vals = got_vals.astype(spark_vals.dtype, copy=False)
+    got_logical = numpy_logical_type(
+        got_vals.dtype,
+        expected_dtype=expected_dtype,
+        declared_dtype=declared_dtype,
+    )
+    if got_logical is None:
+        return False, f"unsupported candidate NumPy dtype: {got_vals.dtype}"
+    if declared_dtype is not None and declared_dtype is not got_logical:
+        return (
+            False,
+            f"candidate declared logical type {declared_dtype.value} != buffer dtype {got_vals.dtype}",
+        )
+    if expected_dtype is not None:
+        if spark_logical is not expected_dtype:
+            return (
+                False,
+                f"Spark logical type {spark_logical.value} ({spark_col.type}) != expected {expected_dtype.value}",
+            )
+        if got_logical is not expected_dtype:
+            return (
+                False,
+                f"candidate logical type {got_logical.value} ({got_vals.dtype}) != expected {expected_dtype.value}",
+            )
+    if got_logical is not spark_logical:
+        return (
+            False,
+            f"logical type mismatch: candidate {got_logical.value} ({got_vals.dtype}) "
+            f"vs Spark {spark_logical.value} ({spark_col.type})",
+        )
+
+    spark_vals, spark_valid = numpy_from_arrow(spark_col, expected_dtype=spark_logical)
+    if len(got_vals) != len(spark_vals):
+        return False, f"row count mismatch: candidate {len(got_vals)} vs Spark {len(spark_vals)}"
+    vlen = validity_len(len(spark_vals))
+    if len(got_valid) < vlen or not np.array_equal(got_valid[:vlen], spark_valid[:vlen]):
+        return False, "validity bitmap mismatch vs Spark"
+
+    # Compare only valid lanes; NULL payload is unspecified. Zero lossy casts.
+    spark_mask = np.unpackbits(spark_valid, bitorder="little")[: len(spark_vals)].astype(bool)
+    if spark_logical is DataType.BOOL:
+        got_valid_lanes = got_vals[spark_mask]
+        if got_vals.dtype == np.dtype(np.uint8):
+            if not np.all((got_valid_lanes == 0) | (got_valid_lanes == 1)):
+                return False, "non-boolean uint8 payload on valid BOOL rows"
+            got_cmp = got_valid_lanes.astype(bool)
+        else:
+            got_cmp = got_valid_lanes
+        if not np.array_equal(got_cmp, spark_vals[spark_mask]):
+            return False, "value mismatch vs Spark on valid BOOL rows"
+    else:
+        if got_vals.dtype != spark_vals.dtype:
+            return (
+                False,
+                f"buffer dtype mismatch: candidate {got_vals.dtype} vs Spark {spark_vals.dtype}",
+            )
+        if not np.array_equal(got_vals[spark_mask], spark_vals[spark_mask]):
+            return False, "value mismatch vs Spark on valid rows"
+    return True, f"bit-identical (lossless {spark_logical.value}) to Spark on valid rows + validity bits"
+
+
+def arrow_columns_match(
+    candidate_col,
+    spark_col,
+    expected_dtype: DataType | None = None,
+) -> tuple[bool, str]:
+    """Lossless, type-safe parity check between two Arrow columns (F-083)."""
+    spark_logical = arrow_logical_type(spark_col)
+    if spark_logical is None:
+        return False, f"unsupported Spark logical type: {getattr(spark_col, 'type', type(spark_col))}"
+    got_logical = arrow_logical_type(candidate_col)
+    if got_logical is None:
+        return False, f"unsupported candidate logical type: {getattr(candidate_col, 'type', type(candidate_col))}"
+    if expected_dtype is not None:
+        if spark_logical is not expected_dtype:
+            return (
+                False,
+                f"Spark logical type {spark_logical.value} ({spark_col.type}) != expected {expected_dtype.value}",
+            )
+        if got_logical is not expected_dtype:
+            return (
+                False,
+                f"candidate logical type {got_logical.value} ({candidate_col.type}) != expected {expected_dtype.value}",
+            )
+    if got_logical is not spark_logical:
+        return (
+            False,
+            f"logical type mismatch: candidate {got_logical.value} ({candidate_col.type}) "
+            f"vs Spark {spark_logical.value} ({spark_col.type})",
+        )
+
+    spark_vals, spark_valid = numpy_from_arrow(spark_col, expected_dtype=spark_logical)
+    got_vals, got_valid = numpy_from_arrow(candidate_col, expected_dtype=got_logical)
+    if len(got_vals) != len(spark_vals):
+        return False, f"row count mismatch: candidate {len(got_vals)} vs Spark {len(spark_vals)}"
     vlen = validity_len(len(spark_vals))
     if not np.array_equal(got_valid[:vlen], spark_valid[:vlen]):
         return False, "validity bitmap mismatch vs Spark"
-    # Compare only valid lanes; NULL payload is unspecified.
     spark_mask = np.unpackbits(spark_valid, bitorder="little")[: len(spark_vals)].astype(bool)
+    if got_vals.dtype != spark_vals.dtype:
+        return (
+            False,
+            f"buffer dtype mismatch: candidate {got_vals.dtype} vs Spark {spark_vals.dtype}",
+        )
     if not np.array_equal(got_vals[spark_mask], spark_vals[spark_mask]):
         return False, "value mismatch vs Spark on valid rows"
-    return True, "bit-identical to Spark on valid rows + validity bits"
+    return True, f"lossless {spark_logical.value} parity with Spark on valid rows + validity bits"
+
+
+def execution_matches_spark_column(
+    execution,
+    spark_col,
+    expected_dtype: DataType | None = None,
+) -> tuple[bool, str]:
+    """Lossless parity check between public-API Execution rows and a Spark Arrow column."""
+    spark_logical = arrow_logical_type(spark_col)
+    if spark_logical is None:
+        return False, f"unsupported Spark logical type: {getattr(spark_col, 'type', type(spark_col))}"
+    if expected_dtype is not None and spark_logical is not expected_dtype:
+        return (
+            False,
+            f"Spark logical type {spark_logical.value} ({spark_col.type}) != expected {expected_dtype.value}",
+        )
+    spark_list = spark_col.to_pylist()
+    if len(execution.rows) != len(spark_list):
+        return False, f"row count mismatch: execution {len(execution.rows)} vs Spark {len(spark_list)}"
+    for idx, (row, expected) in enumerate(zip(execution.rows, spark_list)):
+        if len(row) != 1:
+            return False, f"row {idx} width {len(row)} != 1"
+        got = row[0]
+        if expected is None:
+            if got is not None:
+                return False, f"row {idx}: expected NULL, got {got!r}"
+            continue
+        if got is None:
+            return False, f"row {idx}: expected {expected!r}, got NULL"
+        if spark_logical is DataType.BOOL:
+            if type(got) is not bool or type(expected) is not bool or got != expected:
+                return False, f"row {idx}: BOOL mismatch got={got!r} ({type(got).__name__}) vs Spark={expected!r}"
+        else:
+            if type(got) is not int or type(expected) is not int or got != expected:
+                return False, f"row {idx}: {spark_logical.value} mismatch got={got!r} ({type(got).__name__}) vs Spark={expected!r}"
+    return True, f"lossless {spark_logical.value} parity with Spark ({len(spark_list)} rows)"
 
 
 def c_type(dtype: DataType) -> str:
@@ -1489,16 +1685,71 @@ def _run_demo_body(spark, sql: str, rows: int, prove: bool, cache: KernelCache) 
             print(f"   proved={compiled.proved} verdict={compiled.verdict} cache_hit={compiled.cache_hit}")
             print("   NOTE: the ctypes .so is still unproved-so; the PIE is the proved artifact.")
 
-    print("5. Execute verified-kernel SIMD .so and compare every row to live PySpark.")
+    expected_dtype = optimized.outputs[0][1].dtype
+    proved_pie_report: dict | None = None
+    if prove and proof_execroot() is not None:
+        from rattle_spark.engine import execute_sql
+
+        print("5a. Execute proved static-PIE Variant E via public API execute_sql(..., proved=True, variant='E').")
+        pie_exec = execute_sql(
+            spark,
+            sql,
+            cache=cache,
+            proved=True,
+            variant=SIMD_VARIANT,
+        )
+        pie_ok, pie_msg = execution_matches_spark_column(
+            pie_exec, spark_col, expected_dtype=expected_dtype
+        )
+        if not pie_ok:
+            raise SystemExit(f"proved static-PIE parity failure: {pie_msg}")
+        print(
+            f"   proved PIE: variant={pie_exec.variant} proved={pie_exec.proved} "
+            f"verdict={pie_exec.verdict} cache_hit={pie_exec.cache_hit} "
+            f"sha256={pie_exec.binary_sha256[:16]}..."
+        )
+        print(
+            f"   proved PIE wall={format_seconds(pie_exec.total_seconds)} "
+            f"(conversion={format_seconds(pie_exec.conversion_seconds)} + "
+            f"kernel={format_seconds(pie_exec.execute_seconds)})"
+        )
+        print(f"   proved PIE parity: 100% vs PySpark 4 ({pie_msg})")
+        proved_pie_report = {
+            "variant": pie_exec.variant,
+            "proved": pie_exec.proved,
+            "verdict": pie_exec.verdict,
+            "cache_hit": pie_exec.cache_hit,
+            "binary_sha256": pie_exec.binary_sha256,
+            "conversion_seconds": pie_exec.conversion_seconds,
+            "execute_seconds": pie_exec.execute_seconds,
+            "total_seconds": pie_exec.total_seconds,
+            "parity": pie_msg,
+        }
+
+    print("5b. Execute unproved-so SIMD ctypes wrapper and compare every row to live PySpark.")
     move_started = time.perf_counter()
     # Buffers are already NumPy; this times the wrap into ctypes pointers + output view.
     timed, result = time_kernel(native.harness, batch)
     move_s = move_build  # table materialization; ctypes wrap is inside harness but kernel time is result.seconds
-    ok, msg = results_match(result, spark_col)
+    ok, msg = results_match(result, spark_col, expected_dtype=expected_dtype)
     if not ok:
         raise SystemExit(f"parity failure: {msg}")
     print(f"   parity: 100% vs PySpark 4 ({msg})")
-    print(f"   cached kernel median {format_seconds(timed.median)}  p95 {format_seconds(timed.p95)}")
+    print(f"   cached unproved-so kernel median {format_seconds(timed.median)}  p95 {format_seconds(timed.p95)}")
+
+    extra_breakdown = {
+        "Spark SQL toArrow": format_seconds(spark_sql_s),
+        "speedup vs Spark toArrow": (
+            f"{spark_sql_s / timed.median:.1f}x" if timed.median else "n/a"
+        ),
+    }
+    if proved_pie_report is not None:
+        extra_breakdown["proved static-PIE total (incl. conversion)"] = format_seconds(
+            proved_pie_report["total_seconds"]
+        )
+        extra_breakdown["proved static-PIE kernel"] = format_seconds(
+            proved_pie_report["execute_seconds"]
+        )
 
     print_breakdown(
         compile_s=so_s + ir_s,
@@ -1506,12 +1757,7 @@ def _run_demo_body(spark, sql: str, rows: int, prove: bool, cache: KernelCache) 
         move_s=move_s,
         exec_s=timed.median,
         nrows=rows,
-        extra={
-            "Spark SQL toArrow": format_seconds(spark_sql_s),
-            "speedup vs Spark toArrow": (
-                f"{spark_sql_s / timed.median:.1f}x" if timed.median else "n/a"
-            ),
-        },
+        extra=extra_breakdown,
     )
     report = {
         "sql": sql,
@@ -1521,6 +1767,7 @@ def _run_demo_body(spark, sql: str, rows: int, prove: bool, cache: KernelCache) 
         "so_compile_seconds": so_s,
         "verify_seconds": verify_s,
         "prove": prove_info,
+        "proved_pie": proved_pie_report,
         "data_movement_seconds": move_s,
         "cached_exec": timed.as_dict(),
         "mrows_per_sec": mrows_per_sec(timed.median, rows),

@@ -49,6 +49,7 @@ from rattle_spark.demo import (  # noqa: E402
     prove_variant,
     pyarrow_compute,
     register_spark_table,
+    arrow_columns_match,
     results_match,
     time_call,
     time_kernel,
@@ -204,35 +205,23 @@ def run_query(
         a_time, a_res = time_kernel(compile_a.harness, batch, repeats=repeats)
         c_time, c_res = time_kernel(c_kernel.harness, batch, repeats=repeats)
 
+        expected_dtype = optimized.outputs[0][1].dtype
         checks = {}
         for label, res in (
             ("variant_e", e_res),
             ("variant_a", a_res),
             ("c_o3", c_res),
         ):
-            ok, msg = results_match(res, spark_col)
+            ok, msg = results_match(res, spark_col, expected_dtype=expected_dtype)
             checks[label] = {"ok": ok, "detail": msg}
             if not ok:
                 raise SystemExit(f"{query.name} {label} @ {nrows}: {msg}")
 
         def _arrow_match(col, label: str) -> dict:
-            spark_vals, spark_valid = numpy_from_arrow(spark_col)
-            got_vals, got_valid = numpy_from_arrow(col)
-            vlen = (len(spark_vals) + 7) // 8
-            ok = (
-                got_vals.dtype == spark_vals.dtype or True
-            ) and len(got_vals) == len(spark_vals)
-            if ok:
-                import numpy as np
-
-                spark_mask = np.unpackbits(spark_valid, bitorder="little")[: len(spark_vals)].astype(bool)
-                got_mask = np.unpackbits(got_valid, bitorder="little")[: len(got_vals)].astype(bool)
-                ok_mask = bool(np.array_equal(spark_mask, got_mask))
-                ok_vals = bool(np.array_equal(got_vals[spark_mask], spark_vals[spark_mask].astype(got_vals.dtype, copy=False)))
-                ok = ok_mask and ok_vals
-            checks[label] = {"ok": ok, "detail": "match Spark" if ok else "mismatch vs Spark"}
+            ok, msg = arrow_columns_match(col, spark_col, expected_dtype=expected_dtype)
+            checks[label] = {"ok": ok, "detail": msg}
             if not ok:
-                print(f"    WARN {label} did not match Spark bit-identically")
+                raise SystemExit(f"{query.name} {label} @ {nrows}: {msg}")
             return checks[label]
 
         if duck_col is not None:
