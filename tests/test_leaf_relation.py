@@ -1,4 +1,4 @@
-"""Project children must be analyzed leaf scans; otherwise extraction is unsound."""
+"""Project children must be optimized leaf scans; otherwise extraction is unsound."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from rattle_spark.catalyst import (
 )
 from rattle_spark.engine import execute_sql, explain_sql
 from rattle_spark.extract import extract_plan, extract_sql
-from rattle_spark.types import OverflowMode
+from rattle_spark.types import OverflowError_, OverflowMode
 
 
 INT = "IntegerType"
@@ -330,10 +330,49 @@ class ExtractAndFreezeLeafTests(unittest.TestCase):
         child = _unary("Filter", _leaf("LocalRelation", fields), output=fields)
         plan = _add_project(child, fields)
         spark = MagicMock()
-        spark.sql.return_value._jdf.queryExecution().analyzed.return_value = plan
+        spark.sql.return_value._jdf.queryExecution().optimizedPlan.return_value = plan
         with self.assertRaises(Unsupported) as ctx:
             extract_sql(spark, "SELECT a + b AS result FROM t WHERE a > 0", OverflowMode.ANSI)
         self.assertEqual(ctx.exception.reason, "unsupported Project child Filter")
+
+    def test_constant_project_over_pruned_empty_leaf_fails_closed(self):
+        """Catalyst may fold `SELECT 1 + 1 FROM t` and prune every input column."""
+        one = JNode("Literal", value=1, dtype=_int_type(), nullable=False)
+        two = _add(one, one)
+        rel = _leaf("LocalRelation", [])
+        plan = _project([_alias("result", two)], rel)
+        with self.assertRaises(Unsupported) as ctx:
+            extract_plan(plan, OverflowMode.ANSI)
+        self.assertEqual(ctx.exception.reason, "input relation has no columns")
+        with self.assertRaises(Unsupported) as ctx:
+            freeze_plan(plan, OverflowMode.ANSI)
+        self.assertEqual(ctx.exception.reason, "input relation has no columns")
+
+    def test_empty_passthrough_project_does_not_hide_a_scan(self):
+        fields = [_attr("a"), _attr("b")]
+        empty = _project([], _leaf("LocalRelation", fields), output=[])
+        _assert_unsupported_child(_add_project(empty, fields), "Project")
+
+    def test_reassociated_add_null_int_max_does_not_overflow(self):
+        """F-054: `(b + a) + 1` is NULL; analyzed `(b + 1) + a` overflows."""
+        from rattle_spark.catalyst import eval_snapshot
+
+        fields = [_attr("a"), _attr("b")]
+        rel = _leaf("LocalRelation", fields)
+        one = JNode("Literal", value=1, dtype=_int_type(), nullable=False)
+        analyzed = _project(
+            [_alias("result", _add(_add(fields[1], one), fields[0]))], rel, output=fields
+        )
+        optimized = _project(
+            [_alias("result", _add(_add(fields[1], fields[0]), one))], rel, output=fields
+        )
+        row_null = {"a": None, "b": 2147483647}
+        row_zero = {"a": 0, "b": 2147483647}
+        with self.assertRaises(OverflowError_):
+            eval_snapshot(freeze_plan(analyzed, OverflowMode.ANSI), row_null)
+        self.assertEqual(eval_snapshot(freeze_plan(optimized, OverflowMode.ANSI), row_null), [None])
+        with self.assertRaises(OverflowError_):
+            eval_snapshot(freeze_plan(optimized, OverflowMode.ANSI), row_zero)
 
 
 class EngineFallbackTests(unittest.TestCase):
@@ -341,7 +380,7 @@ class EngineFallbackTests(unittest.TestCase):
         spark = MagicMock()
         spark.conf.get.return_value = "true"
         frame = MagicMock()
-        frame._jdf.queryExecution().analyzed.return_value = plan
+        frame._jdf.queryExecution().optimizedPlan.return_value = plan
         frame.columns = ["result"]
         frame.collect.return_value = [{"result": 3}]
         spark.sql.return_value = frame

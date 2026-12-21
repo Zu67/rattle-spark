@@ -11,7 +11,7 @@ same worker can be injected into Photon.
 ## Local open-source Spark
 
 This is the measured path. The driver uses the public PySpark SQL API,
-Catalyst's analyzed plan, and Arrow conversion of the projected input
+Catalyst's optimized plan, and Arrow conversion of the projected input
 columns. Unsupported expressions fall back to Spark. The native worker is a
 separate process.
 

@@ -1,4 +1,4 @@
-"""Extract a supported projection from a Spark analyzed plan."""
+"""Extract a supported projection from a Spark optimized plan."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from rattle_spark.catalyst import (
     CatalystSnapshot,
     Unsupported,
     freeze_plan,
+    optimized_plan,
     require_leaf_relation,
     simple_name,
     spark_dtype_name,
@@ -67,18 +68,19 @@ def spark_dtype(java_type: Any) -> DataType:
 
 def extract_sql(spark: Any, sql: str, overflow: OverflowMode) -> Extracted:
     df = spark.sql(sql)
-    analyzed = df._jdf.queryExecution().analyzed()
-    # Freeze the analyzed Catalyst tree before translation so the checker
-    # can verify extraction against an independent snapshot.
-    snapshot = freeze_plan(analyzed, overflow)
-    project = extract_plan(analyzed, overflow)
+    plan = optimized_plan(df)
+    # Freeze the optimized Catalyst tree before translation so the checker
+    # verifies extraction against the plan live Spark executes, including
+    # ReorderAssociativeOperator / constant folding (F-054).
+    snapshot = freeze_plan(plan, overflow)
+    project = extract_plan(plan, overflow)
     from rattle_spark.check import require_equivalent
 
     checked = require_equivalent(snapshot, project)
     return Extracted(
         project=project,
         source=sql,
-        plan=analyzed.toString(),
+        plan=plan.toString(),
         snapshot=snapshot,
         check=checked,
     )
@@ -103,7 +105,7 @@ def extract_plan(plan: Any, overflow: OverflowMode) -> Project:
 
 
 def _input_fields(child: Any, project: Any) -> list[Field]:
-    # Prefer the child's output attributes so names match the analyzed expression.
+    # Prefer the child's output attributes so names match the optimized expression.
     output = child.output()
     fields = []
     for i in range(output.size()):

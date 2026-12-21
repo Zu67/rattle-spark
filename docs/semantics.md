@@ -40,6 +40,10 @@ Measured on Spark 4.3.0:
 - Legacy `CAST(CAST(-2147483649 AS BIGINT) AS INT)` returns `2147483647`.
 - `CAST(CAST(42 AS INT) AS BIGINT)` returns `42` in both modes.
 - Spark rewrites `BIGINT + 1` as `BIGINT + CAST(1 AS BIGINT)`.
+- Catalyst `ReorderAssociativeOperator` rewrites `(b + 1) + a` to `(b + a) + 1`
+  in the optimized plan that Spark executes. Extraction uses `optimizedPlan()`,
+  so ANSI `(a, b) = (NULL, 2147483647)` returns NULL (no overflow) while
+  `(0, 2147483647)` still raises `ARITHMETIC_OVERFLOW`.
 
 ## Types
 

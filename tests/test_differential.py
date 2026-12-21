@@ -8,12 +8,27 @@ from pathlib import Path
 
 try:
     from pyspark.sql import SparkSession
+    from pyspark.sql.types import (
+        BooleanType,
+        IntegerType,
+        LongType,
+        StructField,
+        StructType,
+    )
 except ImportError:  # pragma: no cover - optional Spark
     SparkSession = None
+    BooleanType = IntegerType = LongType = StructField = StructType = None  # type: ignore[misc, assignment]
 
 from rattle_spark.cache import KernelCache
 from rattle_spark.engine import execute_sql, rows_as_spark
+from rattle_spark.toolchain import libraries_ready
 from rattle_spark.types import DataType
+
+
+def _view(spark, name, rows, fields):
+    """LogicalRDD temp view: VALUES would ConvertToLocalRelation the projection."""
+    schema = StructType([StructField(col, dtype, True) for col, dtype in fields])
+    spark.createDataFrame(rows, schema).createOrReplaceTempView(name)
 
 
 CASE_SQL = """
@@ -27,6 +42,7 @@ FROM input
 
 
 @unittest.skipUnless(SparkSession is not None, "pyspark is required")
+@unittest.skipUnless(libraries_ready(), "Rattle toolchain is required")
 class DifferentialTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -38,21 +54,21 @@ class DifferentialTests(unittest.TestCase):
             .getOrCreate()
         )
         cls.spark.sparkContext.setLogLevel("ERROR")
-        cls.spark.sql(
-            """
-            CREATE OR REPLACE TEMP VIEW input AS
-            SELECT * FROM VALUES
-              (CAST(NULL AS INT), CAST(1 AS INT)),
-              (CAST(101 AS INT), CAST(NULL AS INT)),
-              (CAST(101 AS INT), CAST(10 AS INT)),
-              (CAST(50 AS INT), CAST(10 AS INT)),
-              (CAST(10 AS INT), CAST(60 AS INT)),
-              (CAST(200 AS INT), CAST(40 AS INT)),
-              (CAST(0 AS INT), CAST(0 AS INT)),
-              (CAST(2147483647 AS INT), CAST(0 AS INT)),
-              (CAST(-2147483648 AS INT), CAST(0 AS INT))
-            AS t(a, b)
-            """
+        _view(
+            cls.spark,
+            "input",
+            [
+                (None, 1),
+                (101, None),
+                (101, 10),
+                (50, 10),
+                (10, 60),
+                (200, 40),
+                (0, 0),
+                (2147483647, 0),
+                (-2147483648, 0),
+            ],
+            [("a", IntegerType()), ("b", IntegerType())],
         )
         cls.cache_dir = tempfile.TemporaryDirectory()
         cls.cache = KernelCache(Path(cls.cache_dir.name))
@@ -76,7 +92,7 @@ class DifferentialTests(unittest.TestCase):
     def test_unseen_multiply_generates_a_different_kernel(self):
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
         # A WHERE clause (or a VIEW whose body is Filter) is not a leaf scan, so
-        # keep this a plain projection over the VALUES temp view.
+        # keep this a plain projection over the LogicalRDD temp view.
         sql = "SELECT a * b AS product FROM input"
         result = execute_sql(self.spark, sql, cache=self.cache)
         case = execute_sql(self.spark, CASE_SQL, cache=self.cache)
@@ -95,12 +111,11 @@ class DifferentialTests(unittest.TestCase):
 
     def test_case_boundary_overflow_fails_like_spark(self):
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
-        self.spark.sql(
-            """
-            CREATE OR REPLACE TEMP VIEW overflow_input AS
-            SELECT * FROM VALUES
-              (CAST(2147483647 AS INT), CAST(1 AS INT)) AS t(a, b)
-            """
+        _view(
+            self.spark,
+            "overflow_input",
+            [(2147483647, 1)],
+            [("a", IntegerType()), ("b", IntegerType())],
         )
         sql = CASE_SQL.replace("FROM input", "FROM overflow_input")
         with self.assertRaises(Exception):
@@ -147,21 +162,21 @@ class DifferentialTests(unittest.TestCase):
 
     def test_boolean_and_or_three_valued_logic(self):
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
-        self.spark.sql(
-            """
-            CREATE OR REPLACE TEMP VIEW bool_input AS
-            SELECT * FROM VALUES
-              (CAST(NULL AS BOOLEAN), CAST(NULL AS BOOLEAN)),
-              (CAST(NULL AS BOOLEAN), FALSE),
-              (CAST(NULL AS BOOLEAN), TRUE),
-              (FALSE, CAST(NULL AS BOOLEAN)),
-              (FALSE, FALSE),
-              (FALSE, TRUE),
-              (TRUE, CAST(NULL AS BOOLEAN)),
-              (TRUE, FALSE),
-              (TRUE, TRUE)
-            AS t(a, b)
-            """
+        _view(
+            self.spark,
+            "bool_input",
+            [
+                (None, None),
+                (None, False),
+                (None, True),
+                (False, None),
+                (False, False),
+                (False, True),
+                (True, None),
+                (True, False),
+                (True, True),
+            ],
+            [("a", BooleanType()), ("b", BooleanType())],
         )
         for sql in (
             "SELECT a AND b AS result FROM bool_input",
@@ -172,19 +187,19 @@ class DifferentialTests(unittest.TestCase):
             self.assertEqual(result.rows, self._spark_rows(sql))
 
     def test_bigint_ansi_and_legacy_add(self):
-        self.spark.sql(
-            """
-            CREATE OR REPLACE TEMP VIEW long_input AS
-            SELECT * FROM VALUES
-              (CAST(NULL AS BIGINT), CAST(1 AS BIGINT)),
-              (CAST(1 AS BIGINT), CAST(NULL AS BIGINT)),
-              (CAST(0 AS BIGINT), CAST(0 AS BIGINT)),
-              (CAST(9223372036854775807 AS BIGINT), CAST(0 AS BIGINT)),
-              (CAST(-9223372036854775808 AS BIGINT), CAST(0 AS BIGINT)),
-              (CAST(9223372036854775806 AS BIGINT), CAST(1 AS BIGINT)),
-              (CAST(-9223372036854775807 AS BIGINT), CAST(-1 AS BIGINT))
-            AS t(a, b)
-            """
+        _view(
+            self.spark,
+            "long_input",
+            [
+                (None, 1),
+                (1, None),
+                (0, 0),
+                (9223372036854775807, 0),
+                (-9223372036854775808, 0),
+                (9223372036854775806, 1),
+                (-9223372036854775807, -1),
+            ],
+            [("a", LongType()), ("b", LongType())],
         )
         sql = "SELECT a + b AS result FROM long_input"
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
@@ -195,12 +210,11 @@ class DifferentialTests(unittest.TestCase):
         legacy = execute_sql(self.spark, sql, cache=self.cache)
         self.assertEqual(legacy.backend, "rattle", legacy.fallback_reason)
         self.assertEqual(legacy.rows, self._spark_rows(sql))
-        self.spark.sql(
-            """
-            CREATE OR REPLACE TEMP VIEW long_overflow AS
-            SELECT * FROM VALUES
-              (CAST(9223372036854775807 AS BIGINT), CAST(1 AS BIGINT)) AS t(a, b)
-            """
+        _view(
+            self.spark,
+            "long_overflow",
+            [(9223372036854775807, 1)],
+            [("a", LongType()), ("b", LongType())],
         )
         overflow_sql = "SELECT a + b AS result FROM long_overflow"
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
@@ -216,21 +230,49 @@ class DifferentialTests(unittest.TestCase):
 
     def test_bigint_and_boolean(self):
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
-        self.spark.sql(
-            """
-            CREATE OR REPLACE TEMP VIEW wide AS
-            SELECT * FROM VALUES
-              (CAST(1 AS BIGINT), TRUE),
-              (CAST(NULL AS BIGINT), FALSE),
-              (CAST(5 AS BIGINT), CAST(NULL AS BOOLEAN))
-            AS t(n, flag)
-            """
+        _view(
+            self.spark,
+            "wide",
+            [(1, True), (None, False), (5, None)],
+            [("n", LongType()), ("flag", BooleanType())],
         )
         sql = "SELECT CASE WHEN flag THEN n + 1 ELSE n - 1 END AS result FROM wide"
         result = execute_sql(self.spark, sql, cache=self.cache)
         self.assertEqual(result.backend, "rattle", result.fallback_reason)
         self.assertEqual(result.rows, self._spark_rows(sql))
 
+    def test_f054_reassociated_add_null_matches_spark(self):
+        """ANSI `(b + 1) + a` with (NULL, INT_MAX) is NULL, not ARITHMETIC_OVERFLOW."""
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+        sql = "SELECT (b + 1) + a AS result FROM f054_null"
+        _view(
+            self.spark,
+            "f054_null",
+            [(None, 2147483647)],
+            [("a", IntegerType()), ("b", IntegerType())],
+        )
+        live = self._spark_rows(sql)
+        self.assertEqual(live, [(None,)])
+        result = execute_sql(self.spark, sql, cache=self.cache)
+        self.assertEqual(result.backend, "rattle", result.fallback_reason)
+        self.assertEqual(result.rows, live)
+
+    def test_f054_reassociated_add_zero_overflows_like_spark(self):
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+        sql = "SELECT (b + 1) + a AS result FROM f054_zero"
+        _view(
+            self.spark,
+            "f054_zero",
+            [(0, 2147483647)],
+            [("a", IntegerType()), ("b", IntegerType())],
+        )
+        with self.assertRaises(Exception) as ctx:
+            self.spark.sql(sql).collect()
+        self.assertIn("ARITHMETIC_OVERFLOW", str(ctx.exception))
+        with self.assertRaises(OverflowError):
+            execute_sql(self.spark, sql, cache=self.cache)
+
 
 if __name__ == "__main__":
     unittest.main()
+
