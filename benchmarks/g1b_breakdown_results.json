@@ -1,0 +1,2656 @@
+{
+  "frozen_sha": "be79c9e533ca0bd8a7e554677a1157c10d88a82d",
+  "git_head": "be79c9e533ca0bd8a7e554677a1157c10d88a82d",
+  "compiler_frozen": true,
+  "repeats": 5,
+  "warmups": 1,
+  "sizes": [
+    100000,
+    1000000,
+    10000000
+  ],
+  "hardware": {
+    "python": "3.12.3",
+    "platform": "Linux-6.12.120+-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "processor": "x86_64",
+    "cpu_count": 4,
+    "lscpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           46 bits physical, 57 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  4\nOn-line CPU(s) list:                     0-3\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Xeon(R) Processor\nCPU family:                              6\nModel:                                   207\nThread(s) per core:                      1\nCore(s) per socket:                      4\nSocket(s):                               1\nStepping:                                2\nBogoMIPS:                                4800.00\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc pebs bts rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq dtes64 ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves avx_vnni avx512_bf16 wbnoinvd arat avx512vbmi umip pku ospke avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq rdpid bus_lock_detect cldemote movdiri movdir64b fsrm md_clear serialize tsxldtrk amx_bf16 avx512_fp16 amx_tile amx_int8 flush_l1d arch_capabilities\nHypervisor vendor:                       KVM\nVirtualization type:                     full\nL1d cache:                               192 KiB (4 instances)\nL1i cache:                               128 KiB (4 instances)\nL2 cache:                                8 MiB (4 instances)\nL3 cache:                                320 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-3\nVulnerability Gather data sampling:      Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Reg file data sampling:    Not affected\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Mitigation; TSX disabled\nVulnerability Vmscape:                   Not affected\n",
+    "cpu_model": "Intel(R) Xeon(R) Processor",
+    "simd_flags": [
+      "sse4_2",
+      "avx",
+      "avx2",
+      "avx512f",
+      "avx512dq",
+      "avx512ifma",
+      "avx512cd",
+      "avx512bw",
+      "avx512vl",
+      "avx_vnni",
+      "avx512_bf16",
+      "avx512vbmi",
+      "avx512_vbmi2",
+      "avx512_vnni",
+      "avx512_bitalg",
+      "avx512_vpopcntdq",
+      "avx512_fp16"
+    ],
+    "memory": "               total        used        free      shared  buff/cache   available\nMem:            15Gi       1.4Gi       7.0Gi        11Mi       7.6Gi        14Gi\nSwap:             0B          0B          0B\n",
+    "pyspark": "4.0.1",
+    "pyarrow": "26.0.1",
+    "duckdb": "2.0.1",
+    "numpy": "2.5.5",
+    "c_compiler": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+    "rattle_bin": "/tmp/rattle/rattle/build/rattle",
+    "rattle_root": "/tmp/rattle/rattle",
+    "libraries_ready": true,
+    "proof_execroot": "/home/ubuntu/.cache/bazel/_bazel_ubuntu/80bcd9995df6cdf82a457a88b442f639/execroot/_main",
+    "git_head": "be79c9e533ca0bd8a7e554677a1157c10d88a82d",
+    "rattle_simd_lib_pin": "481730969a399ec31a7795ecdb02866b8e410abc",
+    "rattle_commit_pin": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "ram_summary": "15Gi total, 14Gi available"
+  },
+  "wall_seconds": 99.25154767699996,
+  "queries": [
+    {
+      "name": "int32_ansi_add",
+      "sql": "SELECT a + b AS out FROM t",
+      "description": "2-col INT32 ANSI add",
+      "canonical_ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1]|out[out=arith:add:ansi(col:0:a:int32:1,col:1:b:int32:1)]",
+      "compile": {
+        "variant_e_so_seconds": 0.3405673580000439,
+        "variant_a_so_seconds": 0.3204365139999936,
+        "c_o3_seconds": 0.07317583700000796,
+        "variant_e_cache_hit": false,
+        "variant_a_cache_hit": false
+      },
+      "verify": {
+        "variant_e": {
+          "proved": true,
+          "verdict": "cache-hit",
+          "compile_seconds": 0.0,
+          "verify_seconds": 0.0,
+          "cache_hit": true,
+          "theorem_seconds": 6.122,
+          "verdict_seconds": 2.975,
+          "marker": "/agent/repos/rattle-spark/.rattle-cache/0fefc2a3ae0eca8c8861bd46990cc3b46761de886466ebd82e47c9757bb82939/kernel.verdict",
+          "marker_text": "rattle verdict -O3\ntheorem_seconds=6.122\nverdict_seconds=2.975\n"
+        },
+        "variant_a": {
+          "proved": true,
+          "verdict": "cache-hit",
+          "compile_seconds": 0.0,
+          "verify_seconds": 0.0,
+          "cache_hit": true,
+          "theorem_seconds": 2.446,
+          "verdict_seconds": 2.611,
+          "marker": "/agent/repos/rattle-spark/.rattle-cache/0c7b8b54605b51e272b2cc643adcba5fab98d04ed6b7cdb1328706a7145760b4/kernel.verdict",
+          "marker_text": "rattle verdict -O3\ntheorem_seconds=2.446\nverdict_seconds=2.611\n"
+        },
+        "variant_e_seconds": 9.097,
+        "variant_a_seconds": 5.057
+      },
+      "sizes": [
+        {
+          "rows": 100000,
+          "data_movement_seconds": 0.5821715649999533,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.00019954900017182808,
+                  0.00020427100002962106,
+                  0.0001969559998542536,
+                  0.00019515899998623354,
+                  0.00020428300013008993
+                ],
+                "median_s": 0.00019954900017182808,
+                "p95_s": 0.00020428300013008993,
+                "median_ms": 0.19954900017182808,
+                "p95_ms": 0.20428300013008993
+              },
+              "mrows_per_sec": 501.1300478273095,
+              "compile_seconds": 0.0,
+              "verify_seconds": 9.097,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.6776430841507729,
+              "speedup_vs_spark_memory": 321.8012164669948,
+              "speedup_vs_spark_parquet": 312.7581944595648,
+              "speedup_vs_duckdb": 8.187653150126684,
+              "speedup_vs_pyarrow": 0.49837884320864484,
+              "pct_of_c_o3_native": 126.81936333923007
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.00023074399996403372,
+                  0.0001332140000158688,
+                  0.00013513900012185331,
+                  0.00013522299991564068,
+                  0.00013534400000025926
+                ],
+                "median_s": 0.00013522299991564068,
+                "p95_s": 0.00023074399996403372,
+                "median_ms": 0.13522299991564068,
+                "p95_ms": 0.23074399996403372
+              },
+              "mrows_per_sec": 739.5191651005031,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.057,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0002676900001006288,
+                  0.00015747399993415456,
+                  0.000156301999822972,
+                  0.00015734900011921127,
+                  0.00015671899996050342
+                ],
+                "median_s": 0.00015734900011921127,
+                "p95_s": 0.0002676900001006288,
+                "median_ms": 0.15734900011921127,
+                "p95_ms": 0.2676900001006288
+              },
+              "mrows_per_sec": 635.529936156173,
+              "compile_seconds": 0.07317583700000796,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.04754638300005354,
+                  0.06567591800012451,
+                  0.06421511100006683,
+                  0.07204163100004735,
+                  0.04762611900014235
+                ],
+                "median_s": 0.06421511100006683,
+                "p95_s": 0.07204163100004735,
+                "median_ms": 64.21511100006683,
+                "p95_ms": 72.04163100004735
+              },
+              "mrows_per_sec": 1.5572658591199187
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.05850908599995819,
+                  0.05949654599999121,
+                  0.08269245599990427,
+                  0.07751248500017027,
+                  0.062410584999952334
+                ],
+                "median_s": 0.062410584999952334,
+                "p95_s": 0.08269245599990427,
+                "median_ms": 62.410584999952334,
+                "p95_ms": 82.69245599990427
+              },
+              "mrows_per_sec": 1.6022923034622472,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/int32_ansi_add.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.0016338379998614982,
+                  0.0020434379998732766,
+                  0.0012527399999271438,
+                  0.0018585210000310326,
+                  0.0012136149998696055
+                ],
+                "median_s": 0.0016338379998614982,
+                "p95_s": 0.0020434379998732766,
+                "median_ms": 1.6338379998614982,
+                "p95_ms": 2.0434379998732766
+              },
+              "mrows_per_sec": 61.205578526437186
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.00015808200009814755,
+                  0.0001217169999563339,
+                  9.945099986907735e-05,
+                  8.695399992575403e-05,
+                  8.053499982452195e-05
+                ],
+                "median_s": 9.945099986907735e-05,
+                "p95_s": 0.00015808200009814755,
+                "median_ms": 0.09945099986907735,
+                "p95_ms": 0.15808200009814755
+              },
+              "mrows_per_sec": 1005.5203078063105,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 1000000,
+          "data_movement_seconds": 0.4157419799998934,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.004356168000185789,
+                  0.002062240999975984,
+                  0.0020369070000469947,
+                  0.0020010559999263933,
+                  0.0019983440001851704
+                ],
+                "median_s": 0.0020369070000469947,
+                "p95_s": 0.004356168000185789,
+                "median_ms": 2.0369070000469947,
+                "p95_ms": 4.356168000185789
+              },
+              "mrows_per_sec": 490.940430749626,
+              "compile_seconds": 0.0,
+              "verify_seconds": 9.097,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.6849905272689395,
+              "speedup_vs_spark_memory": 45.127174680956074,
+              "speedup_vs_spark_parquet": 51.5263627635958,
+              "speedup_vs_duckdb": 1.030385776000935,
+              "speedup_vs_pyarrow": 0.560139957286904,
+              "pct_of_c_o3_native": 125.42963305194858
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.003361167999855752,
+                  0.0013952619999599847,
+                  0.0013978399999814428,
+                  0.001388786000006803,
+                  0.0013717469998937304
+                ],
+                "median_s": 0.0013952619999599847,
+                "p95_s": 0.003361167999855752,
+                "median_ms": 1.3952619999599847,
+                "p95_ms": 3.361167999855752
+              },
+              "mrows_per_sec": 716.711270018591,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.057,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.003353828999934194,
+                  0.0016128180000123393,
+                  0.0016243410000242875,
+                  0.0016052490000220132,
+                  0.0016239439999026217
+                ],
+                "median_s": 0.0016239439999026217,
+                "p95_s": 0.003353828999934194,
+                "median_ms": 1.6239439999026217,
+                "p95_ms": 3.353828999934194
+              },
+              "mrows_per_sec": 615.7847807929116,
+              "compile_seconds": 0.07317583700000796,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.16136407099997996,
+                  0.11115639900003771,
+                  0.09191985799998292,
+                  0.0917319719999341,
+                  0.08356750899997678
+                ],
+                "median_s": 0.09191985799998292,
+                "p95_s": 0.16136407099997996,
+                "median_ms": 91.91985799998292,
+                "p95_ms": 161.36407099997996
+              },
+              "mrows_per_sec": 10.879042045519542
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.10589030899996033,
+                  0.0956750169998486,
+                  0.10294073299996853,
+                  0.11364859900004376,
+                  0.10495440900012909
+                ],
+                "median_s": 0.10495440900012909,
+                "p95_s": 0.11364859900004376,
+                "median_ms": 104.95440900012909,
+                "p95_ms": 113.64859900004376
+              },
+              "mrows_per_sec": 9.527946558193378,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/int32_ansi_add.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.002892428999984986,
+                  0.002211330999898564,
+                  0.002073473000109516,
+                  0.002098799999885159,
+                  0.0020664290000240726
+                ],
+                "median_s": 0.002098799999885159,
+                "p95_s": 0.002892428999984986,
+                "median_ms": 2.098799999885159,
+                "p95_ms": 2.892428999984986
+              },
+              "mrows_per_sec": 476.46274063975477
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.011225387999957093,
+                  0.0014075290000619134,
+                  0.0011409530000037194,
+                  0.0010702670001592196,
+                  0.001066908999973748
+                ],
+                "median_s": 0.0011409530000037194,
+                "p95_s": 0.011225387999957093,
+                "median_ms": 1.1409530000037194,
+                "p95_ms": 11.225387999957093
+              },
+              "mrows_per_sec": 876.4602924018257,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 10000000,
+          "data_movement_seconds": 1.9139116839999133,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.046084614999927,
+                  0.024847828000019945,
+                  0.027640450999797395,
+                  0.023628020999922228,
+                  0.023221918999979607
+                ],
+                "median_s": 0.024847828000019945,
+                "p95_s": 0.046084614999927,
+                "median_ms": 24.847828000019945,
+                "p95_ms": 46.084614999927
+              },
+              "mrows_per_sec": 402.4496628032025,
+              "compile_seconds": 0.0,
+              "verify_seconds": 9.097,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.6808331899278575,
+              "speedup_vs_spark_memory": 17.88182186385275,
+              "speedup_vs_spark_parquet": 17.19815989549202,
+              "speedup_vs_duckdb": 0.4937410223587266,
+              "speedup_vs_pyarrow": 0.5332841164184218,
+              "pct_of_c_o3_native": 127.22566711613204
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0401140479998503,
+                  0.016917226000032315,
+                  0.01798291000000063,
+                  0.016565101999958642,
+                  0.016830979999895135
+                ],
+                "median_s": 0.016917226000032315,
+                "p95_s": 0.0401140479998503,
+                "median_ms": 16.917226000032315,
+                "p95_ms": 40.1140479998503
+              },
+              "mrows_per_sec": 591.1134603262318,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.057,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.041402273999892714,
+                  0.019393348999983573,
+                  0.0206333580001683,
+                  0.018734690999963277,
+                  0.019530515000042215
+                ],
+                "median_s": 0.019530515000042215,
+                "p95_s": 0.041402273999892714,
+                "median_ms": 19.530515000042215,
+                "p95_ms": 41.402273999892714
+              },
+              "mrows_per_sec": 512.0192683079983,
+              "compile_seconds": 0.07317583700000796,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.4443244340000092,
+                  0.4152940890000991,
+                  0.4570022999998855,
+                  0.5349954249998063,
+                  0.4087130980001348
+                ],
+                "median_s": 0.4443244340000092,
+                "p95_s": 0.5349954249998063,
+                "median_ms": 444.3244340000092,
+                "p95_ms": 534.9954249998063
+              },
+              "mrows_per_sec": 22.506077169728176
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.532359993,
+                  0.45169664000013654,
+                  0.4253403069999422,
+                  0.40222423899990645,
+                  0.4273369190000267
+                ],
+                "median_s": 0.4273369190000267,
+                "p95_s": 0.532359993,
+                "median_ms": 427.3369190000267,
+                "p95_ms": 532.359993
+              },
+              "mrows_per_sec": 23.400739686615694,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/int32_ansi_add.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.01698606199988717,
+                  0.013130217000025368,
+                  0.01226839200012364,
+                  0.011896922000005361,
+                  0.011772023000048648
+                ],
+                "median_s": 0.01226839200012364,
+                "p95_s": 0.01698606199988717,
+                "median_ms": 12.26839200012364,
+                "p95_ms": 16.98606199988717
+              },
+              "mrows_per_sec": 815.1027453230399
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.04003006300013112,
+                  0.013780946999986554,
+                  0.013086627000120643,
+                  0.013250951999907556,
+                  0.012575104999996256
+                ],
+                "median_s": 0.013250951999907556,
+                "p95_s": 0.04003006300013112,
+                "median_ms": 13.250951999907556,
+                "p95_ms": 40.03006300013112
+              },
+              "mrows_per_sec": 754.6627593300287,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ext06_sub_add",
+      "sql": "SELECT row_id - (growth + 1) AS out FROM t",
+      "description": "2-col INT32 nested sub/add (EXT-06 names)",
+      "canonical_ir": "rattle-spark-ir/1|ansi|in[row_id:int32:1,growth:int32:1]|out[out=arith:sub:ansi(col:0:row_id:int32:1,arith:add:ansi(col:1:growth:int32:1,lit:int32:1:0))]",
+      "compile": {
+        "variant_e_so_seconds": 0.34645078999983525,
+        "variant_a_so_seconds": 0.40806764500007375,
+        "c_o3_seconds": 0.08436917399990307,
+        "variant_e_cache_hit": false,
+        "variant_a_cache_hit": false
+      },
+      "verify": {
+        "variant_e": {
+          "proved": true,
+          "verdict": "cache-hit",
+          "compile_seconds": 0.0,
+          "verify_seconds": 0.0,
+          "cache_hit": true,
+          "theorem_seconds": 4.759,
+          "verdict_seconds": 3.035,
+          "marker": "/agent/repos/rattle-spark/.rattle-cache/a9f3f5ae24772b8de8094ab16b3a65bdb7b1c6c6399ea87abf718c3cddb1f82d/kernel.verdict",
+          "marker_text": "rattle verdict -O3\ntheorem_seconds=4.759\nverdict_seconds=3.035\n"
+        },
+        "variant_a": {
+          "proved": true,
+          "verdict": "cache-hit",
+          "compile_seconds": 0.0,
+          "verify_seconds": 0.0,
+          "cache_hit": true,
+          "theorem_seconds": 2.512,
+          "verdict_seconds": 2.762,
+          "marker": "/agent/repos/rattle-spark/.rattle-cache/7d87758b152c552e26b9b3c06bd1bf93136d61a07c8ba501724820f240c0aa34/kernel.verdict",
+          "marker_text": "rattle verdict -O3\ntheorem_seconds=2.512\nverdict_seconds=2.762\n"
+        },
+        "variant_e_seconds": 7.7940000000000005,
+        "variant_a_seconds": 5.274
+      },
+      "sizes": [
+        {
+          "rows": 100000,
+          "data_movement_seconds": 0.14928964199998518,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0002631780000683648,
+                  0.00026375099992037576,
+                  0.0002639560000261554,
+                  0.00026309400004720374,
+                  0.0003134020000743476
+                ],
+                "median_s": 0.00026375099992037576,
+                "p95_s": 0.0003134020000743476,
+                "median_ms": 0.26375099992037576,
+                "p95_ms": 0.3134020000743476
+              },
+              "mrows_per_sec": 379.14548202732567,
+              "compile_seconds": 0.0,
+              "verify_seconds": 7.7940000000000005,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.5704736664501517,
+              "speedup_vs_spark_memory": 100.1148431968328,
+              "speedup_vs_spark_parquet": 147.79517807306416,
+              "speedup_vs_duckdb": 7.0739674943429325,
+              "speedup_vs_pyarrow": 0.6478345105921743,
+              "pct_of_c_o3_native": 156.54643529472216
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0001516360000550776,
+                  0.00015046299995447043,
+                  0.00014973700012888003,
+                  0.00016586200013080088,
+                  0.00014934000000721426
+                ],
+                "median_s": 0.00015046299995447043,
+                "p95_s": 0.00016586200013080088,
+                "median_ms": 0.15046299995447043,
+                "p95_ms": 0.16586200013080088
+              },
+              "mrows_per_sec": 664.615221218902,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.274,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.00017199099988829403,
+                  0.00016819200004647428,
+                  0.0001689059999989695,
+                  0.00016836899999361776,
+                  0.00016848100017341494
+                ],
+                "median_s": 0.00016848100017341494,
+                "p95_s": 0.00017199099988829403,
+                "median_ms": 0.16848100017341494,
+                "p95_ms": 0.17199099988829403
+              },
+              "mrows_per_sec": 593.5387366947699,
+              "compile_seconds": 0.08436917399990307,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.026405390000036277,
+                  0.03543585600004917,
+                  0.02605071300013151,
+                  0.02783105000003161,
+                  0.024754462999908355
+                ],
+                "median_s": 0.026405390000036277,
+                "p95_s": 0.03543585600004917,
+                "median_ms": 26.405390000036277,
+                "p95_ms": 35.43585600004917
+              },
+              "mrows_per_sec": 3.787105587149541
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.051596219000202836,
+                  0.038981126000180666,
+                  0.04081039799984865,
+                  0.03696351300004608,
+                  0.034654909999972006
+                ],
+                "median_s": 0.038981126000180666,
+                "p95_s": 0.051596219000202836,
+                "median_ms": 38.981126000180666,
+                "p95_ms": 51.59621900020284
+              },
+              "mrows_per_sec": 2.5653440590591594,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/ext06_sub_add.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.0020294820001254266,
+                  0.0018372579997958383,
+                  0.0018657660000371834,
+                  0.0021843029999217833,
+                  0.0014951120001569507
+                ],
+                "median_s": 0.0018657660000371834,
+                "p95_s": 0.0021843029999217833,
+                "median_ms": 1.8657660000371834,
+                "p95_ms": 2.1843029999217833
+              },
+              "mrows_per_sec": 53.59728926243005
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.0002539820000038162,
+                  0.00017086699995161325,
+                  0.00020774800009348837,
+                  0.00015914599998723133,
+                  0.00013151899997865257
+                ],
+                "median_s": 0.00017086699995161325,
+                "p95_s": 0.0002539820000038162,
+                "median_ms": 0.17086699995161325,
+                "p95_ms": 0.2539820000038162
+              },
+              "mrows_per_sec": 585.2505166493141,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 1000000,
+          "data_movement_seconds": 0.309637438999971,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.004277193000007173,
+                  0.002671442000064417,
+                  0.0027361820000351145,
+                  0.0026569419999304955,
+                  0.002649421999876722
+                ],
+                "median_s": 0.002671442000064417,
+                "p95_s": 0.004277193000007173,
+                "median_ms": 2.671442000064417,
+                "p95_ms": 4.277193000007173
+              },
+              "mrows_per_sec": 374.3296691359524,
+              "compile_seconds": 0.0,
+              "verify_seconds": 7.7940000000000005,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.5980298280511239,
+              "speedup_vs_spark_memory": 31.00371409817003,
+              "speedup_vs_spark_parquet": 35.49945085745887,
+              "speedup_vs_duckdb": 0.9763532204840308,
+              "speedup_vs_pyarrow": 0.5612167510771087,
+              "pct_of_c_o3_native": 147.50188280070174
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0030690099999901577,
+                  0.0015397080001093855,
+                  0.0015294300001187366,
+                  0.0017372449999584205,
+                  0.0015976019999470736
+                ],
+                "median_s": 0.0015976019999470736,
+                "p95_s": 0.0030690099999901577,
+                "median_ms": 1.5976019999470736,
+                "p95_ms": 3.0690099999901577
+              },
+              "mrows_per_sec": 625.9381247852273,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.274,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0041070780000609375,
+                  0.0018111240001417173,
+                  0.0018452209999395564,
+                  0.0017637580001519382,
+                  0.0017036419999385544
+                ],
+                "median_s": 0.0018111240001417173,
+                "p95_s": 0.0041070780000609375,
+                "median_ms": 1.8111240001417173,
+                "p95_ms": 4.1070780000609375
+              },
+              "mrows_per_sec": 552.143309857167,
+              "compile_seconds": 0.08436917399990307,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.1137061710001035,
+                  0.0828246239998407,
+                  0.08400330299991765,
+                  0.07379253899989635,
+                  0.07310885499987307
+                ],
+                "median_s": 0.0828246239998407,
+                "p95_s": 0.1137061710001035,
+                "median_ms": 82.8246239998407,
+                "p95_ms": 113.7061710001035
+              },
+              "mrows_per_sec": 12.073704071411461
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.09483472399983839,
+                  0.08596515799990812,
+                  0.08328557499999079,
+                  0.10060223100003896,
+                  0.10775232400010282
+                ],
+                "median_s": 0.09483472399983839,
+                "p95_s": 0.10775232400010282,
+                "median_ms": 94.83472399983839,
+                "p95_ms": 107.75232400010282
+              },
+              "mrows_per_sec": 10.544660835430955,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/ext06_sub_add.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.0032103010000810173,
+                  0.002690454999992653,
+                  0.0025880250000227534,
+                  0.0026082710000991938,
+                  0.002594630999965375
+                ],
+                "median_s": 0.0026082710000991938,
+                "p95_s": 0.0032103010000810173,
+                "median_ms": 2.6082710000991938,
+                "p95_ms": 3.2103010000810173
+              },
+              "mrows_per_sec": 383.3957437559094
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.005963606000022992,
+                  0.0017066219998014276,
+                  0.0014992579999670852,
+                  0.0013639039998452063,
+                  0.0013977230000818963
+                ],
+                "median_s": 0.0014992579999670852,
+                "p95_s": 0.005963606000022992,
+                "median_ms": 1.4992579999670852,
+                "p95_ms": 5.963606000022992
+              },
+              "mrows_per_sec": 666.9966076698968,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 10000000,
+          "data_movement_seconds": 1.6765795609999259,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.05210958800012122,
+                  0.03155836599989925,
+                  0.03107871000020168,
+                  0.030544568999857802,
+                  0.030388770999934422
+                ],
+                "median_s": 0.03107871000020168,
+                "p95_s": 0.05210958800012122,
+                "median_ms": 31.07871000020168,
+                "p95_ms": 52.10958800012122
+              },
+              "mrows_per_sec": 321.76367680431736,
+              "compile_seconds": 0.0,
+              "verify_seconds": 7.7940000000000005,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.6135560967546033,
+              "speedup_vs_spark_memory": 14.05261646951162,
+              "speedup_vs_spark_parquet": 13.409684571765807,
+              "speedup_vs_duckdb": 0.5674787981868701,
+              "speedup_vs_pyarrow": 0.5990090000510458,
+              "pct_of_c_o3_native": 149.9927679058754
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.039868086000069525,
+                  0.018641729000137275,
+                  0.020043443000076877,
+                  0.01826955599995017,
+                  0.019068531999892002
+                ],
+                "median_s": 0.019068531999892002,
+                "p95_s": 0.039868086000069525,
+                "median_ms": 19.068531999892002,
+                "p95_ms": 39.868086000069525
+              },
+              "mrows_per_sec": 524.4242189202943,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.274,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.04172266299997318,
+                  0.02020499400009612,
+                  0.021833431000004566,
+                  0.01974652499984586,
+                  0.02072013900010461
+                ],
+                "median_s": 0.02072013900010461,
+                "p95_s": 0.04172266299997318,
+                "median_ms": 20.72013900010461,
+                "p95_ms": 41.72266299997318
+              },
+              "mrows_per_sec": 482.6222449545108,
+              "compile_seconds": 0.08436917399990307,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.4634479679998549,
+                  0.42329837700003736,
+                  0.427783350000027,
+                  0.5326111509998555,
+                  0.4367371920000096
+                ],
+                "median_s": 0.4367371920000096,
+                "p95_s": 0.5326111509998555,
+                "median_ms": 436.7371920000096,
+                "p95_ms": 532.6111509998555
+              },
+              "mrows_per_sec": 22.89706529046828
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.4876145319999523,
+                  0.4127774959999897,
+                  0.41675569800008816,
+                  0.4032831790000273,
+                  0.575922268000113
+                ],
+                "median_s": 0.41675569800008816,
+                "p95_s": 0.575922268000113,
+                "median_ms": 416.75569800008816,
+                "p95_ms": 575.922268000113
+              },
+              "mrows_per_sec": 23.99487289073102,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/ext06_sub_add.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.021582837000096333,
+                  0.017656693000162704,
+                  0.017562695999913558,
+                  0.01716484799999307,
+                  0.01763650900011271
+                ],
+                "median_s": 0.01763650900011271,
+                "p95_s": 0.021582837000096333,
+                "median_ms": 17.63650900011271,
+                "p95_ms": 21.582837000096333
+              },
+              "mrows_per_sec": 567.0056358622953
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.04724892300009742,
+                  0.02009244300006685,
+                  0.018616427000097246,
+                  0.01757177100012086,
+                  0.01741592500002298
+                ],
+                "median_s": 0.018616427000097246,
+                "p95_s": 0.04724892300009742,
+                "median_ms": 18.616427000097246,
+                "p95_ms": 47.24892300009742
+              },
+              "mrows_per_sec": 537.160003901273,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "g1_case_gt100",
+      "sql": "SELECT CASE WHEN a > 100 THEN a + b ELSE a - b END AS out FROM t",
+      "description": "2-col INT32 CASE",
+      "canonical_ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1]|out[out=case:int32:when(cmp:gt(col:0:a:int32:1,lit:int32:100:0)=>arith:add:ansi(col:0:a:int32:1,col:1:b:int32:1)),else(arith:sub:ansi(col:0:a:int32:1,col:1:b:int32:1))]",
+      "compile": {
+        "variant_e_so_seconds": 0.3296102049998808,
+        "variant_a_so_seconds": 0.3332722459999786,
+        "c_o3_seconds": 0.07798263699987729,
+        "variant_e_cache_hit": false,
+        "variant_a_cache_hit": false
+      },
+      "verify": {
+        "variant_e": {
+          "proved": true,
+          "verdict": "cache-hit",
+          "compile_seconds": 0.0,
+          "verify_seconds": 0.0,
+          "cache_hit": true,
+          "theorem_seconds": 5.336,
+          "verdict_seconds": 2.976,
+          "marker": "/agent/repos/rattle-spark/.rattle-cache/276281c42e0e150cfa63395e7400b0ca4b0000927a32c06188283382a4d2bef0/kernel.verdict",
+          "marker_text": "rattle verdict -O3\ntheorem_seconds=5.336\nverdict_seconds=2.976\n"
+        },
+        "variant_a": {
+          "proved": true,
+          "verdict": "cache-hit",
+          "compile_seconds": 0.0,
+          "verify_seconds": 0.0,
+          "cache_hit": true,
+          "theorem_seconds": 2.407,
+          "verdict_seconds": 2.603,
+          "marker": "/agent/repos/rattle-spark/.rattle-cache/6bb249ad13147c69d79e6047f6451007c484ba0d09db0bc51bb7f976eb8725f0/kernel.verdict",
+          "marker_text": "rattle verdict -O3\ntheorem_seconds=2.407\nverdict_seconds=2.603\n"
+        },
+        "variant_e_seconds": 8.312000000000001,
+        "variant_a_seconds": 5.01
+      },
+      "sizes": [
+        {
+          "rows": 100000,
+          "data_movement_seconds": 0.1289165010000488,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.00041737800006558246,
+                  0.00040127600004780106,
+                  0.00040095800000017334,
+                  0.000389317999861305,
+                  0.00039128299999902083
+                ],
+                "median_s": 0.00040095800000017334,
+                "p95_s": 0.00041737800006558246,
+                "median_ms": 0.40095800000017334,
+                "p95_ms": 0.41737800006558246
+              },
+              "mrows_per_sec": 249.40268057990306,
+              "compile_seconds": 0.0,
+              "verify_seconds": 8.312000000000001,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.4901061956668106,
+              "speedup_vs_spark_memory": 59.644551299502865,
+              "speedup_vs_spark_parquet": 87.94000618508704,
+              "speedup_vs_duckdb": 5.139485931039903,
+              "speedup_vs_pyarrow": 1.0349986777743125,
+              "pct_of_c_o3_native": 171.6121245236873
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0002126669999142905,
+                  0.0005636260000301263,
+                  0.000196512000002258,
+                  0.00018755900009637116,
+                  0.00018496200004847196
+                ],
+                "median_s": 0.000196512000002258,
+                "p95_s": 0.0005636260000301263,
+                "median_ms": 0.196512000002258,
+                "p95_ms": 0.5636260000301263
+              },
+              "mrows_per_sec": 508.8747760892513,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.01,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0002439180000237684,
+                  0.0002468579998549103,
+                  0.00023364200001196878,
+                  0.00022526499992636673,
+                  0.0002253800000744377
+                ],
+                "median_s": 0.00023364200001196878,
+                "p95_s": 0.0002468579998549103,
+                "median_ms": 0.23364200001196878,
+                "p95_ms": 0.2468579998549103
+              },
+              "mrows_per_sec": 428.00523876219734,
+              "compile_seconds": 0.07798263699987729,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.025675268999975742,
+                  0.02780150099988532,
+                  0.02391495999995641,
+                  0.02332935100002942,
+                  0.023309177999863095
+                ],
+                "median_s": 0.02391495999995641,
+                "p95_s": 0.02780150099988532,
+                "median_ms": 23.91495999995641,
+                "p95_ms": 27.80150099988532
+              },
+              "mrows_per_sec": 4.18148305496569
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.03868342100008704,
+                  0.035260248999975374,
+                  0.033088908999843625,
+                  0.03147524199994223,
+                  0.05722639999999046
+                ],
+                "median_s": 0.035260248999975374,
+                "p95_s": 0.05722639999999046,
+                "median_ms": 35.260248999975374,
+                "p95_ms": 57.22639999999046
+              },
+              "mrows_per_sec": 2.8360548446515463,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/g1_case_gt100.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.0023068660000262753,
+                  0.0018975729999510804,
+                  0.002060717999938788,
+                  0.0018153240000629012,
+                  0.0021491689999493246
+                ],
+                "median_s": 0.002060717999938788,
+                "p95_s": 0.0023068660000262753,
+                "median_ms": 2.060717999938788,
+                "p95_ms": 2.3068660000262753
+              },
+              "mrows_per_sec": 48.52677562042473
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.0005760849999205675,
+                  0.00047057399979166803,
+                  0.0004149909998432122,
+                  0.00040427399994769075,
+                  0.00039724700013721304
+                ],
+                "median_s": 0.0004149909998432122,
+                "p95_s": 0.0005760849999205675,
+                "median_ms": 0.4149909998432122,
+                "p95_ms": 0.5760849999205675
+              },
+              "mrows_per_sec": 240.96908134822445,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 1000000,
+          "data_movement_seconds": 0.30558731999985866,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.005670160000136093,
+                  0.0041247999999995955,
+                  0.004074996000099418,
+                  0.004043403999958173,
+                  0.004006117000017184
+                ],
+                "median_s": 0.004074996000099418,
+                "p95_s": 0.005670160000136093,
+                "median_ms": 4.074996000099418,
+                "p95_ms": 5.670160000136093
+              },
+              "mrows_per_sec": 245.39901388261558,
+              "compile_seconds": 0.0,
+              "verify_seconds": 8.312000000000001,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.4658370216532702,
+              "speedup_vs_spark_memory": 19.383035712912253,
+              "speedup_vs_spark_parquet": 23.075517864973918,
+              "speedup_vs_duckdb": 0.8882227123370979,
+              "speedup_vs_pyarrow": 1.0415350100814833,
+              "pct_of_c_o3_native": 175.44348498348882
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0037970710000081453,
+                  0.0018348739999964891,
+                  0.0018982839999353018,
+                  0.0019044739999571902,
+                  0.0018635730000369222
+                ],
+                "median_s": 0.0018982839999353018,
+                "p95_s": 0.0037970710000081453,
+                "median_ms": 1.8982839999353018,
+                "p95_ms": 3.7970710000081453
+              },
+              "mrows_per_sec": 526.7915654528418,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.01,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.00390979700000571,
+                  0.0023226829998748144,
+                  0.0023291629997856944,
+                  0.002269015000138097,
+                  0.002224242000011145
+                ],
+                "median_s": 0.0023226829998748144,
+                "p95_s": 0.00390979700000571,
+                "median_ms": 2.3226829998748144,
+                "p95_ms": 3.9097970000057103
+              },
+              "mrows_per_sec": 430.5365820707763,
+              "compile_seconds": 0.07798263699987729,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.0804594039998392,
+                  0.07550812099998438,
+                  0.07233516900009818,
+                  0.0789857929999016,
+                  0.1018069970000397
+                ],
+                "median_s": 0.0789857929999016,
+                "p95_s": 0.1018069970000397,
+                "median_ms": 78.9857929999016,
+                "p95_ms": 101.8069970000397
+              },
+              "mrows_per_sec": 12.660504655580857
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.09030681500007631,
+                  0.0992940930000259,
+                  0.12383950100002039,
+                  0.09403264299999137,
+                  0.09176753099995949
+                ],
+                "median_s": 0.09403264299999137,
+                "p95_s": 0.12383950100002039,
+                "median_ms": 94.03264299999137,
+                "p95_ms": 123.83950100002039
+              },
+              "mrows_per_sec": 10.634604836110922,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/g1_case_gt100.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.004774940000061179,
+                  0.003711513000098421,
+                  0.00361950399997113,
+                  0.0035833100000672857,
+                  0.003507032000015897
+                ],
+                "median_s": 0.00361950399997113,
+                "p95_s": 0.004774940000061179,
+                "median_ms": 3.61950399997113,
+                "p95_ms": 4.774940000061179
+              },
+              "mrows_per_sec": 276.28094899410974
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.006643543999871326,
+                  0.004365608999933102,
+                  0.004244251000045551,
+                  0.004170568000063213,
+                  0.004192525000007663
+                ],
+                "median_s": 0.004244251000045551,
+                "p95_s": 0.006643543999871326,
+                "median_ms": 4.244251000045551,
+                "p95_ms": 6.643543999871326
+              },
+              "mrows_per_sec": 235.6128325090263,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 10000000,
+          "data_movement_seconds": 1.8160389970000779,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.06983259999992697,
+                  0.04543990700017275,
+                  0.04401998500020454,
+                  0.04486645299994052,
+                  0.04349263599988262
+                ],
+                "median_s": 0.04486645299994052,
+                "p95_s": 0.06983259999992697,
+                "median_ms": 44.86645299994052,
+                "p95_ms": 69.83259999992697
+              },
+              "mrows_per_sec": 222.8836765860064,
+              "compile_seconds": 0.0,
+              "verify_seconds": 8.312000000000001,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.49631298021277753,
+              "speedup_vs_spark_memory": 8.872012035375851,
+              "speedup_vs_spark_parquet": 10.124328994775324,
+              "speedup_vs_duckdb": 0.5494752393319579,
+              "speedup_vs_pyarrow": 1.031813123274352,
+              "pct_of_c_o3_native": 170.9414800513642
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.041285880000032193,
+                  0.02234257100008108,
+                  0.022267802999976993,
+                  0.021516862999988007,
+                  0.02125215000000935
+                ],
+                "median_s": 0.022267802999976993,
+                "p95_s": 0.041285880000032193,
+                "median_ms": 22.267802999976993,
+                "p95_ms": 41.28588000003219
+              },
+              "mrows_per_sec": 449.0788785948184,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.01,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.04688033499996891,
+                  0.02617694700006723,
+                  0.027234989999897152,
+                  0.025977771000043504,
+                  0.026246674000049097
+                ],
+                "median_s": 0.026246674000049097,
+                "p95_s": 0.04688033499996891,
+                "median_ms": 26.246674000049097,
+                "p95_ms": 46.88033499996891
+              },
+              "mrows_per_sec": 381.0006555490152,
+              "compile_seconds": 0.07798263699987729,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.4306404259998544,
+                  0.39598539799999344,
+                  0.44998807599995416,
+                  0.36790485899996384,
+                  0.3980557110000973
+                ],
+                "median_s": 0.3980557110000973,
+                "p95_s": 0.44998807599995416,
+                "median_ms": 398.0557110000973,
+                "p95_ms": 449.98807599995416
+              },
+              "mrows_per_sec": 25.122111613159486
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.5102452419998826,
+                  0.4542427310000221,
+                  0.5406745729999329,
+                  0.44753180399993653,
+                  0.4491322559999844
+                ],
+                "median_s": 0.4542427310000221,
+                "p95_s": 0.5406745729999329,
+                "median_ms": 454.2427310000221,
+                "p95_ms": 540.6745729999329
+              },
+              "mrows_per_sec": 22.014661584093712,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/g1_case_gt100.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.027454046999991988,
+                  0.024653005000118355,
+                  0.024723383000036847,
+                  0.024435200999960216,
+                  0.0245735200001036
+                ],
+                "median_s": 0.024653005000118355,
+                "p95_s": 0.027454046999991988,
+                "median_ms": 24.653005000118355,
+                "p95_ms": 27.454046999991988
+              },
+              "mrows_per_sec": 405.6300641626443
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.07437506800010851,
+                  0.046517148000020825,
+                  0.04629379500011055,
+                  0.04487457599998379,
+                  0.04410459699988678
+                ],
+                "median_s": 0.04629379500011055,
+                "p95_s": 0.07437506800010851,
+                "median_ms": 46.29379500011055,
+                "p95_ms": 74.37506800010851
+              },
+              "mrows_per_sec": 216.0116706780276,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "g1_five_col_compound",
+      "sql": "SELECT CASE WHEN (a + b) < c AND d = e THEN a * 3 ELSE b - a END AS out FROM t",
+      "description": "5-col INT32 compound CASE",
+      "canonical_ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1,c:int32:1,d:int32:1,e:int32:1]|out[out=case:int32:when(and(cmp:lt(arith:add:ansi(col:0:a:int32:1,col:1:b:int32:1),col:2:c:int32:1),cmp:eq(col:3:d:int32:1,col:4:e:int32:1))=>arith:mul:ansi(col:0:a:int32:1,lit:int32:3:0)),else(arith:sub:ansi(col:1:b:int32:1,col:0:a:int32:1))]",
+      "compile": {
+        "variant_e_so_seconds": 0.3362677730001451,
+        "variant_a_so_seconds": 0.326278074000129,
+        "c_o3_seconds": 0.07815664700001435,
+        "variant_e_cache_hit": false,
+        "variant_a_cache_hit": false
+      },
+      "verify": {
+        "variant_e": {
+          "proved": true,
+          "verdict": "cache-hit",
+          "compile_seconds": 0.0,
+          "verify_seconds": 0.0,
+          "cache_hit": true,
+          "theorem_seconds": 8.707,
+          "verdict_seconds": 3.173,
+          "marker": "/agent/repos/rattle-spark/.rattle-cache/a76b7010ca7f0656f4f98263f9ce2c49b567992563e87f78fd9e1e201e915583/kernel.verdict",
+          "marker_text": "rattle verdict -O3\ntheorem_seconds=8.707\nverdict_seconds=3.173\n"
+        },
+        "variant_a": {
+          "proved": true,
+          "verdict": "cache-hit",
+          "compile_seconds": 0.0,
+          "verify_seconds": 0.0,
+          "cache_hit": true,
+          "theorem_seconds": 2.841,
+          "verdict_seconds": 2.68,
+          "marker": "/agent/repos/rattle-spark/.rattle-cache/ae6c4635ac038aec611837244bd4cf9edd0707a0a21e19af93e0d9b5ab8446f3/kernel.verdict",
+          "marker_text": "rattle verdict -O3\ntheorem_seconds=2.841\nverdict_seconds=2.680\n"
+        },
+        "variant_e_seconds": 11.88,
+        "variant_a_seconds": 5.521000000000001
+      },
+      "sizes": [
+        {
+          "rows": 100000,
+          "data_movement_seconds": 0.20055005999984132,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0006277840000166179,
+                  0.0006429580000713031,
+                  0.0006214230002115073,
+                  0.0006071870000141644,
+                  0.0006047540000508889
+                ],
+                "median_s": 0.0006214230002115073,
+                "p95_s": 0.0006429580000713031,
+                "median_ms": 0.6214230002115073,
+                "p95_ms": 0.6429580000713031
+              },
+              "mrows_per_sec": 160.92098291496137,
+              "compile_seconds": 0.0,
+              "verify_seconds": 11.88,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.881426982628487,
+              "speedup_vs_spark_memory": 40.18740373533636,
+              "speedup_vs_spark_parquet": 55.70421755912425,
+              "speedup_vs_duckdb": 4.1317910654291365,
+              "speedup_vs_pyarrow": 0.9061476638396276,
+              "pct_of_c_o3_native": 112.05795641598411
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0005711589999464195,
+                  0.0005644969999138993,
+                  0.0005415840000750904,
+                  0.0005358280000109517,
+                  0.0005477390000123705
+                ],
+                "median_s": 0.0005477390000123705,
+                "p95_s": 0.0005711589999464195,
+                "median_ms": 0.5477390000123705,
+                "p95_ms": 0.5711589999464195
+              },
+              "mrows_per_sec": 182.56870516384907,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.521000000000001,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0006007409999710944,
+                  0.0005545550000078947,
+                  0.0005528470001081587,
+                  0.000718877000053908,
+                  0.0005497749998539803
+                ],
+                "median_s": 0.0005545550000078947,
+                "p95_s": 0.000718877000053908,
+                "median_ms": 0.5545550000078947,
+                "p95_ms": 0.718877000053908
+              },
+              "mrows_per_sec": 180.32476489902064,
+              "compile_seconds": 0.07815664700001435,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.05285280799989778,
+                  0.04581058500002655,
+                  0.024943548000010196,
+                  0.024406866999925114,
+                  0.024973376999923858
+                ],
+                "median_s": 0.024973376999923858,
+                "p95_s": 0.05285280799989778,
+                "median_ms": 24.973376999923858,
+                "p95_ms": 52.85280799989778
+              },
+              "mrows_per_sec": 4.004264221066494
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.05764282299992374,
+                  0.0363365010000507,
+                  0.03461588200002552,
+                  0.0334622830000626,
+                  0.03279695199989874
+                ],
+                "median_s": 0.03461588200002552,
+                "p95_s": 0.05764282299992374,
+                "median_ms": 34.61588200002552,
+                "p95_ms": 57.64282299992374
+              },
+              "mrows_per_sec": 2.888847379359748,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/g1_five_col_compound.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.0027804979999928037,
+                  0.002698608999935459,
+                  0.0025675900001260743,
+                  0.002544755999906556,
+                  0.002246372999934465
+                ],
+                "median_s": 0.0025675900001260743,
+                "p95_s": 0.0027804979999928037,
+                "median_ms": 2.5675900001260743,
+                "p95_ms": 2.7804979999928037
+              },
+              "mrows_per_sec": 38.94702814510485
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.0009034629999860044,
+                  0.0005809849999423022,
+                  0.0005631009998978698,
+                  0.0005032110000229295,
+                  0.0004921990000639198
+                ],
+                "median_s": 0.0005631009998978698,
+                "p95_s": 0.0009034629999860044,
+                "median_ms": 0.5631009998978698,
+                "p95_ms": 0.9034629999860044
+              },
+              "mrows_per_sec": 177.5880348607747,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 1000000,
+          "data_movement_seconds": 0.5841390279999814,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.00959128099998452,
+                  0.00684242100010124,
+                  0.006174312999974063,
+                  0.007686718999821096,
+                  0.006189510000012888
+                ],
+                "median_s": 0.00684242100010124,
+                "p95_s": 0.00959128099998452,
+                "median_ms": 6.84242100010124,
+                "p95_ms": 9.59128099998452
+              },
+              "mrows_per_sec": 146.14710202502945,
+              "compile_seconds": 0.0,
+              "verify_seconds": 11.88,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.8158075920473047,
+              "speedup_vs_spark_memory": 12.383586891077043,
+              "speedup_vs_spark_parquet": 15.66744577663659,
+              "speedup_vs_duckdb": 0.8763520981768477,
+              "speedup_vs_pyarrow": 0.7042383097983382,
+              "pct_of_c_o3_native": 117.17335057785965
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.007205218999843055,
+                  0.005616920999955255,
+                  0.005554712000048312,
+                  0.005582098999866503,
+                  0.0055711699999392295
+                ],
+                "median_s": 0.005582098999866503,
+                "p95_s": 0.007205218999843055,
+                "median_ms": 5.582098999866503,
+                "p95_ms": 7.205218999843055
+              },
+              "mrows_per_sec": 179.1440818272688,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.521000000000001,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.007920137999917642,
+                  0.007390975000134858,
+                  0.00569552100000692,
+                  0.00583957100002408,
+                  0.005638589999989563
+                ],
+                "median_s": 0.00583957100002408,
+                "p95_s": 0.007920137999917642,
+                "median_ms": 5.83957100002408,
+                "p95_ms": 7.9201379999176424
+              },
+              "mrows_per_sec": 171.24545621517,
+              "compile_seconds": 0.07815664700001435,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.08958281100012755,
+                  0.08472150500006137,
+                  0.09046794699997918,
+                  0.08473371500008398,
+                  0.08432301299990286
+                ],
+                "median_s": 0.08473371500008398,
+                "p95_s": 0.09046794699997918,
+                "median_ms": 84.73371500008398,
+                "p95_ms": 90.46794699997918
+              },
+              "mrows_per_sec": 11.80167776190397
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.10720326000000568,
+                  0.09928057999991324,
+                  0.10199184300017805,
+                  0.1347343479999381,
+                  0.14107697800000096
+                ],
+                "median_s": 0.10720326000000568,
+                "p95_s": 0.14107697800000096,
+                "median_ms": 107.20326000000568,
+                "p95_ms": 141.07697800000096
+              },
+              "mrows_per_sec": 9.328074538031279,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/g1_five_col_compound.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.0066953230000308395,
+                  0.006191627000134758,
+                  0.005996370000048046,
+                  0.005838733000018692,
+                  0.00567098999999871
+                ],
+                "median_s": 0.005996370000048046,
+                "p95_s": 0.0066953230000308395,
+                "median_ms": 5.996370000048046,
+                "p95_ms": 6.6953230000308395
+              },
+              "mrows_per_sec": 166.76756103976032
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.006108975999950417,
+                  0.004888101000005918,
+                  0.004818695000039952,
+                  0.004681729999902018,
+                  0.00473901800000931
+                ],
+                "median_s": 0.004818695000039952,
+                "p95_s": 0.006108975999950417,
+                "median_ms": 4.818695000039952,
+                "p95_ms": 6.108975999950417
+              },
+              "mrows_per_sec": 207.5250664322413,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 10000000,
+          "data_movement_seconds": 3.7812580129998423,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.08880715500004044,
+                  0.07128125400004137,
+                  0.06755335700017895,
+                  0.0703986949999944,
+                  0.06650596600002245
+                ],
+                "median_s": 0.0703986949999944,
+                "p95_s": 0.08880715500004044,
+                "median_ms": 70.3986949999944,
+                "p95_ms": 88.80715500004044
+              },
+              "mrows_per_sec": 142.0480876811821,
+              "compile_seconds": 0.0,
+              "verify_seconds": 11.88,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 0.8753634992804897,
+              "speedup_vs_spark_memory": 6.057473451746611,
+              "speedup_vs_spark_parquet": 7.102283444317238,
+              "speedup_vs_duckdb": 0.4321713776092233,
+              "speedup_vs_pyarrow": 1.0620876423920822,
+              "pct_of_c_o3_native": 111.56950810954571
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.08479614299994864,
+                  0.06129592000002049,
+                  0.06162444799997502,
+                  0.060956382000085796,
+                  0.06271440400018946
+                ],
+                "median_s": 0.06162444799997502,
+                "p95_s": 0.08479614299994864,
+                "median_ms": 61.62444799997502,
+                "p95_ms": 84.79614299994864
+              },
+              "mrows_per_sec": 162.2732588209805,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.521000000000001,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.08274434999998448,
+                  0.06165708399998948,
+                  0.06328152300011425,
+                  0.062212650999981634,
+                  0.0630985079999391
+                ],
+                "median_s": 0.0630985079999391,
+                "p95_s": 0.08274434999998448,
+                "median_ms": 63.0985079999391,
+                "p95_ms": 82.74434999998448
+              },
+              "mrows_per_sec": 158.48235270491105,
+              "compile_seconds": 0.07815664700001435,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.5012971419998848,
+                  0.426438226000073,
+                  0.4289857030000803,
+                  0.4133694209999703,
+                  0.4035406300001796
+                ],
+                "median_s": 0.426438226000073,
+                "p95_s": 0.5012971419998848,
+                "median_ms": 426.438226000073,
+                "p95_ms": 501.29714199988484
+              },
+              "mrows_per_sec": 23.450055342830098
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.5292977130000054,
+                  0.4827079560000129,
+                  0.499991485999999,
+                  0.48377795700002935,
+                  0.6314099579999493
+                ],
+                "median_s": 0.499991485999999,
+                "p95_s": 0.6314099579999493,
+                "median_ms": 499.991485999999,
+                "p95_ms": 631.4099579999493
+              },
+              "mrows_per_sec": 20.000340565799196,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/g1_five_col_compound.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.03715917099998478,
+                  0.030951175000154763,
+                  0.030424301000039122,
+                  0.029353281999874525,
+                  0.029396043999895483
+                ],
+                "median_s": 0.030424301000039122,
+                "p95_s": 0.03715917099998478,
+                "median_ms": 30.424301000039122,
+                "p95_ms": 37.15917099998478
+              },
+              "mrows_per_sec": 328.6846261476029
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.09747560400001021,
+                  0.07436155100003816,
+                  0.07476958400002331,
+                  0.07316988100001254,
+                  0.07710398900007931
+                ],
+                "median_s": 0.07476958400002331,
+                "p95_s": 0.09747560400001021,
+                "median_ms": 74.76958400002331,
+                "p95_ms": 97.47560400001021
+              },
+              "mrows_per_sec": 133.74422412189537,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "g1_int64_case_or_not",
+      "sql": "SELECT CASE WHEN NOT (a = b OR c < d) THEN a + c ELSE b - d END AS out FROM t",
+      "description": "4-col INT64 CASE / OR / NOT",
+      "canonical_ir": "rattle-spark-ir/1|ansi|in[a:int64:1,b:int64:1,c:int64:1,d:int64:1]|out[out=case:int64:when(and(not(cmp:eq(col:0:a:int64:1,col:1:b:int64:1)),cmp:ge(col:2:c:int64:1,col:3:d:int64:1))=>arith:add:ansi(col:0:a:int64:1,col:2:c:int64:1)),else(arith:sub:ansi(col:1:b:int64:1,col:3:d:int64:1))]",
+      "compile": {
+        "variant_e_so_seconds": 0.35346623499981433,
+        "variant_a_so_seconds": 0.3447842309999487,
+        "c_o3_seconds": 0.10803762499995173,
+        "variant_e_cache_hit": false,
+        "variant_a_cache_hit": false
+      },
+      "verify": {
+        "variant_e": {
+          "proved": false,
+          "error": "rattle theorem failed on frozen compiler: grind stopped at its own limit on an INT64 SIMD tile_bit / compare goal in proofs/Lib.antt. Variant E static-PIE is not proved for this query. The ctypes .so still executed (unproved-so) and matched Spark bit-identically. Variant A of the same query proved via rattle verdict -O3.",
+          "verdict": "theorem-failed"
+        },
+        "variant_a": {
+          "proved": true,
+          "verdict": "proved-batch-contract",
+          "compile_seconds": 6.0607848280001235,
+          "verify_seconds": 6.0607848280001235,
+          "cache_hit": false,
+          "theorem_seconds": 2.703,
+          "verdict_seconds": 2.736,
+          "marker": "/agent/repos/rattle-spark/.rattle-cache/78c4a137f9c4256e9425947ba646ee8cf0996f8dda65dde73c7715d633a6e646/kernel.verdict",
+          "marker_text": "rattle verdict -O3\ntheorem_seconds=2.703\nverdict_seconds=2.736\n"
+        },
+        "variant_e_seconds": 0.0,
+        "variant_a_seconds": 5.439
+      },
+      "sizes": [
+        {
+          "rows": 100000,
+          "data_movement_seconds": 0.29457194299993716,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0005715039999358851,
+                  0.0005365410002013959,
+                  0.0005353440001272247,
+                  0.0005629620000036084,
+                  0.0005335969999578083
+                ],
+                "median_s": 0.0005365410002013959,
+                "p95_s": 0.0005715039999358851,
+                "median_ms": 0.536541000201396,
+                "p95_ms": 0.5715039999358851
+              },
+              "mrows_per_sec": 186.37904645211458,
+              "compile_seconds": 0.0,
+              "verify_seconds": 0.0,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 1.1165167243883702,
+              "speedup_vs_spark_memory": 66.33777472121822,
+              "speedup_vs_spark_parquet": 73.3119500377694,
+              "speedup_vs_duckdb": 5.631392566189057,
+              "speedup_vs_pyarrow": 1.9737596931303403,
+              "pct_of_c_o3_native": 77.87219779398926
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0006608010000945796,
+                  0.0005983649998597684,
+                  0.0006120289999671513,
+                  0.0005989999999655993,
+                  0.0005990570000449225
+                ],
+                "median_s": 0.0005990570000449225,
+                "p95_s": 0.0006608010000945796,
+                "median_ms": 0.5990570000449225,
+                "p95_ms": 0.6608010000945796
+              },
+              "mrows_per_sec": 166.92902343600213,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.439,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.0007671190001019568,
+                  0.000689001999944594,
+                  0.000782610999976896,
+                  0.0006862699999601318,
+                  0.0006843280000339291
+                ],
+                "median_s": 0.000689001999944594,
+                "p95_s": 0.000782610999976896,
+                "median_ms": 0.689001999944594,
+                "p95_ms": 0.782610999976896
+              },
+              "mrows_per_sec": 145.13745969974178,
+              "compile_seconds": 0.10803762499995173,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.03798476700012543,
+                  0.03559293600005731,
+                  0.04195081900002151,
+                  0.03197984700000234,
+                  0.03071353099994667
+                ],
+                "median_s": 0.03559293600005731,
+                "p95_s": 0.04195081900002151,
+                "median_ms": 35.59293600005731,
+                "p95_ms": 41.95081900002151
+              },
+              "mrows_per_sec": 2.809546253780216
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.04730014400001892,
+                  0.03906076100020073,
+                  0.03806501000008211,
+                  0.03933486699997957,
+                  0.04123235800011571
+                ],
+                "median_s": 0.03933486699997957,
+                "p95_s": 0.04730014400001892,
+                "median_ms": 39.33486699997957,
+                "p95_ms": 47.30014400001892
+              },
+              "mrows_per_sec": 2.5422737542255307,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/g1_int64_case_or_not.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.0030220199998893804,
+                  0.0028060490001280414,
+                  0.0030214729999897827,
+                  0.002491391000148724,
+                  0.0030423680000239983
+                ],
+                "median_s": 0.0030214729999897827,
+                "p95_s": 0.0030423680000239983,
+                "median_ms": 3.0214729999897827,
+                "p95_ms": 3.0423680000239983
+              },
+              "mrows_per_sec": 33.09644004773108
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.0012890600000901031,
+                  0.0010762639999484236,
+                  0.001059002999909353,
+                  0.0010148059998300596,
+                  0.001005974999998216
+                ],
+                "median_s": 0.001059002999909353,
+                "p95_s": 0.0012890600000901031,
+                "median_ms": 1.059002999909353,
+                "p95_ms": 1.2890600000901031
+              },
+              "mrows_per_sec": 94.42843883214651,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 1000000,
+          "data_movement_seconds": 0.6486395330000505,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.009686266000016985,
+                  0.005527191000055609,
+                  0.005463768000026903,
+                  0.005389033000028576,
+                  0.005438536999918142
+                ],
+                "median_s": 0.005463768000026903,
+                "p95_s": 0.009686266000016985,
+                "median_ms": 5.463768000026903,
+                "p95_ms": 9.686266000016985
+              },
+              "mrows_per_sec": 183.0238765619397,
+              "compile_seconds": 0.0,
+              "verify_seconds": 0.0,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 1.1250739416652535,
+              "speedup_vs_spark_memory": 18.047147865617994,
+              "speedup_vs_spark_parquet": 25.868252275615767,
+              "speedup_vs_duckdb": 0.8171542056636586,
+              "speedup_vs_pyarrow": 1.7988364440025546,
+              "pct_of_c_o3_native": 78.59282942321101
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.011066410000012183,
+                  0.006147143000134747,
+                  0.0061915860001136025,
+                  0.006055318000107945,
+                  0.006051036999906501
+                ],
+                "median_s": 0.006147143000134747,
+                "p95_s": 0.011066410000012183,
+                "median_ms": 6.147143000134747,
+                "p95_ms": 11.066410000012183
+              },
+              "mrows_per_sec": 162.67719816800744,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.439,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.012039746000027662,
+                  0.006973044999995182,
+                  0.006951993000029688,
+                  0.006895515999985946,
+                  0.0068932440001390205
+                ],
+                "median_s": 0.006951993000029688,
+                "p95_s": 0.012039746000027662,
+                "median_ms": 6.951993000029688,
+                "p95_ms": 12.039746000027662
+              },
+              "mrows_per_sec": 143.84364311007354,
+              "compile_seconds": 0.10803762499995173,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.1067692750000333,
+                  0.11738681600013479,
+                  0.09860542899991742,
+                  0.09714442300014525,
+                  0.0966566709998915
+                ],
+                "median_s": 0.09860542899991742,
+                "p95_s": 0.11738681600013479,
+                "median_ms": 98.60542899991742,
+                "p95_ms": 117.38681600013479
+              },
+              "mrows_per_sec": 10.141429433878711
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.14133812900013254,
+                  0.15844025399997008,
+                  0.13406900099994346,
+                  0.13619816799996443,
+                  0.15166270300005635
+                ],
+                "median_s": 0.14133812900013254,
+                "p95_s": 0.15844025399997008,
+                "median_ms": 141.33812900013254,
+                "p95_ms": 158.44025399997008
+              },
+              "mrows_per_sec": 7.075231624150496,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/g1_int64_case_or_not.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.005956608000133201,
+                  0.004616626000142787,
+                  0.0044647409999925,
+                  0.004394023000031666,
+                  0.0044070510000437935
+                ],
+                "median_s": 0.0044647409999925,
+                "p95_s": 0.005956608000133201,
+                "median_ms": 4.4647409999925,
+                "p95_ms": 5.956608000133201
+              },
+              "mrows_per_sec": 223.97715791390357
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.017409662999853026,
+                  0.010269020000123419,
+                  0.009828425000023344,
+                  0.00925738400019327,
+                  0.009619544999850405
+                ],
+                "median_s": 0.009828425000023344,
+                "p95_s": 0.017409662999853026,
+                "median_ms": 9.828425000023344,
+                "p95_ms": 17.409662999853026
+              },
+              "mrows_per_sec": 101.74570187976454,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        },
+        {
+          "rows": 10000000,
+          "data_movement_seconds": 4.129964988999973,
+          "engines": {
+            "rattle_variant_e_simd": {
+              "cached_exec": {
+                "samples_s": [
+                  0.10742317399990498,
+                  0.0674159889999828,
+                  0.06746299200017347,
+                  0.06638221699995484,
+                  0.06703074600000036
+                ],
+                "median_s": 0.0674159889999828,
+                "p95_s": 0.10742317399990498,
+                "median_ms": 67.4159889999828,
+                "p95_ms": 107.42317399990498
+              },
+              "mrows_per_sec": 148.33276420527704,
+              "compile_seconds": 0.0,
+              "verify_seconds": 0.0,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image",
+              "note": "proved machine code is the static-PIE from `rattle verdict -O3`; this .so is an unproved-so dlopen/ABI wrapper around eval_tile8",
+              "speedup_vs_variant_a": 1.0897193394276952,
+              "speedup_vs_spark_memory": 7.731412677192339,
+              "speedup_vs_spark_parquet": 9.208536687049637,
+              "speedup_vs_duckdb": 0.5037185763159844,
+              "speedup_vs_pyarrow": 2.3157941656849,
+              "pct_of_c_o3_native": 83.11285377676123
+            },
+            "rattle_variant_a_scalar": {
+              "cached_exec": {
+                "samples_s": [
+                  0.11359581800002161,
+                  0.07329192699990017,
+                  0.07350027500001488,
+                  0.07346450699992602,
+                  0.07331336600009308
+                ],
+                "median_s": 0.07346450699992602,
+                "p95_s": 0.11359581800002161,
+                "median_ms": 73.46450699992602,
+                "p95_ms": 113.59581800002161
+              },
+              "mrows_per_sec": 136.12015391337303,
+              "compile_seconds": 0.0,
+              "verify_seconds": 5.439,
+              "verdict": "unproved-so",
+              "proof_boundary": "rattle link --unproved --image"
+            },
+            "c_o3_march_native": {
+              "cached_exec": {
+                "samples_s": [
+                  0.12055171799988784,
+                  0.08037263799997163,
+                  0.08111379399997531,
+                  0.08062666000000718,
+                  0.08297579800000676
+                ],
+                "median_s": 0.08111379399997531,
+                "p95_s": 0.12055171799988784,
+                "median_ms": 81.11379399997531,
+                "p95_ms": 120.55171799988784
+              },
+              "mrows_per_sec": 123.28359341695993,
+              "compile_seconds": 0.10803762499995173,
+              "compiler": "clang -O3 -march=native"
+            },
+            "pyspark_4_memory": {
+              "toarrow": {
+                "samples_s": [
+                  0.5324252630000501,
+                  0.5212208319999263,
+                  0.5125736529998903,
+                  0.48039451099998587,
+                  0.5505230589999428
+                ],
+                "median_s": 0.5212208319999263,
+                "p95_s": 0.5505230589999428,
+                "median_ms": 521.2208319999263,
+                "p95_ms": 550.5230589999428
+              },
+              "mrows_per_sec": 19.185725869071586
+            },
+            "pyspark_4_parquet": {
+              "toarrow": {
+                "samples_s": [
+                  0.6839711840000291,
+                  0.6084208529998705,
+                  0.6208026080000764,
+                  0.5825112889999673,
+                  0.6220133520000672
+                ],
+                "median_s": 0.6208026080000764,
+                "p95_s": 0.6839711840000291,
+                "median_ms": 620.8026080000764,
+                "p95_ms": 683.9711840000291
+              },
+              "mrows_per_sec": 16.108179751717103,
+              "path": "/agent/repos/rattle-spark/benchmarks/out/g1b/g1_int64_case_or_not.parquet"
+            },
+            "duckdb": {
+              "exec": {
+                "samples_s": [
+                  0.0481912759998977,
+                  0.03420309200009797,
+                  0.03389599399997678,
+                  0.033302440999932514,
+                  0.0339586860000054
+                ],
+                "median_s": 0.0339586860000054,
+                "p95_s": 0.0481912759998977,
+                "median_ms": 33.9586860000054,
+                "p95_ms": 48.1912759998977
+              },
+              "mrows_per_sec": 294.4754693982685
+            },
+            "pyarrow_compute": {
+              "exec": {
+                "samples_s": [
+                  0.2156172410000181,
+                  0.1862323190000552,
+                  0.1526129700000638,
+                  0.15567560799991043,
+                  0.15612155400003758
+                ],
+                "median_s": 0.15612155400003758,
+                "p95_s": 0.2156172410000181,
+                "median_ms": 156.12155400003758,
+                "p95_ms": 215.6172410000181
+              },
+              "mrows_per_sec": 64.05265476666722,
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          },
+          "parity": {
+            "variant_e": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "variant_a": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "c_o3": {
+              "ok": true,
+              "detail": "bit-identical to Spark on valid rows + validity bits"
+            },
+            "duckdb": {
+              "ok": true,
+              "detail": "match Spark"
+            },
+            "pyarrow": {
+              "ok": true,
+              "detail": "match Spark",
+              "overflow_note": "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. This dataset does not overflow, so values should still match."
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
