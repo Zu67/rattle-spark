@@ -68,12 +68,19 @@ default for Python or C.
 |---|---|---|---|---|
 | Widths | `int` → configured `i64`/`i32` | explicit `i32`/`i64` | `int32_t`/`int64_t` | `INT`/`BIGINT` |
 | Overflow | **CHECKED only** (Python ints are unbounded; wrapping would lie) | i32 default **WRAPPING** (`Math.imul` / `x\|0`); explicit **CHECKED** i32/i64; **i64 WRAPPING rejected** | **CHECKED** (signed overflow is UB; never SQL LEGACY wrap) | ANSI trap / LEGACY wrap |
-| NULL | reject dynamic `None` unless `Optional` + `nullable=True` | reject `null`/`undefined` | reject `NULL` | Kleene 3VL when columns are nullable |
+| NULL | reject dynamic `None`, `Optional[T]`, `T \| None`, and `nullable=True` (**F-097**) | reject `null`/`undefined` and `nullable=True` (**F-097**) | reject `NULL` and `nullable=True` (**F-097**) | Kleene 3VL when columns are nullable |
 | Equality | `==` / `!=` same type | **`===` / `!==` only** | `==` / `!=` same width | `=` / `<>` (3VL) |
-| Rejected | `/` `//` `%` float str loops mutation calls untyped params chained cmp | loose `==` `!=` `/` `%` BigInt objects closures loops `++` `--` | pointers arrays unsigned `/` `%` shifts mixed-width side effects loops `NULL` bare `int` | `/` `%` strings floats joins aggs |
+| Rejected | `/` `//` `%` float str loops mutation calls untyped params chained cmp Optional SQL 3VL | loose `==` `!=` `/` `%` BigInt objects closures loops `++` `--` `nullable=True` | pointers arrays unsigned `/` `%` shifts mixed-width side effects loops `NULL` bare `int` `nullable=True` | `/` `%` strings floats joins aggs |
 
 Python `//` is floor division. The shared IR has no division operator; the
 frontend refuses rather than substituting C/SQL truncating division.
+
+**F-097:** `nullable=True` is not a Python/JS/C model. CPython `None == None`
+is `True` and `None + 1` raises `TypeError`. The shared IR's nullable
+columns use SQL 3VL (`NULL == NULL` is NULL, `NULL + 1` is NULL). Those
+frontends raise `SemanticsError` (`sql-3vl-null`) instead of lowering
+Optional/None onto SQL NULL. SQL 3VL remains available only on the SQL
+frontend when the schema marks columns nullable.
 
 JS i32 wrapping was differentially tested against Node. JS checked i32 uses
 a Node **BigInt** oracle (JS `Number` is not an i64/i32-checked model).
@@ -103,12 +110,12 @@ Shared core = `rattle_core/*.py` excluding `rattle_core/frontends/`.
 
 | Unit | Physical LOC | reuse% = 100 × shared / (shared + unit) |
 |---|---:|---:|
-| shared `rattle_core/` | 13913 | — |
-| Python frontend | 472 | 96.72% |
-| JS/TS frontend | 564 | 96.10% |
-| C-like frontend | 514 | 96.44% |
-| SQL subset frontend | 411 | 97.13% |
-| python+js+c | 1550 | **89.98% overall** |
+| shared `rattle_core/` | 13936 | — |
+| Python frontend | 471 | 96.73% |
+| JS/TS frontend | 567 | 96.09% |
+| C-like frontend | 517 | 96.42% |
+| SQL subset frontend | 411 | 97.14% |
+| python+js+c | 1555 | **89.96% overall** |
 
 Re-run `python3 scripts/demo_multilang.py` for the live table if files move.
 

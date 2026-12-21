@@ -8,8 +8,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rattle_core.errors import SemanticsError
 from rattle_core.ir import Project
 from rattle_core.types import OverflowMode
+
+# F-097: experimental frontends must not map None/null onto SQL 3VL.
+F097_FEATURE = "sql-3vl-null"
+F097_REASON = (
+    "F-097: refusing SQL 3-valued NULL in a non-SQL frontend. In CPython, "
+    "`None == None` is True and `None + 1` raises TypeError; rattle_core "
+    "nullable columns propagate SQL NULL (`NULL == NULL` is NULL, "
+    "`NULL + 1` is NULL). `nullable=True`, `Optional[T]`, and `T | None` "
+    "are not a Python/JS/C model. Use the SQL frontend for 3VL."
+)
+
+
+def refuse_sql_three_valued_null(language: str, source: str | None = None) -> SemanticsError:
+    return SemanticsError(language, F097_FEATURE, F097_REASON, source)
 
 
 @dataclass(frozen=True)
@@ -42,6 +57,9 @@ PYTHON_SEMANTICS = LanguageSemantics(
         "calls",
         "untyped-param",
         "dynamic-None",
+        "Optional",
+        "int | None",
+        "nullable=True",
         "chained-comparison",
         "truthy-int",
         "SQL LEGACY wrapping",
@@ -51,8 +69,9 @@ PYTHON_SEMANTICS = LanguageSemantics(
         "Python ints are arbitrary-precision. This frontend lowers them to a "
         "fixed i32/i64 width with CHECKED overflow (trap, never wrap). "
         "Floor division is rejected because it differs from C/SQL truncating "
-        "division. Dynamic None is rejected unless a parameter is explicitly "
-        "Optional and nullable=True is passed."
+        "division. Dynamic None, Optional[T], T | None, and nullable=True are "
+        "rejected (F-097): CPython `None == None` is True and `None + 1` "
+        "raises TypeError, which is not SQL 3VL."
     ),
 )
 
@@ -79,6 +98,7 @@ JS_SEMANTICS = LanguageSemantics(
         "float",
         "coercion",
         "i64 wrapping",
+        "nullable=True",
         "SQL LEGACY wrapping as a silent default",
         "SQL 3-valued NULL",
     ),
@@ -88,7 +108,8 @@ JS_SEMANTICS = LanguageSemantics(
         "i32/i64 is an explicit opt-in (`overflow=CHECKED`): the Node "
         "oracle uses BigInt to detect overflow; JS Number cannot represent "
         "all i64 values. Loose `==`/`!=` are rejected. i64 WRAPPING is "
-        "rejected (JS has no i64 wrap without BigInt)."
+        "rejected (JS has no i64 wrap without BigInt). nullable=True is "
+        "rejected (F-097); JS null/undefined are not SQL 3VL."
     ),
 )
 
@@ -111,13 +132,15 @@ C_SEMANTICS = LanguageSemantics(
         "loops",
         "NULL",
         "bare int",
+        "nullable=True",
         "SQL LEGACY wrapping",
         "SQL 3-valued NULL",
     ),
     notes=(
         "Signed overflow is undefined in C. This frontend defaults to "
         "CHECKED / UB-trapping and refuses SQL LEGACY wrapping. Types must "
-        "be int32_t or int64_t; implicit mixed-width coercions are rejected."
+        "be int32_t or int64_t; implicit mixed-width coercions are rejected. "
+        "nullable=True and NULL are rejected (F-097); C has no SQL 3VL."
     ),
 )
 

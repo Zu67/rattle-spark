@@ -28,7 +28,7 @@ from rattle_core.frontends.ir_build import (
     select,
 )
 from rattle_core.ir import Expr, Project
-from rattle_core.semantics import PYTHON_SEMANTICS, FrontendResult
+from rattle_core.semantics import PYTHON_SEMANTICS, FrontendResult, refuse_sql_three_valued_null
 from rattle_core.types import DataType, Field, OverflowMode, fits_int
 
 LANG = "python"
@@ -58,7 +58,11 @@ def compile_python(
     ``width`` is ``i32`` or ``i64`` and applies to every ``int`` annotation.
     ``overflow`` must be ``CHECKED``; ``LEGACY``/``WRAPPING`` are rejected so
     Python's arbitrary-precision ints are never silently wrapped.
+    ``nullable=True``, ``Optional[T]``, and ``T | None`` are rejected (F-097):
+    they are not CPython ``None`` semantics and must not become SQL 3VL.
     """
+    if nullable:
+        raise refuse_sql_three_valued_null(LANG, "nullable=True")
     if overflow.wraps:
         raise SemanticsError(
             LANG,
@@ -73,12 +77,17 @@ def compile_python(
     dtype = _parse_width(width)
     tree = _parse_module(source)
     fn = _pick_function(tree, func)
-    expr, inputs, ret = _PythonLower(dtype, overflow, nullable, source).compile_function(fn)
+    expr, inputs, ret = _PythonLower(dtype, overflow, source).compile_function(fn)
     if expr.dtype is not ret:
         raise SemanticsError(
             LANG,
             "return-type",
             f"body type {expr.dtype.value} does not match annotation {ret.value}",
+        )
+    if expr.nullable:
+        raise refuse_sql_three_valued_null(
+            LANG,
+            "return annotation is non-null; refusing to widen the body to SQL 3VL",
         )
     proj = project(inputs, expr, overflow)
     return FrontendResult(
@@ -148,12 +157,10 @@ class _PythonLower:
         self,
         int_dtype: DataType,
         overflow: OverflowMode,
-        nullable: bool,
         source: str,
     ) -> None:
         self.int_dtype = int_dtype
         self.overflow = overflow
-        self.allow_nullable = nullable
         self.source = source
         self.env: dict[str, Expr] = {}
         self.assigned: set[str] = set()
@@ -169,12 +176,8 @@ class _PythonLower:
         if fn.returns is None:
             raise SemanticsError(LANG, "untyped-return", "return annotation is required", f"def {fn.name}")
         ret_dtype, ret_null = self._ann_type(fn.returns, "return")
-        if ret_null and not self.allow_nullable:
-            raise SemanticsError(
-                LANG,
-                "nullability",
-                "nullable return requires nullable=True; refusing dynamic None",
-            )
+        if ret_null:
+            raise refuse_sql_three_valued_null(LANG, "return annotation")
         inputs: list[Field] = []
         for index, arg in enumerate(fn.args.args):
             if arg.annotation is None:
@@ -185,16 +188,11 @@ class _PythonLower:
                     arg.arg,
                 )
             dtype, null = self._ann_type(arg.annotation, arg.arg)
-            if null and not self.allow_nullable:
-                raise SemanticsError(
-                    LANG,
-                    "nullability",
-                    f"parameter {arg.arg!r} is Optional but nullable=True was not set",
-                    arg.arg,
-                )
-            field = Field(name=arg.arg, dtype=dtype, nullable=null)
+            if null:
+                raise refuse_sql_three_valued_null(LANG, arg.arg)
+            field = Field(name=arg.arg, dtype=dtype, nullable=False)
             inputs.append(field)
-            self.env[arg.arg] = column(arg.arg, index, dtype, null)
+            self.env[arg.arg] = column(arg.arg, index, dtype, False)
             self.params.add(arg.arg)
         body_expr = self._compile_stmts(fn.body, dict(self.env), set(self.assigned))
         return body_expr, inputs, ret_dtype
@@ -372,8 +370,9 @@ class _PythonLower:
             raise _unsup(
                 "dynamic-None",
                 node,
-                "dynamic None is rejected unless a parameter is explicitly Optional "
-                "and nullable=True (refusing SQL 3-valued NULL substitution)",
+                "dynamic None is rejected. CPython `None == None` is True and "
+                "`None + 1` raises TypeError; SQL 3VL (`NULL == NULL` is NULL, "
+                "`NULL + 1` is NULL) is not a Python model (F-097).",
             )
         if isinstance(value, bool):
             return bool_lit(value)

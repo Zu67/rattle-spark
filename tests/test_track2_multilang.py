@@ -427,6 +427,70 @@ def f(a: int, b: int) -> int:
         self.assertFalse(ir_equivalent(py, sql_null))
 
 
+class F097SqlThreeValuedNullRejectTests(unittest.TestCase):
+    """F-097: non-SQL frontends must not silently use SQL 3VL for None/null."""
+
+    def _reject_sql_3vl(self, fn, *args, **kwargs):
+        with self.assertRaises(SemanticsError) as ctx:
+            fn(*args, **kwargs)
+        self.assertEqual(ctx.exception.feature, "sql-3vl-null")
+        self.assertIn("None == None", ctx.exception.reason)
+        self.assertIn("TypeError", ctx.exception.reason)
+        return ctx.exception
+
+    def test_python_nullable_true_eq(self):
+        src = "def f(a: int, b: int) -> bool:\n    return a == b"
+        self._reject_sql_3vl(compile_python, src, width="i32", nullable=True)
+
+    def test_python_nullable_true_add(self):
+        src = "def f(a: int, b: int) -> int:\n    return a + 1"
+        self._reject_sql_3vl(compile_python, src, width="i32", nullable=True)
+
+    def test_python_nullable_true_plain_int_return(self):
+        src = "def f(a: int, b: int) -> int:\n    return a"
+        self._reject_sql_3vl(compile_python, src, width="i32", nullable=True)
+
+    def test_python_optional_int_eq(self):
+        src = """
+from typing import Optional
+def f(a: Optional[int], b: Optional[int]) -> bool:
+    return a == b
+"""
+        self._reject_sql_3vl(compile_python, src, width="i32")
+
+    def test_python_union_none_add(self):
+        src = """
+def f(a: int | None, b: int | None) -> int:
+    return a + 1
+"""
+        self._reject_sql_3vl(compile_python, src, width="i32")
+
+    def test_python_optional_return_annotation(self):
+        src = """
+from typing import Optional
+def f(a: int, b: int) -> Optional[int]:
+    return a + b
+"""
+        self._reject_sql_3vl(compile_python, src, width="i32")
+
+    def test_js_nullable_true(self):
+        src = "function f(a: i32, b: i32): i32 { return a + b; }"
+        self._reject_sql_3vl(compile_js, src, nullable=True)
+
+    def test_c_nullable_true(self):
+        src = "int32_t f(int32_t a, int32_t b) { return a + b; }"
+        self._reject_sql_3vl(compile_c, src, nullable=True)
+
+    def test_sql_three_valued_null_still_supported(self):
+        eq = compile_sql_project("a = b", (("a", "i32", True), ("b", "i32", True)))
+        self.assertTrue(eq.inputs[0].nullable)
+        self.assertIsNone(eval_project(eq, [(None, None)])[0][0])
+        self.assertIsNone(eval_project(eq, [(None, 1)])[0][0])
+        add = compile_sql_project("a + 1", (("a", "i32", True),))
+        self.assertIsNone(eval_project(add, [(None,)])[0][0])
+        self.assertEqual(eval_project(add, [(2,)])[0][0], 3)
+
+
 class DifferentialTests(unittest.TestCase):
     def test_python_oracle_calculate(self):
         proj = compile_python_project(CALCULATE.python, width="i32")

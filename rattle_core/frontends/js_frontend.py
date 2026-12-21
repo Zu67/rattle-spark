@@ -31,7 +31,7 @@ from rattle_core.frontends.ir_build import (
     select,
 )
 from rattle_core.ir import Expr, Project
-from rattle_core.semantics import JS_SEMANTICS, FrontendResult
+from rattle_core.semantics import JS_SEMANTICS, FrontendResult, refuse_sql_three_valued_null
 from rattle_core.types import DataType, Field, OverflowMode, fits_int
 
 LANG = "javascript"
@@ -53,12 +53,15 @@ def compile_js(
     *,
     overflow: Optional[OverflowMode] = None,
     width: Optional[str] = None,
+    nullable: bool = False,
 ) -> FrontendResult:
     """Lower a typed JS/TS function. ``overflow`` defaults to WRAPPING for i32.
 
     Pass ``OverflowMode.CHECKED`` for safe-int mode (Node oracle uses BigInt).
-    i64 + WRAPPING is rejected.
+    i64 + WRAPPING is rejected. ``nullable=True`` is rejected (F-097).
     """
+    if nullable:
+        raise refuse_sql_three_valued_null(LANG, "nullable=True")
     tokens = _lex(source)
     parser = _JSParser(tokens, source, overflow=overflow, force_width=width)
     expr, inputs, ovf, wname = parser.parse_program()

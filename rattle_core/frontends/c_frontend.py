@@ -28,7 +28,7 @@ from rattle_core.frontends.ir_build import (
     select,
 )
 from rattle_core.ir import Expr, Project
-from rattle_core.semantics import C_SEMANTICS, FrontendResult
+from rattle_core.semantics import C_SEMANTICS, FrontendResult, refuse_sql_three_valued_null
 from rattle_core.types import DataType, Field, OverflowMode, fits_int
 
 LANG = "c-like"
@@ -53,7 +53,10 @@ def compile_c(
     source: str,
     *,
     overflow: OverflowMode = OverflowMode.CHECKED,
+    nullable: bool = False,
 ) -> FrontendResult:
+    if nullable:
+        raise refuse_sql_three_valued_null(LANG, "nullable=True")
     if overflow.wraps:
         raise SemanticsError(
             LANG,
