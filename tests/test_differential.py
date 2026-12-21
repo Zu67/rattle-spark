@@ -132,6 +132,7 @@ class DifferentialTests(unittest.TestCase):
             execute_sql(self.spark, sql, cache=self.cache)
 
     def test_untaken_case_branch_does_not_overflow(self):
+        """Catalyst optimizedPlan folds `CASE WHEN false` to `a` before extraction."""
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
         sql = """
         SELECT CASE
@@ -140,10 +141,33 @@ class DifferentialTests(unittest.TestCase):
         END AS result
         FROM input
         """
+        live = self._spark_rows(sql)
         result = execute_sql(self.spark, sql, cache=self.cache)
-        self.assertEqual(result.backend, "rattle")
-        self.assertTrue(result.optimizations)
-        self.assertEqual(result.rows, self._spark_rows(sql))
+        self.assertEqual(result.backend, "rattle", result.fallback_reason)
+        self.assertEqual(result.optimizations, [])
+        self.assertNotIn("2147483647", result.canonical_ir)
+        self.assertEqual(result.rows, live)
+
+    def test_runtime_untaken_overflow_branch_does_not_overflow(self):
+        """Non-constant CASE: THEN would overflow if taken; a >= 0 skips it."""
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+        _view(
+            self.spark,
+            "nonneg",
+            [(None, 1), (0, 0), (50, 10), (2147483647, 0)],
+            [("a", IntegerType()), ("b", IntegerType())],
+        )
+        sql = """
+        SELECT CASE
+            WHEN a < 0 THEN a + 2147483647
+            ELSE a
+        END AS result
+        FROM nonneg
+        """
+        live = self._spark_rows(sql)
+        result = execute_sql(self.spark, sql, cache=self.cache)
+        self.assertEqual(result.backend, "rattle", result.fallback_reason)
+        self.assertEqual(result.rows, live)
 
     def test_cache_reuse(self):
         self.spark.conf.set("spark.sql.ansi.enabled", "true")

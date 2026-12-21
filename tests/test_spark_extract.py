@@ -11,9 +11,9 @@ except ImportError:  # pragma: no cover - optional Spark
     IntegerType = StructField = StructType = None  # type: ignore[misc, assignment]
 
 from rattle_spark.engine import execute_sql, explain_sql
-from rattle_spark.evaluate import eval_expr
+from rattle_spark.evaluate import eval_expr, eval_project
 from rattle_spark.extract import Unsupported, extract_sql
-from rattle_spark.ir import Arith, CaseWhen, Cast, Literal
+from rattle_spark.ir import Arith, CaseWhen, Cast, Column, Literal
 from rattle_spark.types import OverflowError_, OverflowMode
 
 
@@ -71,6 +71,26 @@ class SparkExtractTests(unittest.TestCase):
         self.assertNotIsInstance(expr, CaseWhen)
         self.assertIsInstance(expr, Arith)
         self.assertEqual(expr.op, "sub")
+
+    def test_catalyst_folds_false_overflow_case_to_column(self):
+        sql = "SELECT CASE WHEN false THEN a + 2147483647 ELSE a END AS result FROM input"
+        extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+        expr = extracted.project.outputs[0][1]
+        self.assertIsInstance(expr, Column)
+        self.assertEqual(expr.name, "a")
+        self.assertNotIn("2147483647", extracted.project.canonical())
+
+    def test_runtime_untaken_overflow_branch_eval_matches_spark(self):
+        rows = [(None, 1), (0, 0), (50, 10), (2147483647, 0)]
+        _int_view(self.spark, "nonneg", rows)
+        sql = "SELECT CASE WHEN a < 0 THEN a + 2147483647 ELSE a END AS result FROM nonneg"
+        extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+        self.assertIsInstance(extracted.project.outputs[0][1], CaseWhen)
+        self.assertEqual(eval_project(extracted.project, rows), [[row[0]] for row in rows])
+        self.assertEqual(
+            eval_project(extracted.project, rows),
+            [[row[0]] for row in self.spark.sql(sql).collect()],
+        )
 
     def test_unsupported_string_falls_back(self):
         self.spark.sql(
