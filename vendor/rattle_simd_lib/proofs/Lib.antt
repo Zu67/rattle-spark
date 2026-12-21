@@ -1,0 +1,1683 @@
+-- Complete formal AnTT proofs for all 25 primitives in rattle_simd_lib (Milestone G1).
+-- Zero axiom / admit / sorry / postulate / unsafe / trusted.
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use leb, ThisTarget, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_simd_lib.crate.assembly as assembly
+from Rattle.rattle_simd_lib.crate.needs use
+    tile_effective_overflow-returns-goal,
+    v_add_i32_wrapping-returns-goal, v_sub_i32_wrapping-returns-goal, v_mul_i32_wrapping-returns-goal,
+    v_add_i32_checked-returns-goal, v_sub_i32_checked-returns-goal, v_mul_i32_checked-returns-goal,
+    v_add_i64_wrapping-returns-goal, v_sub_i64_wrapping-returns-goal, v_mul_i64_wrapping-returns-goal,
+    v_add_i64_checked-returns-goal, v_sub_i64_checked-returns-goal, v_mul_i64_checked-returns-goal,
+    v_cmp_lt_i32-returns-goal, v_cmp_gt_i32-returns-goal, v_cmp_eq_i32-returns-goal,
+    v_cmp_lt_i64-returns-goal, v_cmp_gt_i64-returns-goal, v_cmp_eq_i64-returns-goal,
+    v_select_i32-returns-goal, v_select_i64-returns-goal, v_select_overflow-returns-goal,
+    v_kleene_and-returns-goal, v_kleene_or-returns-goal, v_kleene_not-returns-goal
+from Rattle.rattle_simd_lib.specs use
+    bit_at, eqb_z, fits_i32, fits_i64, kleene_and_val, kleene_and_valid,
+    kleene_or_val, kleene_or_valid, lane_z,
+    tile_effective_overflow_post,
+    v_add_i32_wrapping_post, v_sub_i32_wrapping_post, v_mul_i32_wrapping_post,
+    v_add_i32_checked_post, v_sub_i32_checked_post, v_mul_i32_checked_post,
+    v_add_i64_wrapping_post, v_sub_i64_wrapping_post, v_mul_i64_wrapping_post,
+    v_add_i64_checked_post, v_sub_i64_checked_post, v_mul_i64_checked_post,
+    v_cmp_lt_post, v_cmp_gt_post, v_cmp_eq_post,
+    v_select_post, v_select_overflow_post,
+    v_kleene_and_post, v_kleene_or_post, v_kleene_not_post
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Numbers.Int use wrapped
+from RattleAssembly.Body use
+    AreValid, Argument, Implements, array, passed, shared, signed, unique, unsigned
+from RattleAssembly.Proofs.Filling use
+    fills, get_or-tabulated, is_tabulated, length-tabulated, tabulated, unfilled
+from RattleAssembly.Proofs.Lanes use lane-joined
+from RattleAssembly.Proofs.Masks use has_bit-with_bits, with_bits-lt
+from RattleAssembly.Proofs.Running use begin, within
+from RattleAssembly.State use lane, size32, size64
+from RattleAssembly.Wide use has_bit, with_bits
+from RattleIntegers.Integer use ltb_ℤ, modulo, neg_ℤ
+from RattleIntegers.Proofs.Modulo use modulo-lt, modulo-mul
+from native.Bits use test_bit-div-two-pow,
+    bit_and-le_right, bit_and-two-pow, bit_not_of_lt, bit_or-lt-two-pow, digit_laws,
+    eq_of_test_bit-eq, test_bit, test_bit-bit_and, test_bit-cond, test_bit-mod-two-pow,
+    test_bit-mul-two-pow, test_bit-two-pow-sub-one, test_bit_of_lt-two-pow, two-pow-le-two-pow
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from native.Nat use div-eq_of_lt, mod-eq_of_lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- Shared Helpers
+-- ============================================================================
+
+get_or_of_some {ℓ} : {A : Type ℓ} → (l : List A) → (i : ℕ) → (x d : A)
+    → get_elem? l i ≡ some x → get_or l i d ≡ x
+get_or_of_some [] i x d h = grind only (h)
+get_or_of_some (a ∷ xs) zero x d h = grind only (h)
+get_or_of_some (a ∷ xs) (suc i) x d h = get_or_of_some xs i x d h
+
+by_lane8 : {P : ℕ → Type 0} → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7 → (k : ℕ) → k < 8 → P k
+by_lane8 p0 _ _ _ _ _ _ _ zero _ = p0
+by_lane8 _ p1 _ _ _ _ _ _ (suc zero) _ = p1
+by_lane8 _ _ p2 _ _ _ _ _ (suc (suc zero)) _ = p2
+by_lane8 _ _ _ p3 _ _ _ _ (suc (suc (suc zero))) _ = p3
+by_lane8 _ _ _ _ p4 _ _ _ (suc (suc (suc (suc zero)))) _ = p4
+by_lane8 _ _ _ _ _ p5 _ _ (suc (suc (suc (suc (suc zero))))) _ = p5
+by_lane8 _ _ _ _ _ _ p6 _ (suc (suc (suc (suc (suc (suc zero)))))) _ = p6
+by_lane8 _ _ _ _ _ _ _ p7 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = p7
+by_lane8 _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd (omega h)
+
+abbrev set8 : {A : Type 0} → List A → A → A → A → A → A → A → A → A → List A
+set8 l v0 v1 v2 v3 v4 v5 v6 v7 =
+    set (set (set (set (set (set (set (set l 0 v0) 1 v1) 2 v2) 3 v3) 4 v4) 5 v5) 6 v6) 7 v7
+
+set8_0 : {A : Type 0} → (l : List A) → (v0 v1 v2 v3 v4 v5 v6 v7 d : A) → length l ≡ 8
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 0 d ≡ v0
+set8_0 l v0 v1 v2 v3 v4 v5 v6 v7 d hl =
+    grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+
+set8_1 : {A : Type 0} → (l : List A) → (v0 v1 v2 v3 v4 v5 v6 v7 d : A) → length l ≡ 8
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 1 d ≡ v1
+set8_1 l v0 v1 v2 v3 v4 v5 v6 v7 d hl =
+    grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+
+set8_2 : {A : Type 0} → (l : List A) → (v0 v1 v2 v3 v4 v5 v6 v7 d : A) → length l ≡ 8
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 2 d ≡ v2
+set8_2 l v0 v1 v2 v3 v4 v5 v6 v7 d hl =
+    grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+
+set8_3 : {A : Type 0} → (l : List A) → (v0 v1 v2 v3 v4 v5 v6 v7 d : A) → length l ≡ 8
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 3 d ≡ v3
+set8_3 l v0 v1 v2 v3 v4 v5 v6 v7 d hl =
+    grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+
+set8_4 : {A : Type 0} → (l : List A) → (v0 v1 v2 v3 v4 v5 v6 v7 d : A) → length l ≡ 8
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 4 d ≡ v4
+set8_4 l v0 v1 v2 v3 v4 v5 v6 v7 d hl =
+    grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+
+set8_5 : {A : Type 0} → (l : List A) → (v0 v1 v2 v3 v4 v5 v6 v7 d : A) → length l ≡ 8
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 5 d ≡ v5
+set8_5 l v0 v1 v2 v3 v4 v5 v6 v7 d hl =
+    grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+
+set8_6 : {A : Type 0} → (l : List A) → (v0 v1 v2 v3 v4 v5 v6 v7 d : A) → length l ≡ 8
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 6 d ≡ v6
+set8_6 l v0 v1 v2 v3 v4 v5 v6 v7 d hl =
+    grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+
+set8_7 : {A : Type 0} → (l : List A) → (v0 v1 v2 v3 v4 v5 v6 v7 d : A) → length l ≡ 8
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 7 d ≡ v7
+set8_7 l v0 v1 v2 v3 v4 v5 v6 v7 d hl =
+    grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+
+
+abbrev tab8 : (ℕ → ℤ) → List ℤ
+tab8 f = f 0 ∷ f 1 ∷ f 2 ∷ f 3 ∷ f 4 ∷ f 5 ∷ f 6 ∷ f 7 ∷ []
+
+get_or_tab8 : (f : ℕ → ℤ) (k : ℕ) → k < 8 → get_or (tab8 f) k (pos 0) ≡ f k
+get_or_tab8 f = by_lane8 refl refl refl refl refl refl refl refl
+
+list8_ext : (xs ys : List ℤ) → length xs ≡ 8 → length ys ≡ 8
+    → ((k : ℕ) → k < 8 → get_or xs k (pos 0) ≡ get_or ys k (pos 0))
+    → xs ≡ ys
+list8_ext (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ []) (y0 ∷ y1 ∷ y2 ∷ y3 ∷ y4 ∷ y5 ∷ y6 ∷ y7 ∷ []) _ _ h =
+    rw (h 0 omega, h 1 omega, h 2 omega, h 3 omega, h 4 omega, h 5 omega, h 6 omega, h 7 omega) refl
+list8_ext _ _ hx hy _ = absurd (omega (hx, hy))
+
+abbrev pack8 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → ℕ
+pack8 b0 b1 b2 b3 b4 b5 b6 b7 =
+    bit_or (bit_or (bit_or (bit_or (bit_or (bit_or (bit_or
+      (cond b0 1 0) (cond b1 1 0 * 2)) (cond b2 1 0 * 4)) (cond b3 1 0 * 8))
+      (cond b4 1 0 * 16)) (cond b5 1 0 * 32)) (cond b6 1 0 * 64)) (cond b7 1 0 * 128)
+
+pack8_lt : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → pack8 b0 b1 b2 b3 b4 b5 b6 b7 < 256
+pack8_lt b0 b1 b2 b3 b4 b5 b6 b7 =
+    bit_or-lt-two-pow 8 _ _
+      (bit_or-lt-two-pow 8 _ _
+        (bit_or-lt-two-pow 8 _ _
+          (bit_or-lt-two-pow 8 _ _
+            (bit_or-lt-two-pow 8 _ _
+              (bit_or-lt-two-pow 8 _ _
+                (bit_or-lt-two-pow 8 _ _ (grind_qf) (grind_qf))
+                (grind_qf))
+              (grind_qf))
+            (grind_qf))
+          (grind_qf))
+        (grind_qf))
+      (grind_qf)
+
+pack8_bit_0 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → test_bit (pack8 b0 b1 b2 b3 b4 b5 b6 b7) 0 ≡ b0
+pack8_bit_0 b0 b1 b2 b3 b4 b5 b6 b7 =
+    simp (digit_laws, test_bit-mul-two-pow 1 _ 0, test_bit-mul-two-pow 2 _ 0,
+          test_bit-mul-two-pow 3 _ 0, test_bit-mul-two-pow 4 _ 0,
+          test_bit-mul-two-pow 5 _ 0, test_bit-mul-two-pow 6 _ 0,
+          test_bit-mul-two-pow 7 _ 0, test_bit-cond) grind_qf
+
+pack8_bit_1 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → test_bit (pack8 b0 b1 b2 b3 b4 b5 b6 b7) 1 ≡ b1
+pack8_bit_1 b0 b1 b2 b3 b4 b5 b6 b7 =
+    simp (digit_laws, test_bit-mul-two-pow 1 _ 1, test_bit-mul-two-pow 2 _ 1,
+          test_bit-mul-two-pow 3 _ 1, test_bit-mul-two-pow 4 _ 1,
+          test_bit-mul-two-pow 5 _ 1, test_bit-mul-two-pow 6 _ 1,
+          test_bit-mul-two-pow 7 _ 1, test_bit-cond) grind_qf
+
+pack8_bit_2 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → test_bit (pack8 b0 b1 b2 b3 b4 b5 b6 b7) 2 ≡ b2
+pack8_bit_2 b0 b1 b2 b3 b4 b5 b6 b7 =
+    simp (digit_laws, test_bit-mul-two-pow 1 _ 2, test_bit-mul-two-pow 2 _ 2,
+          test_bit-mul-two-pow 3 _ 2, test_bit-mul-two-pow 4 _ 2,
+          test_bit-mul-two-pow 5 _ 2, test_bit-mul-two-pow 6 _ 2,
+          test_bit-mul-two-pow 7 _ 2, test_bit-cond) grind_qf
+
+pack8_bit_3 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → test_bit (pack8 b0 b1 b2 b3 b4 b5 b6 b7) 3 ≡ b3
+pack8_bit_3 b0 b1 b2 b3 b4 b5 b6 b7 =
+    simp (digit_laws, test_bit-mul-two-pow 1 _ 3, test_bit-mul-two-pow 2 _ 3,
+          test_bit-mul-two-pow 3 _ 3, test_bit-mul-two-pow 4 _ 3,
+          test_bit-mul-two-pow 5 _ 3, test_bit-mul-two-pow 6 _ 3,
+          test_bit-mul-two-pow 7 _ 3, test_bit-cond) grind_qf
+
+pack8_bit_4 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → test_bit (pack8 b0 b1 b2 b3 b4 b5 b6 b7) 4 ≡ b4
+pack8_bit_4 b0 b1 b2 b3 b4 b5 b6 b7 =
+    simp (digit_laws, test_bit-mul-two-pow 1 _ 4, test_bit-mul-two-pow 2 _ 4,
+          test_bit-mul-two-pow 3 _ 4, test_bit-mul-two-pow 4 _ 4,
+          test_bit-mul-two-pow 5 _ 4, test_bit-mul-two-pow 6 _ 4,
+          test_bit-mul-two-pow 7 _ 4, test_bit-cond) grind_qf
+
+pack8_bit_5 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → test_bit (pack8 b0 b1 b2 b3 b4 b5 b6 b7) 5 ≡ b5
+pack8_bit_5 b0 b1 b2 b3 b4 b5 b6 b7 =
+    simp (digit_laws, test_bit-mul-two-pow 1 _ 5, test_bit-mul-two-pow 2 _ 5,
+          test_bit-mul-two-pow 3 _ 5, test_bit-mul-two-pow 4 _ 5,
+          test_bit-mul-two-pow 5 _ 5, test_bit-mul-two-pow 6 _ 5,
+          test_bit-mul-two-pow 7 _ 5, test_bit-cond) grind_qf
+
+pack8_bit_6 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → test_bit (pack8 b0 b1 b2 b3 b4 b5 b6 b7) 6 ≡ b6
+pack8_bit_6 b0 b1 b2 b3 b4 b5 b6 b7 =
+    simp (digit_laws, test_bit-mul-two-pow 1 _ 6, test_bit-mul-two-pow 2 _ 6,
+          test_bit-mul-two-pow 3 _ 6, test_bit-mul-two-pow 4 _ 6,
+          test_bit-mul-two-pow 5 _ 6, test_bit-mul-two-pow 6 _ 6,
+          test_bit-mul-two-pow 7 _ 6, test_bit-cond) grind_qf
+
+pack8_bit_7 : (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) → test_bit (pack8 b0 b1 b2 b3 b4 b5 b6 b7) 7 ≡ b7
+pack8_bit_7 b0 b1 b2 b3 b4 b5 b6 b7 =
+    simp (digit_laws, test_bit-mul-two-pow 1 _ 7, test_bit-mul-two-pow 2 _ 7,
+          test_bit-mul-two-pow 3 _ 7, test_bit-mul-two-pow 4 _ 7,
+          test_bit-mul-two-pow 5 _ 7, test_bit-mul-two-pow 6 _ 7,
+          test_bit-mul-two-pow 7 _ 7, test_bit-cond) grind_qf
+
+
+bit_not8_law : (x k : ℕ) → x < 256 → k < 8 → test_bit (255 - x) k ≡ not (test_bit x k)
+bit_not8_law x k hx hk =
+    rw (sym (bit_not_of_lt 8 x hx)) (simp digit_laws grind_qf)
+
+test_bit_255 : (k : ℕ) → test_bit 255 k ≡ ltb k 8
+test_bit_255 k = test_bit-two-pow-sub-one 8 k
+
+has_bit_eq_test_bit : (m k : ℕ) → has_bit m k ≡ test_bit m k
+unfolding test_bit
+has_bit_eq_test_bit m k = refl
+
+test_bit-with_bits : (n : ℕ) (f : ℕ → Bool) (i : ℕ)
+    → test_bit (with_bits n f) i ≡ cond (ltb i n) (f i) false
+unfolding test_bit
+test_bit-with_bits n f i =
+    grind (has_bit-with_bits n f i, with_bits-lt n f, div-eq_of_lt, two-pow-le-two-pow n i)
+
+zero_add_n : (k : ℕ) → 0 + k ≡ k
+zero_add_n k = omega
+
+modulo_mod_id : (x : ℤ) (n : ℕ) → 0 < n → modulo x n % n ≡ modulo x n
+modulo_mod_id x n hn = mod-eq_of_lt (modulo-lt n hn x)
+
+test_bit_of_low8 : (r m k : ℕ) → r % 2 ^ 8 ≡ m → k < 8 → test_bit r k ≡ test_bit m k
+test_bit_of_low8 r m k h hk = rw (sym h, test_bit-mod-two-pow 8 r k) (grind_qf only (hk))
+
+has_bit_of_low8 : (r m k : ℕ) → r % 2 ^ 8 ≡ m → k < 8 → has_bit r k ≡ test_bit m k
+has_bit_of_low8 r m k h hk = has_bit_eq_test_bit r k ∙ test_bit_of_low8 r m k h hk
+
+sext32_mod64 : (x : ℤ) → fits_i64 x ≡ true
+    → cond (leb (2 ^ 31) (modulo x (2 ^ 64) % 2 ^ 32))
+        (modulo x (2 ^ 64) % 2 ^ 32 + 18446744069414584320)
+        (modulo x (2 ^ 64) % 2 ^ 32)
+      ≡ modulo (wrapped 32 x) (2 ^ 64)
+sext32_mod64 x hx = grind_qf only (hx)
+
+ltb_cases : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+ltb_cases a b = grind
+
+-- ============================================================================
+-- Two's-complement signed overflow laws (32-bit and 64-bit)
+-- ============================================================================
+
+msb_eq_test_bit : (w x : ℕ) → 0 < w → x < 2 ^ w → leb (2 ^ (w - 1)) x ≡ test_bit x (w - 1)
+unfolding test_bit
+msb_eq_test_bit w x hw hx = grind (two-pow-le-two-pow (w - 1) w)
+
+signed_add32_ovf : (a b : ℤ)
+    → fits_i32 a ≡ true → fits_i32 b ≡ true
+    → leb (2 ^ 31)
+        (bit_and
+          (bit_xor (modulo a (2 ^ 32) % 2 ^ 32) ((modulo a (2 ^ 32) % 2 ^ 32 + modulo b (2 ^ 32) % 2 ^ 32) % 2 ^ 32) % 2 ^ 32)
+          (bit_xor (modulo b (2 ^ 32) % 2 ^ 32) ((modulo a (2 ^ 32) % 2 ^ 32 + modulo b (2 ^ 32) % 2 ^ 32) % 2 ^ 32) % 2 ^ 32) % 2 ^ 32)
+      ≡ not (fits_i32 (a +ℤ b))
+signed_add32_ovf a b ha hb =
+    rw (msb_eq_test_bit 32 _ omega (grind default_tactic))
+      (simp (digit_laws, test_bit-mod-two-pow) (unfold test_bit in grind_qf only (ha, hb)))
+
+signed_sub32_ovf : (a b : ℤ)
+    → fits_i32 a ≡ true → fits_i32 b ≡ true
+    → leb (2 ^ 31)
+        (bit_and
+          (bit_xor (modulo a (2 ^ 32) % 2 ^ 32) (modulo b (2 ^ 32) % 2 ^ 32) % 2 ^ 32)
+          (bit_xor (modulo a (2 ^ 32) % 2 ^ 32) ((modulo a (2 ^ 32) % 2 ^ 32 + 2 ^ 32 - modulo b (2 ^ 32) % 2 ^ 32) % 2 ^ 32) % 2 ^ 32) % 2 ^ 32)
+      ≡ not (fits_i32 (a -ℤ b))
+signed_sub32_ovf a b ha hb =
+    rw (msb_eq_test_bit 32 _ omega (grind default_tactic))
+      (simp (digit_laws, test_bit-mod-two-pow) (unfold test_bit in grind_qf only (ha, hb)))
+
+signed_add64_ovf : (a b : ℤ)
+    → fits_i64 a ≡ true → fits_i64 b ≡ true
+    → leb (2 ^ 63)
+        (bit_and
+          (bit_xor (modulo a (2 ^ 64) % 2 ^ 64) ((modulo a (2 ^ 64) % 2 ^ 64 + modulo b (2 ^ 64) % 2 ^ 64) % 2 ^ 64) % 2 ^ 64)
+          (bit_xor (modulo b (2 ^ 64) % 2 ^ 64) ((modulo a (2 ^ 64) % 2 ^ 64 + modulo b (2 ^ 64) % 2 ^ 64) % 2 ^ 64) % 2 ^ 64) % 2 ^ 64)
+      ≡ not (fits_i64 (a +ℤ b))
+signed_add64_ovf a b ha hb =
+    rw (msb_eq_test_bit 64 _ omega (grind default_tactic))
+      (simp (digit_laws, test_bit-mod-two-pow) (unfold test_bit in grind_qf only (ha, hb)))
+
+signed_sub64_ovf : (a b : ℤ)
+    → fits_i64 a ≡ true → fits_i64 b ≡ true
+    → leb (2 ^ 63)
+        (bit_and
+          (bit_xor (modulo a (2 ^ 64) % 2 ^ 64) (modulo b (2 ^ 64) % 2 ^ 64) % 2 ^ 64)
+          (bit_xor (modulo a (2 ^ 64) % 2 ^ 64) ((modulo a (2 ^ 64) % 2 ^ 64 + 2 ^ 64 - modulo b (2 ^ 64) % 2 ^ 64) % 2 ^ 64) % 2 ^ 64) % 2 ^ 64)
+      ≡ not (fits_i64 (a -ℤ b))
+signed_sub64_ovf a b ha hb =
+    rw (msb_eq_test_bit 64 _ omega (grind default_tactic))
+      (simp (digit_laws, test_bit-mod-two-pow) (unfold test_bit in grind_qf only (ha, hb)))
+
+-- Sign-extension of 32-bit two's-complement word to 64-bit matches modulo x (2^64)
+sext32_eq : (x : ℤ) → fits_i32 x ≡ true
+    → cond (leb (2 ^ 31) (modulo x (2 ^ 32) % 2 ^ 32))
+        (modulo x (2 ^ 32) % 2 ^ 32 + 18446744069414584320)
+        (modulo x (2 ^ 32) % 2 ^ 32)
+      ≡ modulo x (2 ^ 64)
+sext32_eq x hx = grind_qf only (hx)
+
+-- Product of two i32 values fits in signed i64: [-2^62, 2^62] subset [-2^63, 2^63 - 1]
+mul_i32_fits_i64 : (a b : ℤ) → fits_i32 a ≡ true → fits_i32 b ≡ true → fits_i64 (a *ℤ b) ≡ true
+mul_i32_fits_i64 a b ha hb = grind only (ha, hb)
+
+-- ============================================================================
+-- Group 7 & Group 6 pure-Rattle bitmask functions (5)
+-- ============================================================================
+
+pub tile_effective_overflow-returns {𝓁} : tile_effective_overflow-returns-goal {𝓁}
+tile_effective_overflow-returns = λ way.
+    unfold tile_effective_overflow_post in
+      (grind default_tactic, λ k hk. simp digit_laws refl)
+
+pub v_select_overflow-returns {𝓁} : v_select_overflow-returns-goal {𝓁}
+v_select_overflow-returns = λ way.
+    unfold v_select_overflow_post in
+      (grind default_tactic, λ k hk. simp (digit_laws, bit_not8_law way.args.cond_mask k omega hk) grind_qf)
+
+pub v_kleene_not-returns {𝓁} : v_kleene_not-returns-goal {𝓁}
+v_kleene_not-returns = λ way.
+    unfold v_kleene_not_post in
+      (omega, omega,
+       λ k hk. bit_not8_law way.args.a_bits k omega hk,
+       λ _ _. refl)
+
+pub v_kleene_and-returns {𝓁} : v_kleene_and-returns-goal {𝓁}
+v_kleene_and-returns = λ way.
+    unfold v_kleene_and_post in
+      (grind default_tactic, grind default_tactic,
+       λ k hk. simp (way.bits.is, digit_laws) refl,
+       λ k hk. simp (way.valid.is, digit_laws, bit_not8_law way.args.a_bits k omega hk, bit_not8_law way.args.b_bits k omega hk) grind_qf)
+
+pub v_kleene_or-returns {𝓁} : v_kleene_or-returns-goal {𝓁}
+v_kleene_or-returns = λ way.
+    unfold v_kleene_or_post in
+      (grind default_tactic, grind default_tactic,
+       λ k hk. simp (way.bits.is, digit_laws) refl,
+       λ k hk. simp (way.valid.is, digit_laws) grind_qf)
+
+-- ============================================================================
+-- Group 1 & 3: Wrapping Arithmetic (6 asm fn primitives)
+-- ============================================================================
+
+pub v_add_i32_wrapping-returns {𝓁} : v_add_i32_wrapping-returns-goal {𝓁}
+v_add_i32_wrapping-returns = λ way.
+    unfold v_add_i32_wrapping_post in
+      by_lane8
+        (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+           way.wrapping_add-out.ensures.value)
+        (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+           way.wrapping_add-out-2.ensures.value)
+        (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+           way.wrapping_add-out-3.ensures.value)
+        (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+           way.wrapping_add-out-4.ensures.value)
+        (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+           way.wrapping_add-out-5.ensures.value)
+        (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+           way.wrapping_add-out-6.ensures.value)
+        (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+           way.wrapping_add-out-7.ensures.value)
+        (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+           way.wrapping_add-out-8.ensures.value)
+
+pub v_add_i32_wrapping-asm-by_hand {𝓁} : assembly.v_add_i32_wrapping {𝓁}
+unfolding v_add_i32_wrapping_post
+v_add_i32_wrapping-asm-by_hand _ out a b valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 32 (get_or a.now k (pos 0) +ℤ get_or b.now k (pos 0)) in
+    record {
+      result = tt;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (tt, ((refl,
+            λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed = λ k hk. get_or_tab8 wanted k hk;
+      is_only = λ _ others fit each.
+          let same = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. each k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          (refl, λ i. (same i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl, tt,
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 32)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_sub_i32_wrapping-returns {𝓁} : v_sub_i32_wrapping-returns-goal {𝓁}
+v_sub_i32_wrapping-returns = λ way.
+    unfold v_sub_i32_wrapping_post in
+      by_lane8
+        (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+           way.wrapping_sub-out.ensures.value)
+        (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+           way.wrapping_sub-out-2.ensures.value)
+        (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+           way.wrapping_sub-out-3.ensures.value)
+        (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+           way.wrapping_sub-out-4.ensures.value)
+        (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+           way.wrapping_sub-out-5.ensures.value)
+        (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+           way.wrapping_sub-out-6.ensures.value)
+        (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+           way.wrapping_sub-out-7.ensures.value)
+        (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+           way.wrapping_sub-out-8.ensures.value)
+
+pub v_sub_i32_wrapping-asm-by_hand {𝓁} : assembly.v_sub_i32_wrapping {𝓁}
+unfolding v_sub_i32_wrapping_post
+v_sub_i32_wrapping-asm-by_hand _ out a b valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 32 (get_or a.now k (pos 0) -ℤ get_or b.now k (pos 0)) in
+    record {
+      result = tt;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (tt, ((refl,
+            λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed = λ k hk. get_or_tab8 wanted k hk;
+      is_only = λ _ others fit each.
+          let same = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. each k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          (refl, λ i. (same i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl, tt,
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 32)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_mul_i32_wrapping-returns {𝓁} : v_mul_i32_wrapping-returns-goal {𝓁}
+v_mul_i32_wrapping-returns = λ way.
+    unfold v_mul_i32_wrapping_post in
+      by_lane8
+        (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+           way.wrapping_mul-out.ensures.value)
+        (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+           way.wrapping_mul-out-2.ensures.value)
+        (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+           way.wrapping_mul-out-3.ensures.value)
+        (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+           way.wrapping_mul-out-4.ensures.value)
+        (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+           way.wrapping_mul-out-5.ensures.value)
+        (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+           way.wrapping_mul-out-6.ensures.value)
+        (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+           way.wrapping_mul-out-7.ensures.value)
+        (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+           way.wrapping_mul-out-8.ensures.value)
+
+pub v_mul_i32_wrapping-asm-by_hand {𝓁} : assembly.v_mul_i32_wrapping {𝓁}
+unfolding v_mul_i32_wrapping_post
+v_mul_i32_wrapping-asm-by_hand _ out a b valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 32 (get_or a.now k (pos 0) *ℤ get_or b.now k (pos 0)) in
+    record {
+      result = tt;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (tt, ((refl,
+            λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed = λ k hk. get_or_tab8 wanted k hk;
+      is_only = λ _ others fit each.
+          let same = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. each k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          (refl, λ i. (same i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl, tt,
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 32)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk, modulo-mul (2 ^ 32) omega (get_or a.now k (pos 0)) (get_or b.now k (pos 0))))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_add_i64_wrapping-returns {𝓁} : v_add_i64_wrapping-returns-goal {𝓁}
+v_add_i64_wrapping-returns = λ way.
+    unfold v_add_i64_wrapping_post in
+      by_lane8
+        (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+           way.wrapping_add-out.ensures.value)
+        (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+           way.wrapping_add-out-2.ensures.value)
+        (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+           way.wrapping_add-out-3.ensures.value)
+        (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+           way.wrapping_add-out-4.ensures.value)
+        (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+           way.wrapping_add-out-5.ensures.value)
+        (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+           way.wrapping_add-out-6.ensures.value)
+        (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+           way.wrapping_add-out-7.ensures.value)
+        (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+           way.wrapping_add-out-8.ensures.value)
+
+pub v_add_i64_wrapping-asm-by_hand {𝓁} : assembly.v_add_i64_wrapping {𝓁}
+unfolding v_add_i64_wrapping_post
+v_add_i64_wrapping-asm-by_hand _ out a b valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 64 (get_or a.now k (pos 0) +ℤ get_or b.now k (pos 0)) in
+    record {
+      result = tt;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (tt, ((refl,
+            λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed = λ k hk. get_or_tab8 wanted k hk;
+      is_only = λ _ others fit each.
+          let same = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. each k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          (refl, λ i. (same i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl, tt,
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 64)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_sub_i64_wrapping-returns {𝓁} : v_sub_i64_wrapping-returns-goal {𝓁}
+v_sub_i64_wrapping-returns = λ way.
+    unfold v_sub_i64_wrapping_post in
+      by_lane8
+        (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+           way.wrapping_sub-out.ensures.value)
+        (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+           way.wrapping_sub-out-2.ensures.value)
+        (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+           way.wrapping_sub-out-3.ensures.value)
+        (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+           way.wrapping_sub-out-4.ensures.value)
+        (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+           way.wrapping_sub-out-5.ensures.value)
+        (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+           way.wrapping_sub-out-6.ensures.value)
+        (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+           way.wrapping_sub-out-7.ensures.value)
+        (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+           way.wrapping_sub-out-8.ensures.value)
+
+pub v_sub_i64_wrapping-asm-by_hand {𝓁} : assembly.v_sub_i64_wrapping {𝓁}
+unfolding v_sub_i64_wrapping_post
+v_sub_i64_wrapping-asm-by_hand _ out a b valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 64 (get_or a.now k (pos 0) -ℤ get_or b.now k (pos 0)) in
+    record {
+      result = tt;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (tt, ((refl,
+            λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed = λ k hk. get_or_tab8 wanted k hk;
+      is_only = λ _ others fit each.
+          let same = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. each k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          (refl, λ i. (same i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl, tt,
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 64)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_mul_i64_wrapping-returns {𝓁} : v_mul_i64_wrapping-returns-goal {𝓁}
+v_mul_i64_wrapping-returns = λ way.
+    unfold v_mul_i64_wrapping_post in
+      by_lane8
+        (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+           way.wrapping_mul-out.ensures.value)
+        (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+           way.wrapping_mul-out-2.ensures.value)
+        (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+           way.wrapping_mul-out-3.ensures.value)
+        (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+           way.wrapping_mul-out-4.ensures.value)
+        (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+           way.wrapping_mul-out-5.ensures.value)
+        (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+           way.wrapping_mul-out-6.ensures.value)
+        (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+           way.wrapping_mul-out-7.ensures.value)
+        (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+           way.wrapping_mul-out-8.ensures.value)
+
+pub v_mul_i64_wrapping-asm-by_hand {𝓁} : assembly.v_mul_i64_wrapping {𝓁}
+unfolding v_mul_i64_wrapping_post
+v_mul_i64_wrapping-asm-by_hand _ out a b valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 64 (get_or a.now k (pos 0) *ℤ get_or b.now k (pos 0)) in
+    record {
+      result = tt;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (tt, ((refl,
+            λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed = λ k hk. get_or_tab8 wanted k hk;
+      is_only = λ _ others fit each.
+          let same = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. each k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          (refl, λ i. (same i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl, tt,
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 64)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk, modulo-mul (2 ^ 64) omega (get_or a.now k (pos 0)) (get_or b.now k (pos 0))))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+-- ============================================================================
+-- Group 5: Signed Comparisons (4 asm fn + 2 gt wrappers)
+-- ============================================================================
+
+pub v_cmp_lt_i32-returns {𝓁} : v_cmp_lt_i32-returns-goal {𝓁}
+v_cmp_lt_i32-returns = λ way.
+    unfold v_cmp_lt_post in
+      (pack8_lt _ _ _ _ _ _ _ _,
+       by_lane8
+         (rw (pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            grind_qf)
+         (rw (pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            grind_qf)
+         (rw (pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            grind_qf)
+         (rw (pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            grind_qf)
+         (rw (pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            grind_qf)
+         (rw (pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            grind_qf)
+         (rw (pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            grind_qf)
+         (rw (pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            grind_qf))
+
+pub v_cmp_lt_i32-asm-by_hand {𝓁} : assembly.v_cmp_lt_i32 {𝓁}
+unfolding v_cmp_lt_post
+v_cmp_lt_i32-asm-by_hand _ a b valid _ =
+    let f : ℕ → Bool = λ k. ltb_ℤ (get_or a.now k (pos 0)) (get_or b.now k (pos 0)) in
+    let res : ℕ = with_bits 8 f in
+    record {
+      result = res;
+      left = tt;
+      is_valid = (with_bits-lt 8 f, tt);
+      is_allowed = (with_bits-lt 8 f, λ k hk. rw (test_bit-with_bits 8 f k) grind_qf);
+      is_only = λ other _ fit allowed.
+          (eq_of_test_bit-eq other res λ k.
+              rw (test_bit-with_bits 8 f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ rw (allowed.1 k hk) (grind_qf only (hk))
+                | inr hge ↦ rw (test_bit_of_lt-two-pow 8 other k fit.0 hge) (grind_qf only (hge))
+                ]),
+           refl);
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 0 0 omega (within 1 0 omega (
+            refl,
+            eq_of_test_bit-eq _ res λ k.
+              rw (test_bit-with_bits 8 f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ simp (digit_laws, test_bit-mod-two-pow, test_bit_255, test_bit-with_bits, lane-joined, zero_add_n)
+                      (grind_qf only (valid.0.1 k hk, valid.1.0.1 k hk, hk))
+                | inr hge ↦ simp (digit_laws, test_bit-mod-two-pow) (grind_qf only (hge))
+                ]),
+            tt));
+    }
+
+
+pub v_cmp_eq_i32-returns {𝓁} : v_cmp_eq_i32-returns-goal {𝓁}
+v_cmp_eq_i32-returns = λ way.
+    unfold v_cmp_eq_post in
+      (pack8_lt _ _ _ _ _ _ _ _,
+       by_lane8
+         (rw (pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            grind_qf)
+         (rw (pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            grind_qf)
+         (rw (pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            grind_qf)
+         (rw (pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            grind_qf)
+         (rw (pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            grind_qf)
+         (rw (pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            grind_qf)
+         (rw (pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            grind_qf)
+         (rw (pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            grind_qf))
+
+pub v_cmp_eq_i32-asm-by_hand {𝓁} : assembly.v_cmp_eq_i32 {𝓁}
+unfolding v_cmp_eq_post
+v_cmp_eq_i32-asm-by_hand _ a b valid _ =
+    let f : ℕ → Bool = λ k. eqb_z (get_or a.now k (pos 0)) (get_or b.now k (pos 0)) in
+    let res : ℕ = with_bits 8 f in
+    record {
+      result = res;
+      left = tt;
+      is_valid = (with_bits-lt 8 f, tt);
+      is_allowed = (with_bits-lt 8 f, λ k hk. rw (test_bit-with_bits 8 f k) grind_qf);
+      is_only = λ other _ fit allowed.
+          (eq_of_test_bit-eq other res λ k.
+              rw (test_bit-with_bits 8 f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ rw (allowed.1 k hk) (grind_qf only (hk))
+                | inr hge ↦ rw (test_bit_of_lt-two-pow 8 other k fit.0 hge) (grind_qf only (hge))
+                ]),
+           refl);
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 0 0 omega (within 1 0 omega (
+            refl,
+            eq_of_test_bit-eq _ res λ k.
+              rw (test_bit-with_bits 8 f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ simp (digit_laws, test_bit-mod-two-pow, test_bit_255, test_bit-with_bits, lane-joined, zero_add_n)
+                      (grind_qf only (valid.0.1 k hk, valid.1.0.1 k hk, hk))
+                | inr hge ↦ simp (digit_laws, test_bit-mod-two-pow) (grind_qf only (hge))
+                ]),
+            tt));
+    }
+
+
+pub v_cmp_lt_i64-returns {𝓁} : v_cmp_lt_i64-returns-goal {𝓁}
+v_cmp_lt_i64-returns = λ way.
+    unfold v_cmp_lt_post in
+      (pack8_lt _ _ _ _ _ _ _ _,
+       by_lane8
+         (rw (pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            grind_qf)
+         (rw (pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            grind_qf)
+         (rw (pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            grind_qf)
+         (rw (pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            grind_qf)
+         (rw (pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            grind_qf)
+         (rw (pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            grind_qf)
+         (rw (pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            grind_qf)
+         (rw (pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            grind_qf))
+
+pub v_cmp_lt_i64-asm-by_hand {𝓁} : assembly.v_cmp_lt_i64 {𝓁}
+unfolding v_cmp_lt_post
+v_cmp_lt_i64-asm-by_hand _ a b valid _ =
+    let f : ℕ → Bool = λ k. ltb_ℤ (get_or a.now k (pos 0)) (get_or b.now k (pos 0)) in
+    let res : ℕ = with_bits 8 f in
+    record {
+      result = res;
+      left = tt;
+      is_valid = (with_bits-lt 8 f, tt);
+      is_allowed = (with_bits-lt 8 f, λ k hk. rw (test_bit-with_bits 8 f k) grind_qf);
+      is_only = λ other _ fit allowed.
+          (eq_of_test_bit-eq other res λ k.
+              rw (test_bit-with_bits 8 f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ rw (allowed.1 k hk) (grind_qf only (hk))
+                | inr hge ↦ rw (test_bit_of_lt-two-pow 8 other k fit.0 hge) (grind_qf only (hge))
+                ]),
+           refl);
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 0 0 omega (within 1 0 omega (
+            refl,
+            eq_of_test_bit-eq _ res λ k.
+              rw (test_bit-with_bits 8 f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ simp (digit_laws, test_bit-mod-two-pow, test_bit_255, test_bit-with_bits, lane-joined, zero_add_n)
+                      (grind_qf only (valid.0.1 k hk, valid.1.0.1 k hk, hk))
+                | inr hge ↦ simp (digit_laws, test_bit-mod-two-pow) (grind_qf only (hge))
+                ]),
+            tt));
+    }
+
+
+pub v_cmp_eq_i64-returns {𝓁} : v_cmp_eq_i64-returns-goal {𝓁}
+v_cmp_eq_i64-returns = λ way.
+    unfold v_cmp_eq_post in
+      (pack8_lt _ _ _ _ _ _ _ _,
+       by_lane8
+         (rw (pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            grind_qf)
+         (rw (pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            grind_qf)
+         (rw (pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            grind_qf)
+         (rw (pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            grind_qf)
+         (rw (pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            grind_qf)
+         (rw (pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            grind_qf)
+         (rw (pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            grind_qf)
+         (rw (pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            grind_qf))
+
+pub v_cmp_eq_i64-asm-by_hand {𝓁} : assembly.v_cmp_eq_i64 {𝓁}
+unfolding v_cmp_eq_post
+v_cmp_eq_i64-asm-by_hand _ a b valid _ =
+    let f : ℕ → Bool = λ k. eqb_z (get_or a.now k (pos 0)) (get_or b.now k (pos 0)) in
+    let res : ℕ = with_bits 8 f in
+    record {
+      result = res;
+      left = tt;
+      is_valid = (with_bits-lt 8 f, tt);
+      is_allowed = (with_bits-lt 8 f, λ k hk. rw (test_bit-with_bits 8 f k) grind_qf);
+      is_only = λ other _ fit allowed.
+          (eq_of_test_bit-eq other res λ k.
+              rw (test_bit-with_bits 8 f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ rw (allowed.1 k hk) (grind_qf only (hk))
+                | inr hge ↦ rw (test_bit_of_lt-two-pow 8 other k fit.0 hge) (grind_qf only (hge))
+                ]),
+           refl);
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 0 0 omega (within 1 0 omega (
+            refl,
+            eq_of_test_bit-eq _ res λ k.
+              rw (test_bit-with_bits 8 f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ simp (digit_laws, test_bit-mod-two-pow, test_bit_255, test_bit-with_bits, lane-joined, zero_add_n)
+                      (grind_qf only (valid.0.1 k hk, valid.1.0.1 k hk, hk))
+                | inr hge ↦ simp (digit_laws, test_bit-mod-two-pow) (grind_qf only (hge))
+                ]),
+            tt));
+    }
+
+
+pub v_cmp_gt_i32-returns {𝓁} : v_cmp_gt_i32-returns-goal {𝓁}
+unfolding v_cmp_gt_post v_cmp_lt_post
+v_cmp_gt_i32-returns = λ way. grind
+
+pub v_cmp_gt_i64-returns {𝓁} : v_cmp_gt_i64-returns-goal {𝓁}
+unfolding v_cmp_gt_post v_cmp_lt_post
+v_cmp_gt_i64-returns = λ way. grind
+
+-- ============================================================================
+-- Group 6: Masked Select (2 asm fn)
+-- ============================================================================
+
+pub v_select_i32-returns {𝓁} : v_select_i32-returns-goal {𝓁}
+v_select_i32-returns = λ way.
+    unfold v_select_post in
+      by_lane8
+        (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 0 _ _ way.element-t.is, get_or_of_some _ 0 _ _ way.element-f.is,
+             way.sel_i32-out.ensures.value, bit_and-two-pow 0 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 1 _ _ way.element-t-2.is, get_or_of_some _ 1 _ _ way.element-f-2.is,
+             way.sel_i32-out-2.ensures.value, bit_and-two-pow 1 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 2 _ _ way.element-t-3.is, get_or_of_some _ 2 _ _ way.element-f-3.is,
+             way.sel_i32-out-3.ensures.value, bit_and-two-pow 2 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 3 _ _ way.element-t-4.is, get_or_of_some _ 3 _ _ way.element-f-4.is,
+             way.sel_i32-out-4.ensures.value, bit_and-two-pow 3 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 4 _ _ way.element-t-5.is, get_or_of_some _ 4 _ _ way.element-f-5.is,
+             way.sel_i32-out-5.ensures.value, bit_and-two-pow 4 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 5 _ _ way.element-t-6.is, get_or_of_some _ 5 _ _ way.element-f-6.is,
+             way.sel_i32-out-6.ensures.value, bit_and-two-pow 5 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 6 _ _ way.element-t-7.is, get_or_of_some _ 6 _ _ way.element-f-7.is,
+             way.sel_i32-out-7.ensures.value, bit_and-two-pow 6 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 7 _ _ way.element-t-8.is, get_or_of_some _ 7 _ _ way.element-f-8.is,
+             way.sel_i32-out-8.ensures.value, bit_and-two-pow 7 way.args.cond_mask)
+           grind_qf)
+
+pub v_select_i32-asm-by_hand {𝓁} : assembly.v_select_i32 {𝓁}
+unfolding v_select_post
+v_select_i32-asm-by_hand _ out cond_mask t f valid _ =
+    let wanted : ℕ → ℤ = λ k. cond (test_bit cond_mask k) (get_or t.now k (pos 0)) (get_or f.now k (pos 0)) in
+    record {
+      result = tt;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (tt, ((refl,
+            λ i hi. rw (get_or_tab8 wanted i hi) (grind_qf only (valid.1.1.0.1 i hi, valid.1.1.1.0.1 i hi))), tt));
+      is_allowed = λ k hk. get_or_tab8 wanted k hk;
+      is_only = λ _ others fit each.
+          let same = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. each k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          (refl, λ i. (same i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 2 0 omega (within 1 0 omega (within 0 0 omega (
+            refl, tt,
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 32)} unfilled λ k hk.
+                  rw (lane-joined size32 k 16 _ omega)
+                    (simp (lane-joined, zero_add_n)
+                      (rw (has_bit_of_low8 _ cond_mask k passes.1.0 hk)
+                        (grind_qf only (valid.1.1.0.1 k hk, valid.1.1.1.0.1 k hk, hk))))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_select_i64-returns {𝓁} : v_select_i64-returns-goal {𝓁}
+v_select_i64-returns = λ way.
+    unfold v_select_post in
+      by_lane8
+        (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 0 _ _ way.element-t.is, get_or_of_some _ 0 _ _ way.element-f.is,
+             way.sel_i64-out.ensures.value, bit_and-two-pow 0 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 1 _ _ way.element-t-2.is, get_or_of_some _ 1 _ _ way.element-f-2.is,
+             way.sel_i64-out-2.ensures.value, bit_and-two-pow 1 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 2 _ _ way.element-t-3.is, get_or_of_some _ 2 _ _ way.element-f-3.is,
+             way.sel_i64-out-3.ensures.value, bit_and-two-pow 2 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 3 _ _ way.element-t-4.is, get_or_of_some _ 3 _ _ way.element-f-4.is,
+             way.sel_i64-out-4.ensures.value, bit_and-two-pow 3 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 4 _ _ way.element-t-5.is, get_or_of_some _ 4 _ _ way.element-f-5.is,
+             way.sel_i64-out-5.ensures.value, bit_and-two-pow 4 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 5 _ _ way.element-t-6.is, get_or_of_some _ 5 _ _ way.element-f-6.is,
+             way.sel_i64-out-6.ensures.value, bit_and-two-pow 5 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 6 _ _ way.element-t-7.is, get_or_of_some _ 6 _ _ way.element-f-7.is,
+             way.sel_i64-out-7.ensures.value, bit_and-two-pow 6 way.args.cond_mask)
+           grind_qf)
+        (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+             get_or_of_some _ 7 _ _ way.element-t-8.is, get_or_of_some _ 7 _ _ way.element-f-8.is,
+             way.sel_i64-out-8.ensures.value, bit_and-two-pow 7 way.args.cond_mask)
+           grind_qf)
+
+pub v_select_i64-asm-by_hand {𝓁} : assembly.v_select_i64 {𝓁}
+unfolding v_select_post
+v_select_i64-asm-by_hand _ out cond_mask t f valid _ =
+    let wanted : ℕ → ℤ = λ k. cond (test_bit cond_mask k) (get_or t.now k (pos 0)) (get_or f.now k (pos 0)) in
+    record {
+      result = tt;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (tt, ((refl,
+            λ i hi. rw (get_or_tab8 wanted i hi) (grind_qf only (valid.1.1.0.1 i hi, valid.1.1.1.0.1 i hi))), tt));
+      is_allowed = λ k hk. get_or_tab8 wanted k hk;
+      is_only = λ _ others fit each.
+          let same = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. each k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          (refl, λ i. (same i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 2 0 omega (within 1 0 omega (within 0 0 omega (
+            refl, tt,
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 64)} unfilled λ k hk.
+                  simp (lane-joined, zero_add_n)
+                    (rw (has_bit_of_low8 _ cond_mask k passes.1.0 hk)
+                      (grind_qf only (valid.1.1.0.1 k hk, valid.1.1.1.0.1 k hk, hk)))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+-- ============================================================================
+-- Group 2 & 4: Checked Arithmetic (5 asm fn + 1 pure-Rattle unrolled)
+-- ============================================================================
+
+pub v_add_i32_checked-returns {𝓁} : v_add_i32_checked-returns-goal {𝓁}
+v_add_i32_checked-returns = λ way.
+    unfold v_add_i32_checked_post in
+      (by_lane8
+         (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            way.overflowing_add-v0.ensures.value)
+         (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            way.overflowing_add-v1.ensures.value)
+         (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            way.overflowing_add-v2.ensures.value)
+         (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            way.overflowing_add-v3.ensures.value)
+         (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            way.overflowing_add-v4.ensures.value)
+         (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            way.overflowing_add-v5.ensures.value)
+         (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            way.overflowing_add-v6.ensures.value)
+         (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            way.overflowing_add-v7.ensures.value),
+       grind (bit_and-le_right),
+       by_lane8
+         (rw (test_bit-bit_and _ way.args.valid_mask 0, pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            (grind_qf only (way.overflowing_add-v0.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 1, pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            (grind_qf only (way.overflowing_add-v1.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 2, pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            (grind_qf only (way.overflowing_add-v2.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 3, pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            (grind_qf only (way.overflowing_add-v3.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 4, pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            (grind_qf only (way.overflowing_add-v4.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 5, pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            (grind_qf only (way.overflowing_add-v5.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 6, pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            (grind_qf only (way.overflowing_add-v6.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 7, pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            (grind_qf only (way.overflowing_add-v7.ensures.overflow))))
+
+pub v_add_i32_checked-asm-by_hand {𝓁} : assembly.v_add_i32_checked {𝓁}
+unfolding v_add_i32_checked_post
+v_add_i32_checked-asm-by_hand _ out a b valid_mask valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 32 (get_or a.now k (pos 0) +ℤ get_or b.now k (pos 0)) in
+    let ovf_f : ℕ → Bool = λ k. test_bit valid_mask k && not (fits_i32 (get_or a.now k (pos 0) +ℤ get_or b.now k (pos 0))) in
+    let res : ℕ = with_bits 8 ovf_f in
+    record {
+      result = res;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (with_bits-lt 8 ovf_f,
+           ((refl, λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed =
+          (λ k hk. get_or_tab8 wanted k hk,
+           with_bits-lt 8 ovf_f,
+           λ k hk. rw (test_bit-with_bits 8 ovf_f k) grind_qf);
+      is_only = λ other others fit allowed.
+          let same_out = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. allowed.0 k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          let same_res = eq_of_test_bit-eq other res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ rw (allowed.2 k hk) (grind_qf only (hk))
+                | inr hge ↦ rw (test_bit_of_lt-two-pow 8 other k fit.0 hge) (grind_qf only (hge))
+                ]) in
+          (same_res, λ i. (same_out i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl,
+            eq_of_test_bit-eq _ res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ simp (digit_laws, test_bit-mod-two-pow, test_bit_255, test_bit-with_bits, lane-joined, zero_add_n)
+                      (rw (signed_add32_ovf (get_or a.now k (pos 0)) (get_or b.now k (pos 0))
+                            (grind_qf only (valid.1.0.1 k hk)) (grind_qf only (valid.1.1.0.1 k hk)),
+                           test_bit_of_low8 _ valid_mask k passes.1.1.1.0 hk)
+                        (grind_qf only (hk)))
+                | inr hge ↦ simp (digit_laws, test_bit-mod-two-pow) (grind_qf only (hge))
+                ]),
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 32)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_sub_i32_checked-returns {𝓁} : v_sub_i32_checked-returns-goal {𝓁}
+v_sub_i32_checked-returns = λ way.
+    unfold v_sub_i32_checked_post in
+      (by_lane8
+         (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            way.overflowing_sub-v0.ensures.value)
+         (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            way.overflowing_sub-v1.ensures.value)
+         (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            way.overflowing_sub-v2.ensures.value)
+         (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            way.overflowing_sub-v3.ensures.value)
+         (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            way.overflowing_sub-v4.ensures.value)
+         (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            way.overflowing_sub-v5.ensures.value)
+         (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            way.overflowing_sub-v6.ensures.value)
+         (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            way.overflowing_sub-v7.ensures.value),
+       grind (bit_and-le_right),
+       by_lane8
+         (rw (test_bit-bit_and _ way.args.valid_mask 0, pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            (grind_qf only (way.overflowing_sub-v0.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 1, pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            (grind_qf only (way.overflowing_sub-v1.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 2, pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            (grind_qf only (way.overflowing_sub-v2.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 3, pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            (grind_qf only (way.overflowing_sub-v3.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 4, pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            (grind_qf only (way.overflowing_sub-v4.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 5, pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            (grind_qf only (way.overflowing_sub-v5.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 6, pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            (grind_qf only (way.overflowing_sub-v6.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 7, pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            (grind_qf only (way.overflowing_sub-v7.ensures.overflow))))
+
+pub v_sub_i32_checked-asm-by_hand {𝓁} : assembly.v_sub_i32_checked {𝓁}
+unfolding v_sub_i32_checked_post
+v_sub_i32_checked-asm-by_hand _ out a b valid_mask valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 32 (get_or a.now k (pos 0) -ℤ get_or b.now k (pos 0)) in
+    let ovf_f : ℕ → Bool = λ k. test_bit valid_mask k && not (fits_i32 (get_or a.now k (pos 0) -ℤ get_or b.now k (pos 0))) in
+    let res : ℕ = with_bits 8 ovf_f in
+    record {
+      result = res;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (with_bits-lt 8 ovf_f,
+           ((refl, λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed =
+          (λ k hk. get_or_tab8 wanted k hk,
+           with_bits-lt 8 ovf_f,
+           λ k hk. rw (test_bit-with_bits 8 ovf_f k) grind_qf);
+      is_only = λ other others fit allowed.
+          let same_out = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. allowed.0 k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          let same_res = eq_of_test_bit-eq other res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ rw (allowed.2 k hk) (grind_qf only (hk))
+                | inr hge ↦ rw (test_bit_of_lt-two-pow 8 other k fit.0 hge) (grind_qf only (hge))
+                ]) in
+          (same_res, λ i. (same_out i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl,
+            eq_of_test_bit-eq _ res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ simp (digit_laws, test_bit-mod-two-pow, test_bit_255, test_bit-with_bits, lane-joined, zero_add_n)
+                      (rw (signed_sub32_ovf (get_or a.now k (pos 0)) (get_or b.now k (pos 0))
+                            (grind_qf only (valid.1.0.1 k hk)) (grind_qf only (valid.1.1.0.1 k hk)),
+                           test_bit_of_low8 _ valid_mask k passes.1.1.1.0 hk)
+                        (grind_qf only (hk)))
+                | inr hge ↦ simp (digit_laws, test_bit-mod-two-pow) (grind_qf only (hge))
+                ]),
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 32)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_mul_i32_checked-returns {𝓁} : v_mul_i32_checked-returns-goal {𝓁}
+v_mul_i32_checked-returns = λ way.
+    unfold v_mul_i32_checked_post in
+      (by_lane8
+         (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            way.overflowing_mul-v0.ensures.value)
+         (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            way.overflowing_mul-v1.ensures.value)
+         (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            way.overflowing_mul-v2.ensures.value)
+         (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            way.overflowing_mul-v3.ensures.value)
+         (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            way.overflowing_mul-v4.ensures.value)
+         (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            way.overflowing_mul-v5.ensures.value)
+         (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            way.overflowing_mul-v6.ensures.value)
+         (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            way.overflowing_mul-v7.ensures.value),
+       grind (bit_and-le_right),
+       by_lane8
+         (rw (test_bit-bit_and _ way.args.valid_mask 0, pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            (grind_qf only (way.overflowing_mul-v0.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 1, pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            (grind_qf only (way.overflowing_mul-v1.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 2, pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            (grind_qf only (way.overflowing_mul-v2.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 3, pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            (grind_qf only (way.overflowing_mul-v3.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 4, pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            (grind_qf only (way.overflowing_mul-v4.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 5, pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            (grind_qf only (way.overflowing_mul-v5.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 6, pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            (grind_qf only (way.overflowing_mul-v6.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 7, pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            (grind_qf only (way.overflowing_mul-v7.ensures.overflow))))
+
+
+pub v_mul_i32_checked-asm-by_hand {𝓁} : assembly.v_mul_i32_checked {𝓁}
+unfolding v_mul_i32_checked_post
+v_mul_i32_checked-asm-by_hand _ out a b valid_mask valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 32 (get_or a.now k (pos 0) *ℤ get_or b.now k (pos 0)) in
+    let ovf_f : ℕ → Bool = λ k. test_bit valid_mask k && not (fits_i32 (get_or a.now k (pos 0) *ℤ get_or b.now k (pos 0))) in
+    let res : ℕ = with_bits 8 ovf_f in
+    record {
+      result = res;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (with_bits-lt 8 ovf_f,
+           ((refl, λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed =
+          (λ k hk. get_or_tab8 wanted k hk,
+           with_bits-lt 8 ovf_f,
+           λ k hk. rw (test_bit-with_bits 8 ovf_f k) grind_qf);
+      is_only = λ other others fit allowed.
+          let same_out = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. allowed.0 k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          let same_res = eq_of_test_bit-eq other res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ rw (allowed.2 k hk) (grind_qf only (hk))
+                | inr hge ↦ rw (test_bit_of_lt-two-pow 8 other k fit.0 hge) (grind_qf only (hge))
+                ]) in
+          (same_res, λ i. (same_out i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl,
+            eq_of_test_bit-eq _ res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦
+                    let ak = get_or a.now k (pos 0) in
+                    let bk = get_or b.now k (pos 0) in
+                    let ha : fits_i32 ak ≡ true = grind_qf only (valid.1.0.1 k hk) in
+                    let hb : fits_i32 bk ≡ true = grind_qf only (valid.1.1.0.1 k hk) in
+                    let hp : fits_i64 (ak *ℤ bk) ≡ true = mul_i32_fits_i64 ak bk ha hb in
+                    let hwa : fits_i32 (wrapped 32 (ak *ℤ bk)) ≡ true = grind_qf in
+                    simp (digit_laws, test_bit-mod-two-pow, test_bit_255, test_bit-with_bits, lane-joined, zero_add_n)
+                      (rw (sext32_eq ak ha, sext32_eq bk hb,
+                           modulo_mod_id ak (2 ^ 64) omega, modulo_mod_id bk (2 ^ 64) omega,
+                           sym (modulo-mul (2 ^ 64) omega ak bk),
+                           sext32_mod64 (ak *ℤ bk) hp,
+                           modulo_mod_id (wrapped 32 (ak *ℤ bk)) (2 ^ 64) omega,
+                           test_bit_of_low8 _ valid_mask k passes.1.1.1.0 hk)
+                        (grind_qf only (hp, hwa, hk)))
+                | inr hge ↦ simp (digit_laws, test_bit-mod-two-pow) (grind_qf only (hge))
+                ]),
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 32)} unfilled λ k hk.
+                  let ak = get_or a.now k (pos 0) in
+                  let bk = get_or b.now k (pos 0) in
+                  let ha : fits_i32 ak ≡ true = grind_qf only (valid.1.0.1 k hk) in
+                  let hb : fits_i32 bk ≡ true = grind_qf only (valid.1.1.0.1 k hk) in
+                  simp (lane-joined, zero_add_n)
+                    (rw (sext32_eq ak ha, sext32_eq bk hb,
+                         modulo_mod_id ak (2 ^ 64) omega, modulo_mod_id bk (2 ^ 64) omega,
+                         sym (modulo-mul (2 ^ 64) omega ak bk))
+                      (grind_qf only (modulo-mul (2 ^ 32) omega ak bk)))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+pub v_add_i64_checked-returns {𝓁} : v_add_i64_checked-returns-goal {𝓁}
+v_add_i64_checked-returns = λ way.
+    unfold v_add_i64_checked_post in
+      (by_lane8
+         (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            way.overflowing_add-v0.ensures.value)
+         (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            way.overflowing_add-v1.ensures.value)
+         (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            way.overflowing_add-v2.ensures.value)
+         (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            way.overflowing_add-v3.ensures.value)
+         (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            way.overflowing_add-v4.ensures.value)
+         (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            way.overflowing_add-v5.ensures.value)
+         (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            way.overflowing_add-v6.ensures.value)
+         (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            way.overflowing_add-v7.ensures.value),
+       grind (bit_and-le_right),
+       by_lane8
+         (rw (test_bit-bit_and _ way.args.valid_mask 0, pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            (grind_qf only (way.overflowing_add-v0.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 1, pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            (grind_qf only (way.overflowing_add-v1.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 2, pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            (grind_qf only (way.overflowing_add-v2.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 3, pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            (grind_qf only (way.overflowing_add-v3.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 4, pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            (grind_qf only (way.overflowing_add-v4.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 5, pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            (grind_qf only (way.overflowing_add-v5.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 6, pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            (grind_qf only (way.overflowing_add-v6.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 7, pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            (grind_qf only (way.overflowing_add-v7.ensures.overflow))))
+
+pub v_add_i64_checked-asm-by_hand {𝓁} : assembly.v_add_i64_checked {𝓁}
+unfolding v_add_i64_checked_post
+v_add_i64_checked-asm-by_hand _ out a b valid_mask valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 64 (get_or a.now k (pos 0) +ℤ get_or b.now k (pos 0)) in
+    let ovf_f : ℕ → Bool = λ k. test_bit valid_mask k && not (fits_i64 (get_or a.now k (pos 0) +ℤ get_or b.now k (pos 0))) in
+    let res : ℕ = with_bits 8 ovf_f in
+    record {
+      result = res;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (with_bits-lt 8 ovf_f,
+           ((refl, λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed =
+          (λ k hk. get_or_tab8 wanted k hk,
+           with_bits-lt 8 ovf_f,
+           λ k hk. rw (test_bit-with_bits 8 ovf_f k) grind_qf);
+      is_only = λ other others fit allowed.
+          let same_out = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. allowed.0 k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          let same_res = eq_of_test_bit-eq other res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ rw (allowed.2 k hk) (grind_qf only (hk))
+                | inr hge ↦ rw (test_bit_of_lt-two-pow 8 other k fit.0 hge) (grind_qf only (hge))
+                ]) in
+          (same_res, λ i. (same_out i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl,
+            eq_of_test_bit-eq _ res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ simp (digit_laws, test_bit-mod-two-pow, test_bit_255, test_bit-with_bits, lane-joined, zero_add_n)
+                      (rw (signed_add64_ovf (get_or a.now k (pos 0)) (get_or b.now k (pos 0))
+                            (grind_qf only (valid.1.0.1 k hk)) (grind_qf only (valid.1.1.0.1 k hk)),
+                           test_bit_of_low8 _ valid_mask k passes.1.1.1.0 hk)
+                        (grind_qf only (hk)))
+                | inr hge ↦ simp (digit_laws, test_bit-mod-two-pow) (grind_qf only (hge))
+                ]),
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 64)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_sub_i64_checked-returns {𝓁} : v_sub_i64_checked-returns-goal {𝓁}
+v_sub_i64_checked-returns = λ way.
+    unfold v_sub_i64_checked_post in
+      (by_lane8
+         (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            way.overflowing_sub-v0.ensures.value)
+         (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            way.overflowing_sub-v1.ensures.value)
+         (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            way.overflowing_sub-v2.ensures.value)
+         (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            way.overflowing_sub-v3.ensures.value)
+         (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            way.overflowing_sub-v4.ensures.value)
+         (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            way.overflowing_sub-v5.ensures.value)
+         (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            way.overflowing_sub-v6.ensures.value)
+         (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            way.overflowing_sub-v7.ensures.value),
+       grind (bit_and-le_right),
+       by_lane8
+         (rw (test_bit-bit_and _ way.args.valid_mask 0, pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            (grind_qf only (way.overflowing_sub-v0.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 1, pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            (grind_qf only (way.overflowing_sub-v1.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 2, pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            (grind_qf only (way.overflowing_sub-v2.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 3, pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            (grind_qf only (way.overflowing_sub-v3.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 4, pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            (grind_qf only (way.overflowing_sub-v4.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 5, pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            (grind_qf only (way.overflowing_sub-v5.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 6, pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            (grind_qf only (way.overflowing_sub-v6.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 7, pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            (grind_qf only (way.overflowing_sub-v7.ensures.overflow))))
+
+pub v_sub_i64_checked-asm-by_hand {𝓁} : assembly.v_sub_i64_checked {𝓁}
+unfolding v_sub_i64_checked_post
+v_sub_i64_checked-asm-by_hand _ out a b valid_mask valid _ =
+    let wanted : ℕ → ℤ = λ k. wrapped 64 (get_or a.now k (pos 0) -ℤ get_or b.now k (pos 0)) in
+    let ovf_f : ℕ → Bool = λ k. test_bit valid_mask k && not (fits_i64 (get_or a.now k (pos 0) -ℤ get_or b.now k (pos 0))) in
+    let res : ℕ = with_bits 8 ovf_f in
+    record {
+      result = res;
+      left = (tab8 wanted, tt);
+      is_valid =
+          (with_bits-lt 8 ovf_f,
+           ((refl, λ i hi. rw (get_or_tab8 wanted i hi) grind_qf), tt));
+      is_allowed =
+          (λ k hk. get_or_tab8 wanted k hk,
+           with_bits-lt 8 ovf_f,
+           λ k hk. rw (test_bit-with_bits 8 ovf_f k) grind_qf);
+      is_only = λ other others fit allowed.
+          let same_out = list8_ext others.0 (tab8 wanted) fit.1.0.0 refl
+              (λ k hk. allowed.0 k hk ∙ sym (get_or_tab8 wanted k hk)) in
+          let same_res = eq_of_test_bit-eq other res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ rw (allowed.2 k hk) (grind_qf only (hk))
+                | inr hge ↦ rw (test_bit_of_lt-two-pow 8 other k fit.0 hge) (grind_qf only (hge))
+                ]) in
+          (same_res, λ i. (same_out i, tt));
+      computes = begin omega λ entry known.
+          let passes = known.passes in
+          within 1 0 omega (within 2 0 omega (within 0 0 omega (
+            refl,
+            eq_of_test_bit-eq _ res λ k.
+              rw (test_bit-with_bits 8 ovf_f k)
+                (elim (ltb_cases k 8) [
+                  inl hk ↦ simp (digit_laws, test_bit-mod-two-pow, test_bit_255, test_bit-with_bits, lane-joined, zero_add_n)
+                      (rw (signed_sub64_ovf (get_or a.now k (pos 0)) (get_or b.now k (pos 0))
+                            (grind_qf only (valid.1.0.1 k hk)) (grind_qf only (valid.1.1.0.1 k hk)),
+                           test_bit_of_low8 _ valid_mask k passes.1.1.1.0 hk)
+                        (grind_qf only (hk)))
+                | inr hge ↦ simp (digit_laws, test_bit-mod-two-pow) (grind_qf only (hge))
+                ]),
+            (λ i hi.
+              (fills {after = λ k. modulo (wanted k) (2 ^ 64)} unfilled λ k hk.
+                  simp lane-joined (grind_qf only (valid.1.0.1 k hk, valid.1.1.0.1 k hk))).below i hi
+              ∙ sym (rw (get_or_tab8 wanted i hi) refl),
+             tt))));
+    }
+
+
+pub v_mul_i64_checked-returns {𝓁} : v_mul_i64_checked-returns-goal {𝓁}
+v_mul_i64_checked-returns = λ way.
+    unfold v_mul_i64_checked_post in
+      (by_lane8
+         (rw (way.end-out, set8_0 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            way.overflowing_mul-v0.ensures.value)
+         (rw (way.end-out, set8_1 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            way.overflowing_mul-v1.ensures.value)
+         (rw (way.end-out, set8_2 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            way.overflowing_mul-v2.ensures.value)
+         (rw (way.end-out, set8_3 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            way.overflowing_mul-v3.ensures.value)
+         (rw (way.end-out, set8_4 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            way.overflowing_mul-v4.ensures.value)
+         (rw (way.end-out, set8_5 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            way.overflowing_mul-v5.ensures.value)
+         (rw (way.end-out, set8_6 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            way.overflowing_mul-v6.ensures.value)
+         (rw (way.end-out, set8_7 _ _ _ _ _ _ _ _ _ (pos 0) way.ranges.out-length,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            way.overflowing_mul-v7.ensures.value),
+       grind (bit_and-le_right),
+       by_lane8
+         (rw (test_bit-bit_and _ way.args.valid_mask 0, pack8_bit_0 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 0 _ _ way.element-a.is, get_or_of_some _ 0 _ _ way.element-b.is)
+            (grind_qf only (way.overflowing_mul-v0.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 1, pack8_bit_1 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 1 _ _ way.element-a-2.is, get_or_of_some _ 1 _ _ way.element-b-2.is)
+            (grind_qf only (way.overflowing_mul-v1.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 2, pack8_bit_2 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 2 _ _ way.element-a-3.is, get_or_of_some _ 2 _ _ way.element-b-3.is)
+            (grind_qf only (way.overflowing_mul-v2.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 3, pack8_bit_3 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 3 _ _ way.element-a-4.is, get_or_of_some _ 3 _ _ way.element-b-4.is)
+            (grind_qf only (way.overflowing_mul-v3.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 4, pack8_bit_4 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 4 _ _ way.element-a-5.is, get_or_of_some _ 4 _ _ way.element-b-5.is)
+            (grind_qf only (way.overflowing_mul-v4.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 5, pack8_bit_5 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 5 _ _ way.element-a-6.is, get_or_of_some _ 5 _ _ way.element-b-6.is)
+            (grind_qf only (way.overflowing_mul-v5.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 6, pack8_bit_6 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 6 _ _ way.element-a-7.is, get_or_of_some _ 6 _ _ way.element-b-7.is)
+            (grind_qf only (way.overflowing_mul-v6.ensures.overflow)))
+         (rw (test_bit-bit_and _ way.args.valid_mask 7, pack8_bit_7 _ _ _ _ _ _ _ _,
+              get_or_of_some _ 7 _ _ way.element-a-8.is, get_or_of_some _ 7 _ _ way.element-b-8.is)
+            (grind_qf only (way.overflowing_mul-v7.ensures.overflow))))
+

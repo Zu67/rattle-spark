@@ -1,0 +1,41 @@
+-- Composition smoke-test specification for rattle_simd_lib.
+-- Imports ONLY rattle_simd_lib's public specs — ZERO assembly modules!
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleIntegers.Integer use ltb_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.core.specs.Numbers.Int use wrapped
+from native.Bits use test_bit
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Path use ◌≡◌
+from Rattle.rattle_simd_lib.specs use
+    lane_z, eqb_z, fits_i32, kleene_and_val, kleene_and_valid
+
+abbrev pub spark_case_cond_true
+    : List ℤ → List ℤ → List ℤ → List ℤ → List ℤ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+spark_case_cond_true a b c d e ab_v c_v d_v e_v k =
+    let s = wrapped 32 (lane_z a k +ℤ lane_z b k) in
+    let lt_b = ltb_ℤ s (lane_z c k) in
+    let lt_v = test_bit ab_v k && test_bit c_v k in
+    let eq_b = eqb_z (lane_z d k) (lane_z e k) in
+    let eq_v = test_bit d_v k && test_bit e_v k in
+    kleene_and_val lt_b lt_v eq_b eq_v && kleene_and_valid lt_b lt_v eq_b eq_v
+
+unfoldable pub eval_spark_case_tile_post
+    : List ℤ → List ℤ → List ℤ → List ℤ → List ℤ
+    → ℕ → ℕ → ℕ → ℕ → ℕ
+    → List ℤ → ℕ → ℕ → Type 0
+eval_spark_case_tile_post a b c d e a_v ab_v c_v d_v e_v out out_valid out_ovf =
+    (out_valid < 256)
+    × (out_ovf < 256)
+    × ((k : ℕ) → k < 8 →
+        let ct = spark_case_cond_true a b c d e ab_v c_v d_v e_v k in
+        let ak = lane_z a k in
+        let bk = lane_z b k in
+        (lane_z out k ≡ cond ct (wrapped 32 (ak *ℤ pos 3)) (wrapped 32 (bk -ℤ ak)))
+        × (test_bit out_valid k ≡ cond ct (test_bit a_v k) (test_bit ab_v k))
+        × (test_bit out_ovf k ≡
+            (test_bit ab_v k && not (fits_i32 (ak +ℤ bk)))
+            || cond ct
+                 (test_bit a_v k && not (fits_i32 (ak *ℤ pos 3)))
+                 (test_bit ab_v k && not (fits_i32 (bk -ℤ ak)))))

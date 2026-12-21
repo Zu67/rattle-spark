@@ -64,12 +64,11 @@ class HelperPlanTests(unittest.TestCase):
 class HelperCodegenTests(unittest.TestCase):
     def test_expression_specs_are_opaque_unfoldable(self):
         specs = generate_specs(int32_ansi_add())
-        # No helper roots: the eval_row cone stays transparent so run_batch
-        # can see null→zero without an unfolding line on every lemma.
-        self.assertIn("abbrev pub e0_null", specs)
-        self.assertIn("abbrev pub e0_val", specs)
-        self.assertIn("abbrev pub e0_over", specs)
-        self.assertNotIn("unfoldable pub e0_null", specs)
+        # Root `e0_*` stay unfoldable so SIMD `run_batch-loop-chunk-preserved`
+        # elaborates independent of IR depth (F-038). Helper cones stay abbrev.
+        self.assertIn("unfoldable pub e0_null", specs)
+        self.assertIn("unfoldable pub e0_val", specs)
+        self.assertIn("unfoldable pub e0_over", specs)
         self.assertIn("abbrev pub agrees", specs)
         self.assertIn("abbrev pub batch_agrees", specs)
 
@@ -83,7 +82,7 @@ class HelperCodegenTests(unittest.TestCase):
         self.assertIn("fn eval_row(", source)
         self.assertIn("_agrees result a_null a_val b_null b_val", source)
         self.assertIn("ensures { specs.agrees result a_null a_val b_null b_val }", source)
-        self.assertIn("abbrev pub e0_null", specs)
+        self.assertIn("unfoldable pub e0_null", specs)
         self.assertIn("unfoldable pub e2_null", specs)
         self.assertIn("unfoldable pub e7_over", specs)
         self.assertIn("_agrees : Result", specs)
@@ -109,7 +108,7 @@ class HelperCodegenTests(unittest.TestCase):
 
     def test_and_contract_body_is_still_generated(self):
         specs = generate_specs(bool_and())
-        self.assertIn("abbrev pub e0_null", specs)
+        self.assertIn("unfoldable pub e0_null", specs)
         self.assertIn(
             "cond (e2_null a_null a_val b_null b_val) true (cond (e2_val a_null a_val b_null b_val) (cond (e1_null a_null a_val b_null b_val) true false) false)",
             specs,

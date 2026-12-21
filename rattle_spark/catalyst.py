@@ -550,14 +550,18 @@ def eval_catalyst(node: CatalystNode, env: dict[str, SqlValue], overflow: Overfl
         return None
     if cls in _CMP:
         left = eval_catalyst(node.children[0], env, overflow)
+        if left is None:
+            return None
         right = eval_catalyst(node.children[1], env, overflow)
-        if left is None or right is None:
+        if right is None:
             return None
         return _CMP[cls](left, right)
     if cls in _ARITH:
         left = eval_catalyst(node.children[0], env, overflow)
+        if left is None:
+            return None
         right = eval_catalyst(node.children[1], env, overflow)
-        if left is None or right is None:
+        if right is None:
             return None
         return _arith(_ARITH[cls](int(left), int(right)), node.dtype, overflow)
     if cls == "UnaryMinus":

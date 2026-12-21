@@ -62,6 +62,34 @@ Spark `BooleanType` maps to `bool`.
   for integers and FALSE for booleans. The validity bit, not the payload, is
   what makes the value NULL.
 
+## Null-intolerant binary ops (F-046 / EXT-05)
+
+Confirmed on live Spark 4.0.1 (`Zu67/rattle-research-hq@f2e4bcb`), whole-stage
+codegen on and off.
+
+Every null-intolerant binary op (`+`, `-`, `*`, `<`, `<=`, `>`, `>=`, `=`,
+`!=`) evaluates left first:
+
+- If the left child overflows, propagate `ARITHMETIC_OVERFLOW`.
+- If the left child is NULL, return NULL without evaluating the right child.
+  Right-child ANSI overflow is suppressed.
+- Only if the left child is a valid non-NULL value is the right child
+  evaluated; then right-child overflow and the operator overflow are live.
+
+The frozen overflow formula is
+`left_over ⊎ ((left_null ≡ false) × (right_over ⊎ op_over))`.
+
+Measured `(a, b) = (NULL, 2147483647)` in ANSI:
+
+- `a - (b + 1)`, `a < (b + 1)`, `a + (b + 1)`, `a * (b + 1)`, `a = (b + 1)`,
+  `a <= (b + 1)` → NULL
+- `(b + 1) - a`, `(b + 1) < a` → `ARITHMETIC_OVERFLOW`
+
+`(a, b) = (0, 2147483647)` in ANSI: all eight overflow.
+
+Legacy: all eight return NULL on `(NULL, INT_MAX)` and wrapping / comparison
+results on `(0, INT_MAX)`.
+
 Validity bitmaps are LSB-first, matching Arrow: row `i` is valid when bit
 `i % 8` of byte `i / 8` is set. The kernel input format `RSK1` and the output
 format `RSO1` both use that layout.

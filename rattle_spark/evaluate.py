@@ -8,6 +8,9 @@ Semantics match Spark 4.3 measurements recorded in docs/semantics.md:
 - a NULL CASE condition is not TRUE, so evaluation continues
 - ANSI arithmetic overflow raises; legacy arithmetic wraps
 - NULL arithmetic and comparison operands yield NULL and do not overflow
+- null-intolerant binary ops evaluate left first (F-046 / EXT-05): a NULL
+  left returns NULL without evaluating the right child, so a right-child
+  ANSI overflow is suppressed; a left-child overflow still fails
 """
 
 from __future__ import annotations
@@ -101,14 +104,18 @@ def eval_expr(expr: Expr, row: Sequence[SqlValue]) -> SqlValue:
         return None
     if isinstance(expr, Compare):
         left = eval_expr(expr.left, row)
+        if left is None:
+            return None
         right = eval_expr(expr.right, row)
-        if left is None or right is None:
+        if right is None:
             return None
         return _compare(expr.op, left, right)
     if isinstance(expr, Arith):
         left = eval_expr(expr.left, row)
+        if left is None:
+            return None
         right = eval_expr(expr.right, row)
-        if left is None or right is None:
+        if right is None:
             return None
         return _arith(expr.op, int(left), int(right), expr.dtype, expr.overflow)
     if isinstance(expr, CaseWhen):

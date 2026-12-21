@@ -36,6 +36,12 @@ from rattle_spark.batch_proofs import (
     generate_loop_proofs,
     loop_goal_imports,
 )
+from rattle_spark.simd_lowering import (
+    effective_variant,
+    generate_tile8_proof,
+    generate_tile8_spec,
+    uses_simd,
+)
 from rattle_spark.types import DataType, OverflowMode
 from rattle_spark.variants import DEFAULT_VARIANT, KernelVariant
 
@@ -47,10 +53,10 @@ from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from native.List use
     drop, drop-append_of_le, drop-drop, drop-eq-get_or-cons, drop-length, drop-replicate, drop-set-add, drop-set_of_lt, drop-take, drop_left, get_or,
     take-append_of_le, take-replicate, take-set, take-set_of_le,
-    get_or-drop, get_or-take, length, length-append, length-drop, length-replicate, length-set, length-take_of_le,
+    get_or-drop, get_or-take, get_or-replicate, get_or-set_same, get_or-set-ne, ext_get_or, length, length-append, length-drop, length-replicate, length-set, length-take_of_le,
     replicate, set, set-eq-take-append-cons-drop, take, take-append-drop, take-take, take_left
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
-from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.core.specs.Numbers.Int use Fits, signed, unsigned, wrapped
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.kernel.crate.needs use
     eval_row-returns-goal, eval_row-returns-then-overflow-goal, load_i32-returns-goal, load_i64-returns-goal, read_u32-returns-goal,
@@ -62,10 +68,10 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌, ◌/◌, ◌^◌
 from RattleLanguage.Target use address_space, word_bytes
 from Rattle.kernel.specs use
     batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,
-    no_overflow, no_overflow_before, nrows_of, overflow_encoding, put_bool, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
+    bit_set, no_overflow, no_overflow_before, nrows_of, overflow_encoding, put_bool, put_byte, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
     row_bytes, row_over, stamp_header, success_encoding, validity_upto, values_upto, vlen, well_formed, window, with_bit
 from Prim.Native.Nat use ◌*◌
-from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, not, true, ltb, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
+from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, not, true, ltb, pos, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
 from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
 from std.Logic use inl, inr
 from std.List use append-nil, append_assoc
@@ -182,7 +188,7 @@ read_u32-returns known =
   ]
 
 pub load_i32-returns {𝓁} : load_i32-returns-goal {𝓁}
-unfolding window
+unfolding window i32_at le32
 load_i32-returns known =
   let wide : length (drop known.args.at (take (known.args.at + 4) known.args.bytes.now)) ≡ 4 =
     window-length known.args.bytes.now known.args.at 4 known.requires in
@@ -202,7 +208,7 @@ load_i32-returns known =
   ]
 
 pub load_i64-returns {𝓁} : load_i64-returns-goal {𝓁}
-unfolding window
+unfolding window i64_at le64
 load_i64-returns known =
   let wide : length (drop known.args.at (take (known.args.at + 8) known.args.bytes.now)) ≡ 8 =
     window-length known.args.bytes.now known.args.at 8 known.requires in
@@ -501,7 +507,8 @@ def generate_specs(project: Project, impl_project: Project | None = None) -> str
     params = _params(project)
     _impl_plan, plan = aligned_plans(impl_expr, expr)
     lines = [
-        "from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌",
+        "from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌",
+        "from native.Bits use test_bit",
         "from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ, negsuc",
         "from RattleGenerated.Prelude use Bool, Err, Ok, Result, bit_and, bit_or, eqb, false, leb, ltb, true, not, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌≡◌, ◌⊎◌, ◌&&◌",
         "from Rattle.core.specs.Numbers.Int use Fits, signed, unsigned, wrapped",
@@ -538,6 +545,8 @@ def generate_specs(project: Project, impl_project: Project | None = None) -> str
     )
     lines.append("")
     lines.extend(_batch_specs(project, null_name, val_name, over_name))
+    lines.append("")
+    lines.append(generate_tile8_spec(project))
     return "\n".join(lines)
 
 
@@ -639,7 +648,9 @@ class _Spec:
                 tys,
                 "Type 0",
                 binders,
-                f"({left[2]} {binders}) ⊎ ({right[2]} {binders})",
+                # F-046: left-NULL skips right-child overflow (Spark left-to-right).
+                f"({left[2]} {binders}) ⊎ "
+                f"((({left[0]} {binders}) ≡ false) × ({right[2]} {binders}))",
             )
         elif isinstance(expr, Arith):
             self._arith(ident, expr, binders, tys)
@@ -717,8 +728,10 @@ class _Spec:
             tys,
             "Type 0",
             binders,
-            f"({left[2]} {binders}) ⊎ ({right[2]} {binders}) ⊎ "
-            f"((({left[0]} {binders}) ≡ false) × (({right[0]} {binders}) ≡ false) × ({over_extra}))",
+            # F-046: left_over ⊎ ((¬left_null) × (right_over ⊎ op_over)).
+            f"({left[2]} {binders}) ⊎ ((({left[0]} {binders}) ≡ false) × "
+            f"(({right[2]} {binders}) ⊎ "
+            f"((({right[0]} {binders}) ≡ false) × ({over_extra}))))",
         )
 
     def _cast(self, ident: str, expr: Cast, binders: str, tys: str) -> None:
@@ -815,6 +828,10 @@ class _Spec:
         self.lines.append("")
 
     def _opaque_root(self, name: str) -> bool:
+        # Root `e0_*` stay opaque so `run_batch-loop-chunk-preserved` elaborates
+        # in size independent of IR depth (unfold `eval_tile8_post`, not `e0_*`).
+        if name in ("e0_null", "e0_val", "e0_over"):
+            return True
         for index in self.plan.helper_indices:
             ident = self.plan.ident(index)
             if name in (f"{ident}_null", f"{ident}_val", f"{ident}_over"):
@@ -856,13 +873,13 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         "abbrev pub le32 : List ℕ → ℕ → ℕ",
         "le32 bytes at = of_little_endian (byte_at bytes at ∷ byte_at bytes (at + 1) ∷ byte_at bytes (at + 2) ∷ byte_at bytes (at + 3) ∷ [])",
         "",
-        "abbrev pub i32_at : List ℕ → ℕ → ℤ",
+        "unfoldable pub i32_at : List ℕ → ℕ → ℤ",
         "i32_at bytes at = signed 32 (le32 bytes at)",
         "",
         "abbrev pub le64 : List ℕ → ℕ → ℕ",
         "le64 bytes at = of_little_endian (byte_at bytes at ∷ byte_at bytes (at + 1) ∷ byte_at bytes (at + 2) ∷ byte_at bytes (at + 3) ∷ byte_at bytes (at + 4) ∷ byte_at bytes (at + 5) ∷ byte_at bytes (at + 6) ∷ byte_at bytes (at + 7) ∷ [])",
         "",
-        "abbrev pub i64_at : List ℕ → ℕ → ℤ",
+        "unfoldable pub i64_at : List ℕ → ℕ → ℤ",
         "i64_at bytes at = signed 64 (le64 bytes at)",
         "",
         "abbrev pub with_bit : List ℕ → ℕ → List ℕ",
@@ -874,13 +891,13 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         "abbrev pub put_bytes : List ℕ → ℕ → List ℕ → List ℕ",
         "put_bytes bytes at chunk = take at bytes ++ chunk ++ drop (at + length chunk) bytes",
         "",
-        "abbrev pub put_i32 : List ℕ → ℕ → ℤ → List ℕ",
+        "unfoldable pub put_i32 : List ℕ → ℕ → ℤ → List ℕ",
         "put_i32 bytes at value = put_bytes bytes at (little_endian 4 (unsigned 32 value))",
         "",
-        "abbrev pub put_i64 : List ℕ → ℕ → ℤ → List ℕ",
+        "unfoldable pub put_i64 : List ℕ → ℕ → ℤ → List ℕ",
         "put_i64 bytes at value = put_bytes bytes at (little_endian 8 (unsigned 64 value))",
         "",
-        "abbrev pub put_bool : List ℕ → ℕ → Bool → List ℕ",
+        "unfoldable pub put_bool : List ℕ → ℕ → Bool → List ℕ",
         "put_bool bytes at value = put_bytes bytes at (cond value (1 ∷ []) (0 ∷ []))",
         "",
         "abbrev pub window : List ℕ → ℕ → ℕ → List ℕ",
@@ -950,7 +967,7 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
     args = " ".join(arg_names)
     row_ty = "Bool" if out_dtype is DataType.BOOL else "ℤ"
     lines += [
-        "abbrev pub row_over : List ℕ → ℕ → Type 0",
+        "unfoldable pub row_over : List ℕ → ℕ → Type 0",
         f"row_over bytes row = {over_name} {args}",
         "",
         "abbrev pub row_null : List ℕ → ℕ → Bool",
@@ -972,7 +989,7 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         "abbrev pub no_overflow : List ℕ → Type 0",
         "no_overflow bytes = (row : ℕ) → (ltb row (nrows_of bytes) ≡ true) → ¬ row_over bytes row",
         "",
-        "abbrev pub no_overflow_before : List ℕ → ℕ → Type 0",
+        "unfoldable pub no_overflow_before : List ℕ → ℕ → Type 0",
         "no_overflow_before bytes row = (j : ℕ) → (ltb j row ≡ true) → ¬ row_over bytes j",
         "",
     ]
@@ -991,7 +1008,7 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         "abbrev pub row_bytes : List ℕ → ℕ → List ℕ",
         f"row_bytes bytes row = cond (row_null bytes row) ({zeros}) ({payload})",
         "",
-        "abbrev pub values_upto : List ℕ → ℕ → List ℕ",
+        "unfoldable pub values_upto : List ℕ → ℕ → List ℕ",
         "values_upto bytes zero = []",
         "values_upto bytes (suc row) = values_upto bytes row ++ row_bytes bytes row",
         "",
@@ -1034,7 +1051,7 @@ def generate_proofs(
 ) -> str:
     """Specialize shared lemmas, then emit N-column / chunked loop proofs."""
     spec_project = spec_project or project
-    variant = _coerce_proof_variant(variant)
+    variant = effective_variant(project, _coerce_proof_variant(variant))
     text = PROOFS
     out = project.outputs[0][1].dtype
     if out is not DataType.INT32:
@@ -1085,6 +1102,9 @@ row-width bytes row =
         fn = plan.helper_fn(node.index)
         helper_goals.extend([f"{fn}-returns-goal", f"{fn}-returns-then-overflow-goal"])
         helper_goals.extend(_err_goal_names(fn, plan.helper_call_count(node.index)))
+    helper_goals.extend(_err_goal_names("eval_row", plan.helper_call_count(0)))
+    if uses_simd(project, variant):
+        helper_goals.append("eval_tile8-returns-goal")
     if helper_goals:
         text = text.replace(
             "    eval_row-returns-goal, eval_row-returns-then-overflow-goal, load_i32-returns-goal,",
@@ -1093,6 +1113,8 @@ row-width bytes row =
             + ", load_i32-returns-goal,",
         )
     spec_names = all_expression_spec_names(spec_plan)
+    if uses_simd(project, variant):
+        spec_names.extend(["eval_tile8_post", "tile_bit", "tile_lane"])
     col_imports = column_spec_imports(project)
     col_part = f"{col_imports}, " if col_imports else ""
     spec_line = (
@@ -1112,7 +1134,33 @@ row-width bytes row =
         "    run_batch-returns-goal, run_batch-returns-in-Err-goal,",
         "    " + ",\n    ".join(loop_goals.split(", ")) + ",",
     )
+    if uses_simd(project, variant):
+        from rattle_spark.simd_lowering import generate_eval_tile8
+
+        _src, used_posts = generate_eval_tile8(project, spec_project=spec_project)
+        text = text.replace(
+            "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n",
+            "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n"
+            "from native.Bits use bit_not, bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-two-pow-sub-one, bit_or-lt-two-pow\n"
+            "from native.List use get_elem?\n"
+            "from std.Option use some\n"
+            "from RattleGenerated.Prelude use ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌&&◌, ◌||◌\n"
+            "from Rattle.rattle_simd_lib.specs use\n"
+            "    lane_z, eqb_z, fits_i32, fits_i64, kleene_and_val, kleene_and_valid,\n"
+            "    kleene_or_val, kleene_or_valid,\n"
+            "    v_add_i32_checked_post, v_sub_i32_checked_post, v_mul_i32_checked_post,\n"
+            "    v_add_i64_checked_post, v_sub_i64_checked_post, v_mul_i64_checked_post,\n"
+            "    v_add_i32_wrapping_post, v_sub_i32_wrapping_post, v_mul_i32_wrapping_post,\n"
+            "    v_add_i64_wrapping_post, v_sub_i64_wrapping_post, v_mul_i64_wrapping_post,\n"
+            "    v_cmp_lt_post, v_cmp_gt_post, v_cmp_eq_post, v_select_post,\n"
+            "    v_select_overflow_post, tile_effective_overflow_post,\n"
+            "    v_kleene_and_post, v_kleene_or_post, v_kleene_not_post, bit_at\n",
+        )
     text += "\n" + generate_loop_proofs(project, variant)
+    if uses_simd(project, variant):
+        text += generate_tile8_proof(
+            project, used_posts=used_posts, extra_unfold=spec_names
+        )
     text += _returns_proofs(plan, spec_plan)
     return text
 
@@ -1137,11 +1185,12 @@ def _returns_proofs(plan: HelperPlan, spec_plan: HelperPlan | None = None) -> st
         for suffix in suffixes:
             chunks.append(f"pub {fn}-{suffix} {{𝓁}} : {fn}-{suffix}-goal {{𝓁}}\n")
             chunks.append(f"unfolding {opened}\n")
-            chunks.append(f"{fn}-{suffix} known = grind\n\n")
+            tactic = "grind_qf" if "in-Err" in suffix else "grind"
+            chunks.append(f"{fn}-{suffix} known = {tactic}\n\n")
 
     for node in plan.extra_helpers():
         emit(plan.helper_fn(node.index), node.index, plan.helper_call_count(node.index))
-    emit("eval_row", 0)
+    emit("eval_row", 0, plan.helper_call_count(0))
     return "".join(chunks)
 
 
@@ -1158,6 +1207,8 @@ def generate_invariants(
     the unread value tail is still zeros.
     """
     variant = _coerce_proof_variant(variant)
+    if project is not None:
+        variant = effective_variant(project, variant)
     if project is None:
         project = Project(
             (),

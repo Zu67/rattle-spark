@@ -31,6 +31,30 @@ from rattle_spark.toolchain import (
 from rattle_spark.variants import KernelVariant
 
 
+def _simd_dep(source_text: str) -> dict | None:
+    """Verified `rattle_simd_lib` artifacts when the kernel calls it."""
+    if "rattle_simd_lib::" not in source_text:
+        return None
+    from rattle_spark.simd_lib import SIMD_PROCESSOR, ensure_verified
+
+    info = ensure_verified()
+    info = dict(info)
+    info["processor"] = SIMD_PROCESSOR
+    return info
+
+
+def _add_simd_interfaces(cmd: list[str], dep: dict) -> None:
+    cmd.extend(["--interface", dep["rti"], "--codegen-interface", dep["rtc"]])
+
+
+def _add_simd_contracts(cmd: list[str], dep: dict) -> None:
+    cmd.extend(["--contracts", dep["contracts"]])
+
+
+def _add_simd_processor(cmd: list[str], dep: dict) -> None:
+    cmd.extend(["--processor", dep["processor"]])
+
+
 @dataclass
 class CompileResult:
     key: str
@@ -83,7 +107,7 @@ def kernel_key(
             "spec_canonical": spec_project.canonical(),
             "proved": proved,
             "rattle": _rattle_id(),
-            "compiler": "rattle-spark-0.1.10",
+            "compiler": "rattle-spark-0.1.14-simd",
             "variant": variant.value,
         }
     )
@@ -480,6 +504,8 @@ def _compile_proved(entry: CacheEntry, source_text: str) -> CompileResult:
 
 def _rattle_run_proved(entry: CacheEntry) -> CompileResult | None:
     """`rattle-run --proved --release` is `rattle verdict -O3` with library proofs."""
+    if "rattle_simd_lib::" in entry.source.read_text():
+        return None
     home = _rattle_run_home()
     if home is None:
         return None
@@ -625,6 +651,13 @@ def proof_execroot() -> Path | None:
     if env and _proof_ready(Path(env)):
         return Path(env)
     try:
+        from rattle_spark.toolchain import RATTLEUP_ROOT
+
+        if _proof_ready(RATTLEUP_ROOT):
+            return RATTLEUP_ROOT
+    except Exception:
+        pass
+    try:
         root = rattle_root()
         if _proof_ready(root):
             return root
@@ -695,6 +728,7 @@ def _run_theorem_entry(entry: CacheEntry) -> tuple[bool, str, float]:
     compiler = str(rattle_bin())
     logs: list[str] = []
     started = time.perf_counter()
+    simd = _simd_dep(main.read_text())
 
     contracts_cmd = [
         compiler,
@@ -717,6 +751,9 @@ def _run_theorem_entry(entry: CacheEntry) -> tuple[bool, str, float]:
         "--interface",
         str(lib / "library/std/std.rti"),
     ]
+    if simd is not None:
+        _add_simd_interfaces(contracts_cmd, simd)
+        _add_simd_contracts(contracts_cmd, simd)
     for crate in LIBRARY_CRATES:
         contracts_cmd.extend(["--contracts", str(lib / "library" / crate / f"{crate}.contracts")])
     contracts_cmd.extend(["--antt", f"Lib.antt={specs}", "--untracked", str(main)])
@@ -744,6 +781,10 @@ def _run_theorem_entry(entry: CacheEntry) -> tuple[bool, str, float]:
         "--interface",
         str(lib / "library/std/std.rti"),
     ]
+    if simd is not None:
+        _add_simd_interfaces(theorem_cmd, simd)
+        _add_simd_contracts(theorem_cmd, simd)
+        _add_simd_processor(theorem_cmd, simd)
     for crate in LIBRARY_CRATES:
         theorem_cmd.extend(["--contracts", str(lib / "library" / crate / f"{crate}.contracts")])
     theorem_cmd.extend(
@@ -787,6 +828,10 @@ def _run_theorem_rattle_run(entry: CacheEntry) -> tuple[bool, str, float]:
     That command includes `rattle theorem`. Used when no Bazel execroot is
     present. A mutated body should make it return non-zero.
     """
+    if "rattle_simd_lib::" in entry.source.read_text():
+        if proof_execroot() is not None:
+            return _run_theorem_entry(entry)
+        return False, "SIMD kernels need a proof execroot for rattle_simd_lib", 0.0
     home = _rattle_run_home()
     if home is None:
         return False, "no proof execroot and no rattle-run (set RATTLE_HOME or RATTLE_ROOT)", 0.0
@@ -843,6 +888,7 @@ def _direct_proved(entry: CacheEntry) -> CompileResult | None:
     compiler = str(rattle_bin())
     logs: list[str] = []
     started = time.perf_counter()
+    simd = _simd_dep(main.read_text())
 
     contracts_cmd = [
         compiler,
@@ -865,6 +911,9 @@ def _direct_proved(entry: CacheEntry) -> CompileResult | None:
         "--interface",
         str(lib / "library/std/std.rti"),
     ]
+    if simd is not None:
+        _add_simd_interfaces(contracts_cmd, simd)
+        _add_simd_contracts(contracts_cmd, simd)
     for crate in LIBRARY_CRATES:
         contracts_cmd.extend(["--contracts", str(lib / "library" / crate / f"{crate}.contracts")])
     contracts_cmd.extend(["--antt", f"Lib.antt={specs}", "--untracked", str(main)])
@@ -892,6 +941,10 @@ def _direct_proved(entry: CacheEntry) -> CompileResult | None:
         "--interface",
         str(lib / "library/std/std.rti"),
     ]
+    if simd is not None:
+        _add_simd_interfaces(theorem_cmd, simd)
+        _add_simd_contracts(theorem_cmd, simd)
+        _add_simd_processor(theorem_cmd, simd)
     for crate in LIBRARY_CRATES:
         theorem_cmd.extend(["--contracts", str(lib / "library" / crate / f"{crate}.contracts")])
     theorem_cmd.extend(
@@ -932,6 +985,8 @@ def _direct_proved(entry: CacheEntry) -> CompileResult | None:
         str(entry.directory / "kernel.rtg"),
         str(main),
     ]
+    if simd is not None:
+        _add_simd_interfaces(bodies_cmd, simd)
     code, log, _ = _run_rattle(bodies_cmd, root)
     logs.append(log)
     if code != 0 or not bodies.is_file():
@@ -953,11 +1008,17 @@ def _direct_proved(entry: CacheEntry) -> CompileResult | None:
         str(lib / "bazel/checked_linux_logic"),
         "-O3",
     ]
+    if simd is not None:
+        _add_simd_processor(verdict_cmd, simd)
     for crate in LIBRARY_CRATES:
         verdict_cmd.extend(["--bodies", str(lib / "library" / crate / f"{crate}.rtb")])
+    if simd is not None:
+        verdict_cmd.extend(["--bodies", simd["rtb"]])
     verdict_cmd.extend(["--bodies", str(bodies)])
     for crate in LIBRARY_CRATES:
         verdict_cmd.append(str(lib / "library" / crate / f"{crate}.theorem"))
+    if simd is not None:
+        verdict_cmd.append(simd["theorem"])
     verdict_cmd.append(str(theorem))
     code, log, verdict_seconds = _run_rattle(verdict_cmd, root)
     logs.append(log)
