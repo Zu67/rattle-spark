@@ -1,0 +1,898 @@
+[
+  {
+    "query": "int32_ansi_add",
+    "sql": "SELECT a + b AS out FROM t",
+    "nrows": 1000000,
+    "ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1]|out[out=arith:add:ansi(col:0:a:int32:1,col:1:b:int32:1)]",
+    "mode": "verified-pie-required",
+    "c_o3_native": {
+      "label": "clang-O3-march=native",
+      "not_a_verdict": true,
+      "compile_object_seconds": 0.07582918601110578,
+      "compile_fileio_seconds": 0.11174247399321757,
+      "compile_so_seconds": 0.08785036100016441,
+      "fileio_median_s": 0.013776271996903233,
+      "fileio_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+      "fileio_samples_s": [
+        0.013776271996903233,
+        0.012795938993804157,
+        0.013632166999741457,
+        0.016395690996432677,
+        0.014930128993000835
+      ],
+      "instruction_count": 13,
+      "call_count": 1,
+      "simd_mnemonics": [],
+      "objdump_excerpt": "0000000000000020 <rattle_run_buffers>:\n  20:\tmov    $0x4,%eax\n  25:\ttest   %rdi,%rdi\n  28:\tje     387 <rattle_run_buffers+0x367>\n  2e:\tpush   %rbp\n  2f:\tpush   %r15\n  31:\tpush   %r14\n  33:\tpush   %r13\n  35:\tpush   %r12\n  37:\tpush   %rbx\n  38:\tsub    $0x58,%rsp\n  3c:\tmov    (%rdi),%r15d\n  3f:\ttest   %r15,%r15\n  42:\tje     5a <rattle_run_buffers+0x3a>\n  44:\tcmpq   $0x0,0x28(%rdi)\n  49:\tje     379 <rattle_run_buffers+0x359>\n  4f:\tcmpq   $0x0,0x30(%rdi)\n  54:\tje     379 <rattle_run_buffers+0x359>\n  5a:\tmov    0x8(%rdi),%r13\n  5e:\ttest   %r13,%r13\n  61:\tje     379 <rattle_run_buffers+0x359>\n  67:\tmov    0x10(%rdi),%rcx\n  6b:\tmov    %rcx,0x38(%rsp)\n  70:\ttest   %rcx,%rcx\n  73:\tje     379 <rattle_run_buffers+0x359>\n  79:\tmov    0x18(%rdi),%r9\n  7d:\ttest   %r9,%r9\n  80:\tje     379 <rattle_run_buffers+0x359>\n  86:\tmov    0x20(%rdi),%rcx\n  8a:\tmov    %rcx,0x20(%rsp)\n  8f:\ttest   %rcx,%rcx\n  92:\tje     379 <rattle_run_buffers+0x359>\n  98:\txor    %esi,%esi\n  9a:\tmov    0x28(%rdi),%r11\n  9e:\tmov    0x30(%rdi),%rax\n  a2:\tmov    %rax,0x10(%rsp)\n  a7:\ttest   %r15,%r15\n  aa:\tje     309 <rattle_run_buffers+0x2e9>\n  b0:\tmov    %r9,0x18(%rsp)\n  b5:\tlea    0x7(%r15),%rdx\n  b9:\tshr    $0x3,%rdx\n  bd:\tmov    %r11,0x30(%rsp)\n  c2:\tmov    %r11,%rdi\n  c5:\txor    %esi,%esi\n  c7:\tcall   cc <rattle_run_buffers+0xac>\n  cc:\tcmp    $0x8,%r15d\n  d0:\tjae    e3 <rattle_run_buffers+0xc3>\n  d2:\txor    %esi,%esi\n  d4:\tmov    0x18(%rsp),%r9\n  d9:\tmov    0x30(%rsp),%r11\n  de:\tjmp    309 <rattle_run_buffers+0x2e9>\n  e3:\txor    %ecx,%ecx\n  e5:\txor    %edx,%edx\n  e7:\tmov    0x18(%rsp),%r9\n  ec:\tmov    %r15,0x40(%rsp)\n  f1:\tmov    %r13,0x48(%rsp)\n  f6:\tmov    0x38(%rsp),%r12\n  fb:\tnopl   0x0(%rax,%rax,1)\n 100:\tmovzbl 0x0(%r13,%rcx,1),%eax\n 106:\tmov    %rcx,0x50(%rsp)\n 10b:\tmovzbl (%r9,%rcx,1),%edi\n 110:\tand    %eax,%edi\n 112:\tmov    (%r12,%rdx,4),%eax\n 116:\tmov    %edi,%esi\n 118:\tand    $0x1,%sil\n 11c:\tmov    %sil,0xe(%rsp)\n 121:\tmov    0x20(%rsp),%rcx\n 126:\tadd    (%rcx,%rdx,4),%eax\n 129:\tseto   0xf(%rsp)\n 12e:\ttest   %sil,%sil\n 131:\tmov    $0x0,%esi\n 136:\tcmove  %esi,%eax\n 139:\tmov    0x10(%rsp),%rsi\n 13e:\tmov    %eax,(%rsi,%rdx,4)\n 141:\tmov    %rsi,%r9\n 144:\tmov    0x4(%r12,%rdx,4),%eax\n 149:\tmov    %edi,%esi\n 14b:\tand    $0x2,%esi\n 14e:\tshr    $1,%esi\n 150:\tadd    0x4(%rcx,%rdx,4),%eax\n 154:\tseto   0xd(%rsp)\n 159:\ttest   %esi,%esi\n 15b:\tcmove  %esi,%eax\n 15e:\tmov    %eax,0x4(%r9,%rdx,4)\n 163:\tmov    0x8(%r12,%rdx,4),%eax\n 168:\tmov    %edi,%ebp\n 16a:\tand    $0x4,%ebp\n 16d:\tmov    %ebp,%r13d\n 170:\tshr    $0x2,%r13d\n 174:\tadd    0x8(%rcx,%rdx,4),%eax\n 178:\tseto   0xc(%rsp)\n 17d:\ttest   %r13d,%r13d\n 180:\tcmove  %r13d,%eax\n 184:\tmov    %eax,0x8(%r9,%rdx,4)\n 189:\tmov    %r9,%r10\n 18c:\tmov    0xc(%r12,%rdx,4),%eax\n 191:\tmov    %edi,%r8d\n 194:\tand    $0x8,%r8d\n 198:\tmov    %r8d,0x2c(%rsp)\n 19d:\tshr    $0x3,%r8d\n 1a1:\tadd    0xc(%rcx,%rdx,4),%eax\n 1a5:\tseto   0xb(%rsp)\n 1aa:\ttest   %r8d,%r8d\n 1ad:\tcmove  %r8d,%eax\n 1b1:\tmov    %eax,0xc(%r9,%rdx,4)\n 1b6:\tmov    0x10(%r12,%rdx,4),%eax\n 1bb:\tmov    %edi,%ebx\n 1bd:\tand    $0x10,%ebx\n 1c0:\tmov    %ebx,%r9d\n 1c3:\tshr    $0x4,%r9d\n 1c7:\tadd    0x10(%rcx,%rdx,4),%eax\n 1cb:\tseto   0xa(%rsp)\n 1d0:\ttest   %r9d,%r9d\n 1d3:\tcmove  %r9d,%eax\n 1d7:\tmov    %eax,0x10(%r10,%rdx,4)\n 1dc:\tmov    0x14(%r12,%rdx,4),%eax\n 1e1:\tmov    %edi,%r14d\n 1e4:\tand    $0x20,%r14d\n 1e8:\tmov    %r14d,%r15d\n 1eb:\tshr    $0x5,%r15d\n 1ef:\tadd    0x14(%rcx,%rdx,4),%eax\n 1f3:\tseto   0x9(%rsp)\n 1f8:\ttest   %r15d,%r15d\n 1fb:\tcmove  %r15d,%eax\n 1ff:\tmov    %eax,0x14(%r10,%rdx,4)\n 204:\tmov    %edi,%r10d\n 207:\tand    $0x40,%r10d\n 20b:\tmov    %r10d,%r11d\n 20e:\tshr    $0x6,%r11d\n 212:\tmov    0x18(%r12,%rdx,4),%eax\n 217:\tadd    0x18(%rcx,%rdx,4),%eax\n 21b:\tseto   0x8(%rsp)\n 220:\ttest   %r11d,%r11d\n 223:\tcmove  %r11d,%eax\n 227:\tmov    0x10(%rsp),%rcx\n 22c:\tmov    %eax,0x18(%rcx,%rdx,4)\n 230:\tmov    0x1c(%r12,%rdx,4),%eax\n 235:\tmov    0x20(%rsp),%rcx\n 23a:\tadd    0x1c(%rcx,%rdx,4),%eax\n 23e:\tseto   0x7(%rsp)\n 243:\ttest   %dil,%dil\n 246:\tmov    $0x0,%ecx\n 24b:\tcmovns %ecx,%eax",
+      "shared_object": "/tmp/f109-1000000/_work/int32_ansi_add/cso/int32_ansi_add_ansi.so",
+      "fileio_binary": "/tmp/f109-1000000/_work/int32_ansi_add/cfile/int32_ansi_add_fileio"
+    },
+    "llvm_o3_proxy": {
+      "llvm_proxy_A_prim_never": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_A_prim_always": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_E_prim_never": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_E_prim_always": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      }
+    },
+    "verified_pie": {
+      "A": {
+        "variant": "A",
+        "status": "verified",
+        "label": "rattle-verdict-O3-static-pie",
+        "proved": true,
+        "build_wall_seconds": 7.786807355994824,
+        "compile_seconds": 3.368,
+        "verify_seconds": 3.568,
+        "sha256": "8264e5d3b712f739dd0868f68c551fde33db9d1619bb4b29b5479bc93b569a19",
+        "binary": "/tmp/f109-1000000/_work/int32_ansi_add/cache/0c7b8b54605b51e272b2cc643adcba5fab98d04ed6b7cdb1328706a7145760b4/kernel",
+        "note": null,
+        "output_checks": {
+          "reference": "live PySpark (ANSI) cross-checked with Python ANSI evaluator",
+          "reference_note": null,
+          "checked": {
+            "c_fileio": 6,
+            "pie_A_worker_warmup": 1,
+            "pie_A_oneshot": 6,
+            "pie_A_worker": 5,
+            "pie_A_oneshot_tail7": 1,
+            "pie_A_worker_tail7": 1,
+            "pie_A_oneshot_tail8": 1,
+            "pie_A_worker_tail8": 1,
+            "pie_A_oneshot_tail9": 1,
+            "pie_A_worker_tail9": 1
+          },
+          "tail_batches": {
+            "7": "ok",
+            "8": "ok",
+            "9": "ok"
+          }
+        },
+        "cached_execution": {
+          "oneshot_fork_exec_median_s": 0.014542805001838133,
+          "oneshot_samples_s": [
+            0.01550018299894873,
+            0.014542805001838133,
+            0.01253886500489898,
+            0.013992020991281606,
+            0.017233114995178767
+          ],
+          "persistent_worker_median_s": 0.009282710001571104,
+          "persistent_worker_samples_s": [
+            0.01331688099890016,
+            0.009239715989679098,
+            0.009282710001571104,
+            0.00916394399246201,
+            0.009414942003786564
+          ],
+          "persistent_worker_decode_median_s": 0.22157834698737133,
+          "persistent_worker_decode_samples_s": [
+            0.21933637899928726,
+            0.22000087599735707,
+            0.22157834698737133,
+            0.22219337199931033,
+            0.22363756700360682
+          ],
+          "oneshot_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+          "ipc_spawn_note": "oneshot includes fork/exec + two file I/Os + run_batch; worker includes two FIFO I/Os + run_batch (no per-batch exec). run_batch is the proved kernel in both cases."
+        },
+        "end_to_end_oneshot_median_s": 0.014542805001838133,
+        "verdict_excerpt": "rattle verdict -O3\ntheorem_seconds=3.368\nverdict_seconds=3.568\n",
+        "theorem_seconds": 3.368,
+        "verdict_seconds": 3.568
+      },
+      "E": {
+        "variant": "E",
+        "status": "verified",
+        "label": "rattle-verdict-O3-static-pie",
+        "proved": true,
+        "build_wall_seconds": 10.862467985003605,
+        "compile_seconds": 6.362,
+        "verify_seconds": 3.298,
+        "sha256": "4b6b9743c79d2b8d4133f15a391a6cab0f1545fcc30175f8bd12584a4ae9b6ba",
+        "binary": "/tmp/f109-1000000/_work/int32_ansi_add/cache/0fefc2a3ae0eca8c8861bd46990cc3b46761de886466ebd82e47c9757bb82939/kernel",
+        "note": null,
+        "output_checks": {
+          "reference": "live PySpark (ANSI) cross-checked with Python ANSI evaluator",
+          "reference_note": null,
+          "checked": {
+            "c_fileio": 6,
+            "pie_A_worker_warmup": 1,
+            "pie_A_oneshot": 6,
+            "pie_A_worker": 5,
+            "pie_A_oneshot_tail7": 1,
+            "pie_A_worker_tail7": 1,
+            "pie_A_oneshot_tail8": 1,
+            "pie_A_worker_tail8": 1,
+            "pie_A_oneshot_tail9": 1,
+            "pie_A_worker_tail9": 1,
+            "pie_E_worker_warmup": 1,
+            "pie_E_oneshot": 6,
+            "pie_E_worker": 5,
+            "pie_E_oneshot_tail7": 1,
+            "pie_E_worker_tail7": 1,
+            "pie_E_oneshot_tail8": 1,
+            "pie_E_worker_tail8": 1,
+            "pie_E_oneshot_tail9": 1,
+            "pie_E_worker_tail9": 1
+          },
+          "tail_batches": {
+            "7": "ok",
+            "8": "ok",
+            "9": "ok"
+          }
+        },
+        "cached_execution": {
+          "oneshot_fork_exec_median_s": 0.015259731997502968,
+          "oneshot_samples_s": [
+            0.015721646006568335,
+            0.015259731997502968,
+            0.015446368008269928,
+            0.015135844005271792,
+            0.013293914991663769
+          ],
+          "persistent_worker_median_s": 0.01029076000850182,
+          "persistent_worker_samples_s": [
+            0.014432618991122581,
+            0.011338570999214426,
+            0.010208442996372469,
+            0.010259785995003767,
+            0.01029076000850182
+          ],
+          "persistent_worker_decode_median_s": 0.23723145099938847,
+          "persistent_worker_decode_samples_s": [
+            0.23723145099938847,
+            0.23393461799423676,
+            0.23324131900153589,
+            0.24405547000060324,
+            0.2406647039897507
+          ],
+          "oneshot_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+          "ipc_spawn_note": "oneshot includes fork/exec + two file I/Os + run_batch; worker includes two FIFO I/Os + run_batch (no per-batch exec). run_batch is the proved kernel in both cases."
+        },
+        "end_to_end_oneshot_median_s": 0.015259731997502968,
+        "verdict_excerpt": "rattle verdict -O3\ntheorem_seconds=6.362\nverdict_seconds=3.298\n",
+        "theorem_seconds": 6.362,
+        "verdict_seconds": 3.298
+      }
+    },
+    "optional_engines": {
+      "pyarrow": {
+        "median_s": 0.0010887719981838018,
+        "samples_s": [
+          0.0018168359965784475,
+          0.0013402859913185239,
+          0.0010887719981838018,
+          0.001081673995940946,
+          0.0010666659945854917
+        ],
+        "note": "PyArrow integer overflow wraps; Spark ANSI fails. Not a verdict."
+      },
+      "duckdb": {
+        "median_s": 0.002045639994321391,
+        "samples_s": [
+          0.0027060420106863603,
+          0.0024353680055355653,
+          0.001980201996047981,
+          0.002045639994321391,
+          0.0019698079995578155
+        ],
+        "note": "DuckDB integer overflow is not Spark ANSI. Not a verdict."
+      },
+      "pyspark": {
+        "median_s": 0.05830825799785089,
+        "samples_s": [
+          0.056409299999359064,
+          0.06020721599634271
+        ],
+        "nrows_timed": 20000,
+        "note": "Spark toArrow() includes JVM exec + IPC, not a C-ABI kernel."
+      }
+    }
+  },
+  {
+    "query": "int32_ansi_mul_add",
+    "sql": "SELECT a * b + c AS out FROM t",
+    "nrows": 1000000,
+    "ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1,c:int32:1]|out[out=arith:add:ansi(arith:mul:ansi(col:0:a:int32:1,col:1:b:int32:1),col:2:c:int32:1)]",
+    "mode": "verified-pie-required",
+    "c_o3_native": {
+      "label": "clang-O3-march=native",
+      "not_a_verdict": true,
+      "compile_object_seconds": 0.06695673101057764,
+      "compile_fileio_seconds": 0.1627074550051475,
+      "compile_so_seconds": 0.10566371800086927,
+      "fileio_median_s": 0.01901926498976536,
+      "fileio_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+      "fileio_samples_s": [
+        0.01617022999562323,
+        0.019105822007986717,
+        0.01901926498976536,
+        0.019475997003610246,
+        0.01781756700074766
+      ],
+      "instruction_count": 14,
+      "call_count": 1,
+      "simd_mnemonics": [
+        "vmovdqa"
+      ],
+      "objdump_excerpt": "0000000000000020 <rattle_run_buffers>:\n  20:\tmov    $0x4,%eax\n  25:\ttest   %rdi,%rdi\n  28:\tje     6cf <rattle_run_buffers+0x6af>\n  2e:\tpush   %rbp\n  2f:\tpush   %r15\n  31:\tpush   %r14\n  33:\tpush   %r13\n  35:\tpush   %r12\n  37:\tpush   %rbx\n  38:\tsub    $0x98,%rsp\n  3f:\tmov    (%rdi),%r12d\n  42:\ttest   %r12,%r12\n  45:\tje     5d <rattle_run_buffers+0x3d>\n  47:\tcmpq   $0x0,0x38(%rdi)\n  4c:\tje     6be <rattle_run_buffers+0x69e>\n  52:\tcmpq   $0x0,0x40(%rdi)\n  57:\tje     6be <rattle_run_buffers+0x69e>\n  5d:\tmov    0x8(%rdi),%r13\n  61:\ttest   %r13,%r13\n  64:\tje     6be <rattle_run_buffers+0x69e>\n  6a:\tmov    0x10(%rdi),%rcx\n  6e:\tmov    %rcx,0x78(%rsp)\n  73:\ttest   %rcx,%rcx\n  76:\tje     6be <rattle_run_buffers+0x69e>\n  7c:\tmov    0x18(%rdi),%rcx\n  80:\tmov    %rcx,0x70(%rsp)\n  85:\ttest   %rcx,%rcx\n  88:\tje     6be <rattle_run_buffers+0x69e>\n  8e:\tmov    0x20(%rdi),%rcx\n  92:\tmov    %rcx,0x68(%rsp)\n  97:\ttest   %rcx,%rcx\n  9a:\tje     6be <rattle_run_buffers+0x69e>\n  a0:\tmov    0x28(%rdi),%rcx\n  a4:\tmov    %rcx,0x60(%rsp)\n  a9:\ttest   %rcx,%rcx\n  ac:\tje     6be <rattle_run_buffers+0x69e>\n  b2:\tmov    0x30(%rdi),%rcx\n  b6:\tmov    %rcx,0x58(%rsp)\n  bb:\ttest   %rcx,%rcx\n  be:\tje     6be <rattle_run_buffers+0x69e>\n  c4:\tmov    0x38(%rdi),%rax\n  c8:\tmov    0x40(%rdi),%rcx\n  cc:\tmov    %rcx,0x8(%rsp)\n  d1:\ttest   %r12,%r12\n  d4:\tmov    %rax,0x50(%rsp)\n  d9:\tje     f4 <rattle_run_buffers+0xd4>\n  db:\tlea    0x7(%r12),%rdx\n  e0:\tshr    $0x3,%rdx\n  e4:\tmov    %rax,%rdi\n  e7:\txor    %esi,%esi\n  e9:\tcall   ee <rattle_run_buffers+0xce>\n  ee:\tcmp    $0x8,%r12d\n  f2:\tjae    fb <rattle_run_buffers+0xdb>\n  f4:\txor    %edx,%edx\n  f6:\tjmp    5d1 <rattle_run_buffers+0x5b1>\n  fb:\tvpmovsxbd 0x0(%rip),%xmm0        # 104 <rattle_run_buffers+0xe4>\n 104:\tvpmovsxbd 0x0(%rip),%xmm1        # 10d <rattle_run_buffers+0xed>\n 10d:\tvpbroadcastd 0x0(%rip),%xmm2        # 116 <rattle_run_buffers+0xf6>\n 116:\tvpmovsxbd 0x0(%rip),%xmm3        # 11f <rattle_run_buffers+0xff>\n 11f:\tmov    $0xfb,%al\n 121:\tkmovd  %eax,%k0\n 125:\tkmovw  %k0,0x6(%rsp)\n 12b:\tvpmovsxbw 0x0(%rip),%ymm4        # 134 <rattle_run_buffers+0x114>\n 134:\tvmovd  0x0(%rip),%xmm5        # 13c <rattle_run_buffers+0x11c>\n 13c:\txor    %esi,%esi\n 13e:\txor    %ecx,%ecx\n 140:\tmov    %r12,0x88(%rsp)\n 148:\tmov    %r13,0x80(%rsp)\n 150:\tmov    0x68(%rsp),%rbx\n 155:\tdata16 cs nopw 0x0(%rax,%rax,1)\n 160:\tmovzbl 0x0(%r13,%rsi,1),%eax\n 166:\tmov    0x70(%rsp),%rdx\n 16b:\tmovzbl (%rdx,%rsi,1),%edx\n 16f:\tand    %eax,%edx\n 171:\tmov    0x60(%rsp),%rax\n 176:\tmov    %rsi,0x90(%rsp)\n 17e:\tmovzbl (%rax,%rsi,1),%r12d\n 183:\tmov    %edx,%eax\n 185:\tmov    %edx,%r11d\n 188:\tmov    %edx,0x18(%rsp)\n 18c:\tnot    %eax\n 18e:\tmov    0x78(%rsp),%r9\n 193:\tmov    (%r9,%rcx,4),%esi\n 197:\tmov    %r12d,%ebp\n 19a:\tand    $0x1,%ebp\n 19d:\tmov    %ebp,0x48(%rsp)\n 1a1:\txor    $0x1,%ebp\n 1a4:\tmov    %eax,%edi\n 1a6:\tand    $0x1,%edi\n 1a9:\tmov    %edi,0x40(%rsp)\n 1ad:\timul   (%rbx,%rcx,4),%esi\n 1b1:\tseto   %dl\n 1b4:\tmov    %edx,0x4c(%rsp)\n 1b8:\tmov    0x58(%rsp),%rdx\n 1bd:\tadd    (%rdx,%rcx,4),%esi\n 1c0:\tseto   %r8b\n 1c4:\tmov    %r8d,0x44(%rsp)\n 1c9:\tor     %edi,%ebp\n 1cb:\tmov    %ebp,0x10(%rsp)\n 1cf:\tmov    $0x0,%r8d\n 1d5:\tcmovne %r8d,%esi\n 1d9:\txor    %edi,%edi\n 1db:\tmov    0x8(%rsp),%r8\n 1e0:\tmov    %esi,(%r8,%rcx,4)\n 1e4:\tmov    %r8,%r10\n 1e7:\tmov    0x4(%r9,%rcx,4),%r8d\n 1ec:\tmov    %r12d,%esi\n 1ef:\tand    $0x2,%esi\n 1f2:\tmov    %esi,0x3c(%rsp)\n 1f6:\tshr    $1,%esi\n 1f8:\txor    $0x1,%esi\n 1fb:\txor    %ebp,%ebp\n 1fd:\ttest   $0x2,%r11b\n 201:\tsete   %bpl\n 205:\tmov    %ebp,0x30(%rsp)\n 209:\timul   0x4(%rbx,%rcx,4),%r8d\n 20f:\tseto   %r11b\n 213:\tmov    %r11d,0x38(%rsp)\n 218:\tadd    0x4(%rdx,%rcx,4),%r8d\n 21d:\tseto   %r11b\n 221:\tmov    %r11d,0x34(%rsp)\n 226:\tor     %ebp,%esi\n 228:\tcmovne %edi,%r8d\n 22c:\tmov    %r8d,0x4(%r10,%rcx,4)\n 231:\tvpbroadcastd %eax,%xmm6\n 237:\tmov    0x8(%r9,%rcx,4),%eax\n 23c:\timul   0x8(%rbx,%rcx,4),%eax\n 241:\tseto   %r8b\n 245:\tmov    %r8d,0x2c(%rsp)\n 24a:\tadd    0x8(%rdx,%rcx,4),%eax\n 24e:\tseto   %r8b\n 252:\tmov    %r8d,0x24(%rsp)\n 257:\tvpbr",
+      "shared_object": "/tmp/f109-1000000/_work/int32_ansi_mul_add/cso/int32_ansi_mul_add_ansi.so",
+      "fileio_binary": "/tmp/f109-1000000/_work/int32_ansi_mul_add/cfile/int32_ansi_mul_add_fileio"
+    },
+    "llvm_o3_proxy": {
+      "llvm_proxy_A_prim_never": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_A_prim_always": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_E_prim_never": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_E_prim_always": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      }
+    },
+    "verified_pie": {
+      "A": {
+        "variant": "A",
+        "status": "verified",
+        "label": "rattle-verdict-O3-static-pie",
+        "proved": true,
+        "build_wall_seconds": 9.77249916800065,
+        "compile_seconds": 4.091,
+        "verify_seconds": 3.956,
+        "sha256": "cc515c1a4a7d134f64a936c542fec561b212ed329a1a7f81f31e0bf411f12999",
+        "binary": "/tmp/f109-1000000/_work/int32_ansi_mul_add/cache/813835b78d55da1176433ae615935c0fe71236c5130c69cba8fe5354cafab00a/kernel",
+        "note": null,
+        "output_checks": {
+          "reference": "live PySpark (ANSI) cross-checked with Python ANSI evaluator",
+          "reference_note": null,
+          "checked": {
+            "c_fileio": 6,
+            "pie_A_worker_warmup": 1,
+            "pie_A_oneshot": 6,
+            "pie_A_worker": 5,
+            "pie_A_oneshot_tail7": 1,
+            "pie_A_worker_tail7": 1,
+            "pie_A_oneshot_tail8": 1,
+            "pie_A_worker_tail8": 1,
+            "pie_A_oneshot_tail9": 1,
+            "pie_A_worker_tail9": 1
+          },
+          "tail_batches": {
+            "7": "ok",
+            "8": "ok",
+            "9": "ok"
+          }
+        },
+        "cached_execution": {
+          "oneshot_fork_exec_median_s": 0.019823551003355533,
+          "oneshot_samples_s": [
+            0.020411379999131896,
+            0.02062301400292199,
+            0.019823551003355533,
+            0.016281288990285248,
+            0.017719817988108844
+          ],
+          "persistent_worker_median_s": 0.015324043997679837,
+          "persistent_worker_samples_s": [
+            0.02259673600201495,
+            0.019340536004165187,
+            0.015324043997679837,
+            0.014203076003468595,
+            0.014994925004430115
+          ],
+          "persistent_worker_decode_median_s": 0.23298389800766017,
+          "persistent_worker_decode_samples_s": [
+            0.23298389800766017,
+            0.2394607839960372,
+            0.23054602500633337,
+            0.23056854099559132,
+            0.23522147499897983
+          ],
+          "oneshot_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+          "ipc_spawn_note": "oneshot includes fork/exec + two file I/Os + run_batch; worker includes two FIFO I/Os + run_batch (no per-batch exec). run_batch is the proved kernel in both cases."
+        },
+        "end_to_end_oneshot_median_s": 0.019823551003355533,
+        "verdict_excerpt": "rattle verdict -O3\ntheorem_seconds=4.091\nverdict_seconds=3.956\n",
+        "theorem_seconds": 4.091,
+        "verdict_seconds": 3.956
+      },
+      "E": {
+        "variant": "E",
+        "status": "verified",
+        "label": "rattle-verdict-O3-static-pie",
+        "proved": true,
+        "build_wall_seconds": 10.154147758992622,
+        "compile_seconds": 6.145,
+        "verify_seconds": 3.239,
+        "sha256": "1d70d3cbb75fff491b8009ad3ab4501b7b2479bea6a9071ccc76765e5ab0976c",
+        "binary": "/tmp/f109-1000000/_work/int32_ansi_mul_add/cache/662b132ff8d34b32eb0db7479a2e25f069099d0fda8752536be1954a900d6a86/kernel",
+        "note": null,
+        "output_checks": {
+          "reference": "live PySpark (ANSI) cross-checked with Python ANSI evaluator",
+          "reference_note": null,
+          "checked": {
+            "c_fileio": 6,
+            "pie_A_worker_warmup": 1,
+            "pie_A_oneshot": 6,
+            "pie_A_worker": 5,
+            "pie_A_oneshot_tail7": 1,
+            "pie_A_worker_tail7": 1,
+            "pie_A_oneshot_tail8": 1,
+            "pie_A_worker_tail8": 1,
+            "pie_A_oneshot_tail9": 1,
+            "pie_A_worker_tail9": 1,
+            "pie_E_worker_warmup": 1,
+            "pie_E_oneshot": 6,
+            "pie_E_worker": 5,
+            "pie_E_oneshot_tail7": 1,
+            "pie_E_worker_tail7": 1,
+            "pie_E_oneshot_tail8": 1,
+            "pie_E_worker_tail8": 1,
+            "pie_E_oneshot_tail9": 1,
+            "pie_E_worker_tail9": 1
+          },
+          "tail_batches": {
+            "7": "ok",
+            "8": "ok",
+            "9": "ok"
+          }
+        },
+        "cached_execution": {
+          "oneshot_fork_exec_median_s": 0.01937127699784469,
+          "oneshot_samples_s": [
+            0.01861900999210775,
+            0.019937313001719303,
+            0.018372716003796086,
+            0.02178358900710009,
+            0.01937127699784469
+          ],
+          "persistent_worker_median_s": 0.020198204991174862,
+          "persistent_worker_samples_s": [
+            0.02222982699458953,
+            0.020198204991174862,
+            0.01836263701261487,
+            0.020744369001477025,
+            0.017169653001474217
+          ],
+          "persistent_worker_decode_median_s": 0.24530180799774826,
+          "persistent_worker_decode_samples_s": [
+            0.24530180799774826,
+            0.23950039999908768,
+            0.24159342699567787,
+            0.24558164300106,
+            0.25024653699074406
+          ],
+          "oneshot_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+          "ipc_spawn_note": "oneshot includes fork/exec + two file I/Os + run_batch; worker includes two FIFO I/Os + run_batch (no per-batch exec). run_batch is the proved kernel in both cases."
+        },
+        "end_to_end_oneshot_median_s": 0.01937127699784469,
+        "verdict_excerpt": "rattle verdict -O3\ntheorem_seconds=6.145\nverdict_seconds=3.239\n",
+        "theorem_seconds": 6.145,
+        "verdict_seconds": 3.239
+      }
+    },
+    "optional_engines": {
+      "pyarrow": {
+        "skipped": "'int32_ansi_mul_add'"
+      },
+      "duckdb": {
+        "median_s": 0.0026748000091174617,
+        "samples_s": [
+          0.0030669679981656373,
+          0.0028954199951840565,
+          0.0025489490071777254,
+          0.002519406989449635,
+          0.0026748000091174617
+        ],
+        "note": "DuckDB integer overflow is not Spark ANSI. Not a verdict."
+      },
+      "pyspark": {
+        "median_s": 0.04776725850388175,
+        "samples_s": [
+          0.04687104299955536,
+          0.04866347400820814
+        ],
+        "nrows_timed": 20000,
+        "note": "Spark toArrow() includes JVM exec + IPC, not a C-ABI kernel."
+      }
+    }
+  },
+  {
+    "query": "g1_case_gt100",
+    "sql": "SELECT CASE WHEN a > 100 THEN a + b ELSE a - b END AS out FROM t",
+    "nrows": 1000000,
+    "ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1]|out[out=case:int32:when(cmp:gt(col:0:a:int32:1,lit:int32:100:0)=>arith:add:ansi(col:0:a:int32:1,col:1:b:int32:1)),else(arith:sub:ansi(col:0:a:int32:1,col:1:b:int32:1))]",
+    "mode": "verified-pie-required",
+    "c_o3_native": {
+      "label": "clang-O3-march=native",
+      "not_a_verdict": true,
+      "compile_object_seconds": 0.06673350800701883,
+      "compile_fileio_seconds": 0.1277562500035856,
+      "compile_so_seconds": 0.1142081929865526,
+      "fileio_median_s": 0.012597317007021047,
+      "fileio_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+      "fileio_samples_s": [
+        0.012309613011893816,
+        0.012597317007021047,
+        0.011801102999015711,
+        0.01779733299918007,
+        0.014203807004378177
+      ],
+      "instruction_count": 13,
+      "call_count": 1,
+      "simd_mnemonics": [
+        "vmovdqa"
+      ],
+      "objdump_excerpt": "0000000000000020 <rattle_run_buffers>:\n  20:\tmov    $0x4,%eax\n  25:\ttest   %rdi,%rdi\n  28:\tje     68a <rattle_run_buffers+0x66a>\n  2e:\tpush   %rbp\n  2f:\tpush   %r15\n  31:\tpush   %r14\n  33:\tpush   %r13\n  35:\tpush   %r12\n  37:\tpush   %rbx\n  38:\tsub    $0x58,%rsp\n  3c:\tmov    (%rdi),%r12d\n  3f:\ttest   %r12,%r12\n  42:\tje     5a <rattle_run_buffers+0x3a>\n  44:\tcmpq   $0x0,0x28(%rdi)\n  49:\tje     67c <rattle_run_buffers+0x65c>\n  4f:\tcmpq   $0x0,0x30(%rdi)\n  54:\tje     67c <rattle_run_buffers+0x65c>\n  5a:\tmov    0x8(%rdi),%r13\n  5e:\ttest   %r13,%r13\n  61:\tje     67c <rattle_run_buffers+0x65c>\n  67:\tmov    0x10(%rdi),%rcx\n  6b:\tmov    %rcx,0x8(%rsp)\n  70:\ttest   %rcx,%rcx\n  73:\tje     67c <rattle_run_buffers+0x65c>\n  79:\tmov    0x18(%rdi),%rcx\n  7d:\tmov    %rcx,0x38(%rsp)\n  82:\ttest   %rcx,%rcx\n  85:\tje     67c <rattle_run_buffers+0x65c>\n  8b:\tmov    0x20(%rdi),%rcx\n  8f:\tmov    %rcx,0x18(%rsp)\n  94:\ttest   %rcx,%rcx\n  97:\tje     67c <rattle_run_buffers+0x65c>\n  9d:\tmov    0x28(%rdi),%rax\n  a1:\tmov    0x30(%rdi),%rcx\n  a5:\tmov    %rcx,0x10(%rsp)\n  aa:\ttest   %r12,%r12\n  ad:\tmov    %rax,0x30(%rsp)\n  b2:\tje     cd <rattle_run_buffers+0xad>\n  b4:\tlea    0x7(%r12),%rdx\n  b9:\tshr    $0x3,%rdx\n  bd:\tmov    %rax,%rdi\n  c0:\txor    %esi,%esi\n  c2:\tcall   c7 <rattle_run_buffers+0xa7>\n  c7:\tcmp    $0x8,%r12d\n  cb:\tjae    d4 <rattle_run_buffers+0xb4>\n  cd:\txor    %edx,%edx\n  cf:\tjmp    581 <rattle_run_buffers+0x561>\n  d4:\tvpmovsxbd 0x0(%rip),%xmm0        # dd <rattle_run_buffers+0xbd>\n  dd:\tvpmovsxbd 0x0(%rip),%xmm1        # e6 <rattle_run_buffers+0xc6>\n  e6:\tvpbroadcastd 0x0(%rip),%xmm2        # ef <rattle_run_buffers+0xcf>\n  ef:\tvpmovsxbd 0x0(%rip),%ymm3        # f8 <rattle_run_buffers+0xd8>\n  f8:\tvpmovsxbw 0x0(%rip),%ymm4        # 101 <rattle_run_buffers+0xe1>\n 101:\tvmovd  0x0(%rip),%xmm5        # 109 <rattle_run_buffers+0xe9>\n 109:\txor    %esi,%esi\n 10b:\txor    %ecx,%ecx\n 10d:\tmov    %r12,0x48(%rsp)\n 112:\tmov    %r13,0x40(%rsp)\n 117:\tnopw   0x0(%rax,%rax,1)\n 120:\tmovzbl 0x0(%r13,%rsi,1),%edx\n 126:\tmov    0x38(%rsp),%rax\n 12b:\tmov    %rsi,0x50(%rsp)\n 130:\tmovzbl (%rax,%rsi,1),%eax\n 134:\tmov    %eax,%r9d\n 137:\tmov    %eax,%r14d\n 13a:\tmov    %eax,0x2c(%rsp)\n 13e:\tnot    %r9d\n 141:\tmov    0x8(%rsp),%rax\n 146:\tmov    (%rax,%rcx,4),%r8d\n 14a:\tmov    %rax,%rsi\n 14d:\tmov    %edx,%eax\n 14f:\tmov    %edx,%r15d\n 152:\tand    $0x1,%eax\n 155:\tsete   %r10b\n 159:\txor    $0x1,%eax\n 15c:\tmov    %r9d,%edx\n 15f:\tand    $0x1,%edx\n 162:\tor     %eax,%edx\n 164:\tcmp    $0x65,%r8d\n 168:\tsetl   %al\n 16b:\tmov    0x18(%rsp),%rdi\n 170:\tmov    (%rdi,%rcx,4),%r11d\n 174:\tor     %r10b,%al\n 177:\txor    %ebx,%ebx\n 179:\tmov    %r8d,%r10d\n 17c:\tadd    %r11d,%r10d\n 17f:\tseto   %bl\n 182:\txor    %ebp,%ebp\n 184:\tsub    %r11d,%r8d\n 187:\tseto   %bpl\n 18b:\ttest   %al,%al\n 18d:\tcmovne %ebp,%ebx\n 190:\tcmove  %r10d,%r8d\n 194:\tmov    %edx,%eax\n 196:\txor    $0x1,%al\n 198:\tmovzbl %al,%r10d\n 19c:\ttest   %bl,%bl\n 19e:\tmov    $0x0,%eax\n 1a3:\tcmove  %eax,%r10d\n 1a7:\tmov    %edx,0x24(%rsp)\n 1ab:\ttest   %edx,%edx\n 1ad:\tcmovne %eax,%r8d\n 1b1:\txor    %edx,%edx\n 1b3:\tmov    0x10(%rsp),%rax\n 1b8:\tmov    %r8d,(%rax,%rcx,4)\n 1bc:\tmov    %rax,%r12\n 1bf:\tmov    0x4(%rsi,%rcx,4),%ebx\n 1c3:\tmov    %rsi,%r13\n 1c6:\tmov    %r15d,%eax\n 1c9:\tmov    %r15d,%esi\n 1cc:\tmov    %r15d,0x28(%rsp)\n 1d1:\tand    $0x2,%eax\n 1d4:\tsete   %r11b\n 1d8:\tshr    $1,%eax\n 1da:\txor    $0x1,%eax\n 1dd:\txor    %r8d,%r8d\n 1e0:\ttest   $0x2,%r14b\n 1e4:\tsete   %r8b\n 1e8:\tor     %eax,%r8d\n 1eb:\tcmp    $0x65,%ebx\n 1ee:\tsetl   %al\n 1f1:\tmov    0x4(%rdi,%rcx,4),%ebp\n 1f5:\tor     %r11b,%al\n 1f8:\txor    %r14d,%r14d\n 1fb:\tmov    %ebx,%r11d\n 1fe:\tadd    %ebp,%r11d\n 201:\tseto   %r14b\n 205:\txor    %r15d,%r15d\n 208:\tsub    %ebp,%ebx\n 20a:\tseto   %r15b\n 20e:\ttest   %al,%al\n 210:\tcmovne %r15d,%r14d\n 214:\tcmove  %r11d,%ebx\n 218:\tmov    %r8d,%eax\n 21b:\txor    $0x1,%al\n 21d:\tmovzbl %al,%r11d\n 221:\ttest   %r14b,%r14b\n 224:\tcmove  %edx,%r11d\n 228:\tor     %r10d,%r11d\n 22b:\ttest   %r8d,%r8d\n 22e:\tcmovne %edx,%ebx\n 231:\tmov    %ebx,0x4(%r12,%rcx,4)\n 236:\tmov    0",
+      "shared_object": "/tmp/f109-1000000/_work/g1_case_gt100/cso/g1_case_gt100_ansi.so",
+      "fileio_binary": "/tmp/f109-1000000/_work/g1_case_gt100/cfile/g1_case_gt100_fileio"
+    },
+    "llvm_o3_proxy": {
+      "llvm_proxy_A_prim_never": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_A_prim_always": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_E_prim_never": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_E_prim_always": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      }
+    },
+    "verified_pie": {
+      "A": {
+        "variant": "A",
+        "status": "verified",
+        "label": "rattle-verdict-O3-static-pie",
+        "proved": true,
+        "build_wall_seconds": 7.42467960799695,
+        "compile_seconds": 3.36,
+        "verify_seconds": 3.276,
+        "sha256": "b24e409e013d88e812971a5696fdc3fed70846f9035de04d5a94d483e7cca9d4",
+        "binary": "/tmp/f109-1000000/_work/g1_case_gt100/cache/6bb249ad13147c69d79e6047f6451007c484ba0d09db0bc51bb7f976eb8725f0/kernel",
+        "note": null,
+        "output_checks": {
+          "reference": "live PySpark (ANSI) cross-checked with Python ANSI evaluator",
+          "reference_note": null,
+          "checked": {
+            "c_fileio": 6,
+            "pie_A_worker_warmup": 1,
+            "pie_A_oneshot": 6,
+            "pie_A_worker": 5,
+            "pie_A_oneshot_tail7": 1,
+            "pie_A_worker_tail7": 1,
+            "pie_A_oneshot_tail8": 1,
+            "pie_A_worker_tail8": 1,
+            "pie_A_oneshot_tail9": 1,
+            "pie_A_worker_tail9": 1
+          },
+          "tail_batches": {
+            "7": "ok",
+            "8": "ok",
+            "9": "ok"
+          }
+        },
+        "cached_execution": {
+          "oneshot_fork_exec_median_s": 0.013475594998453744,
+          "oneshot_samples_s": [
+            0.012326087002293207,
+            0.01378053599910345,
+            0.013475594998453744,
+            0.013544348010327667,
+            0.012492824011133052
+          ],
+          "persistent_worker_median_s": 0.010602463997201994,
+          "persistent_worker_samples_s": [
+            0.014338445995235816,
+            0.010810406995005906,
+            0.009855481999693438,
+            0.009691908999229781,
+            0.010602463997201994
+          ],
+          "persistent_worker_decode_median_s": 0.2411770000035176,
+          "persistent_worker_decode_samples_s": [
+            0.2402231500018388,
+            0.2555227859993465,
+            0.23816649601212703,
+            0.2411770000035176,
+            0.2664865179976914
+          ],
+          "oneshot_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+          "ipc_spawn_note": "oneshot includes fork/exec + two file I/Os + run_batch; worker includes two FIFO I/Os + run_batch (no per-batch exec). run_batch is the proved kernel in both cases."
+        },
+        "end_to_end_oneshot_median_s": 0.013475594998453744,
+        "verdict_excerpt": "rattle verdict -O3\ntheorem_seconds=3.360\nverdict_seconds=3.276\n",
+        "theorem_seconds": 3.36,
+        "verdict_seconds": 3.276
+      },
+      "E": {
+        "variant": "E",
+        "status": "verified",
+        "label": "rattle-verdict-O3-static-pie",
+        "proved": true,
+        "build_wall_seconds": 9.52280216300278,
+        "compile_seconds": 5.336,
+        "verify_seconds": 3.413,
+        "sha256": "3dee2c62ce29683d39cef198490c32dc3b129d98e909d12f987bdb8b865703e0",
+        "binary": "/tmp/f109-1000000/_work/g1_case_gt100/cache/276281c42e0e150cfa63395e7400b0ca4b0000927a32c06188283382a4d2bef0/kernel",
+        "note": null,
+        "output_checks": {
+          "reference": "live PySpark (ANSI) cross-checked with Python ANSI evaluator",
+          "reference_note": null,
+          "checked": {
+            "c_fileio": 6,
+            "pie_A_worker_warmup": 1,
+            "pie_A_oneshot": 6,
+            "pie_A_worker": 5,
+            "pie_A_oneshot_tail7": 1,
+            "pie_A_worker_tail7": 1,
+            "pie_A_oneshot_tail8": 1,
+            "pie_A_worker_tail8": 1,
+            "pie_A_oneshot_tail9": 1,
+            "pie_A_worker_tail9": 1,
+            "pie_E_worker_warmup": 1,
+            "pie_E_oneshot": 6,
+            "pie_E_worker": 5,
+            "pie_E_oneshot_tail7": 1,
+            "pie_E_worker_tail7": 1,
+            "pie_E_oneshot_tail8": 1,
+            "pie_E_worker_tail8": 1,
+            "pie_E_oneshot_tail9": 1,
+            "pie_E_worker_tail9": 1
+          },
+          "tail_batches": {
+            "7": "ok",
+            "8": "ok",
+            "9": "ok"
+          }
+        },
+        "cached_execution": {
+          "oneshot_fork_exec_median_s": 0.017371139998431318,
+          "oneshot_samples_s": [
+            0.01745867100544274,
+            0.017007482994813472,
+            0.01909010499366559,
+            0.017190655999002047,
+            0.017371139998431318
+          ],
+          "persistent_worker_median_s": 0.015696917995228432,
+          "persistent_worker_samples_s": [
+            0.017918919009389356,
+            0.016075849998742342,
+            0.013243907000287436,
+            0.014005386008648202,
+            0.015696917995228432
+          ],
+          "persistent_worker_decode_median_s": 0.24091147699800786,
+          "persistent_worker_decode_samples_s": [
+            0.24091147699800786,
+            0.2355861050018575,
+            0.235573761005071,
+            0.2490211359981913,
+            0.254065551009262
+          ],
+          "oneshot_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+          "ipc_spawn_note": "oneshot includes fork/exec + two file I/Os + run_batch; worker includes two FIFO I/Os + run_batch (no per-batch exec). run_batch is the proved kernel in both cases."
+        },
+        "end_to_end_oneshot_median_s": 0.017371139998431318,
+        "verdict_excerpt": "rattle verdict -O3\ntheorem_seconds=5.336\nverdict_seconds=3.413\n",
+        "theorem_seconds": 5.336,
+        "verdict_seconds": 3.413
+      }
+    },
+    "optional_engines": {
+      "pyarrow": {
+        "median_s": 0.0034208779979962856,
+        "samples_s": [
+          0.0042051009950228035,
+          0.0037583200028166175,
+          0.0034208779979962856,
+          0.003232479008147493,
+          0.003368153003975749
+        ],
+        "note": "PyArrow integer overflow wraps; Spark ANSI fails. Not a verdict."
+      },
+      "duckdb": {
+        "median_s": 0.0036314640019554645,
+        "samples_s": [
+          0.0036902319989167154,
+          0.0036314640019554645,
+          0.0035230329958721995,
+          0.003830328001640737,
+          0.0029954880010336637
+        ],
+        "note": "DuckDB integer overflow is not Spark ANSI. Not a verdict."
+      },
+      "pyspark": {
+        "median_s": 0.031105036003282294,
+        "samples_s": [
+          0.03020859300158918,
+          0.03200147900497541
+        ],
+        "nrows_timed": 20000,
+        "note": "Spark toArrow() includes JVM exec + IPC, not a C-ABI kernel."
+      }
+    }
+  },
+  {
+    "query": "g1_five_col_compound",
+    "sql": "SELECT CASE WHEN (a + b) < c AND d = e THEN a * 3 ELSE b - a END AS out FROM t",
+    "nrows": 1000000,
+    "ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1,c:int32:1,d:int32:1,e:int32:1]|out[out=case:int32:when(and(cmp:lt(arith:add:ansi(col:0:a:int32:1,col:1:b:int32:1),col:2:c:int32:1),cmp:eq(col:3:d:int32:1,col:4:e:int32:1))=>arith:mul:ansi(col:0:a:int32:1,lit:int32:3:0)),else(arith:sub:ansi(col:1:b:int32:1,col:0:a:int32:1))]",
+    "mode": "verified-pie-required",
+    "c_o3_native": {
+      "label": "clang-O3-march=native",
+      "not_a_verdict": true,
+      "compile_object_seconds": 0.0891465440072352,
+      "compile_fileio_seconds": 0.11750934399606194,
+      "compile_so_seconds": 0.0856915089971153,
+      "fileio_median_s": 0.023090286005754024,
+      "fileio_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+      "fileio_samples_s": [
+        0.02274909900734201,
+        0.023926719994051382,
+        0.030279172002337873,
+        0.02291250100824982,
+        0.023090286005754024
+      ],
+      "instruction_count": 10,
+      "call_count": 1,
+      "simd_mnemonics": [],
+      "objdump_excerpt": "0000000000000020 <rattle_run_buffers>:\n  20:\tmov    $0x4,%eax\n  25:\ttest   %rdi,%rdi\n  28:\tje     362 <rattle_run_buffers+0x342>\n  2e:\tpush   %rbp\n  2f:\tpush   %r15\n  31:\tpush   %r14\n  33:\tpush   %r13\n  35:\tpush   %r12\n  37:\tpush   %rbx\n  38:\tsub    $0xa8,%rsp\n  3f:\tmov    (%rdi),%r12d\n  42:\ttest   %r12,%r12\n  45:\tje     5d <rattle_run_buffers+0x3d>\n  47:\tcmpq   $0x0,0x58(%rdi)\n  4c:\tje     351 <rattle_run_buffers+0x331>\n  52:\tcmpq   $0x0,0x60(%rdi)\n  57:\tje     351 <rattle_run_buffers+0x331>\n  5d:\tmov    0x8(%rdi),%r13\n  61:\ttest   %r13,%r13\n  64:\tje     351 <rattle_run_buffers+0x331>\n  6a:\tmov    0x10(%rdi),%rbx\n  6e:\ttest   %rbx,%rbx\n  71:\tje     351 <rattle_run_buffers+0x331>\n  77:\tmov    0x18(%rdi),%r14\n  7b:\ttest   %r14,%r14\n  7e:\tje     351 <rattle_run_buffers+0x331>\n  84:\tmov    0x20(%rdi),%r15\n  88:\ttest   %r15,%r15\n  8b:\tje     351 <rattle_run_buffers+0x331>\n  91:\tmov    0x28(%rdi),%rcx\n  95:\tmov    %rcx,0x80(%rsp)\n  9d:\ttest   %rcx,%rcx\n  a0:\tje     351 <rattle_run_buffers+0x331>\n  a6:\tmov    0x30(%rdi),%rcx\n  aa:\tmov    %rcx,0x60(%rsp)\n  af:\ttest   %rcx,%rcx\n  b2:\tje     351 <rattle_run_buffers+0x331>\n  b8:\tmov    0x38(%rdi),%rcx\n  bc:\tmov    %rcx,0x78(%rsp)\n  c1:\ttest   %rcx,%rcx\n  c4:\tje     351 <rattle_run_buffers+0x331>\n  ca:\tmov    0x40(%rdi),%rcx\n  ce:\tmov    %rcx,0x58(%rsp)\n  d3:\ttest   %rcx,%rcx\n  d6:\tje     351 <rattle_run_buffers+0x331>\n  dc:\tmov    0x48(%rdi),%rcx\n  e0:\tmov    %rcx,0x70(%rsp)\n  e5:\ttest   %rcx,%rcx\n  e8:\tje     351 <rattle_run_buffers+0x331>\n  ee:\tmov    0x50(%rdi),%rcx\n  f2:\tmov    %rcx,0x48(%rsp)\n  f7:\ttest   %rcx,%rcx\n  fa:\tje     351 <rattle_run_buffers+0x331>\n 100:\tmov    0x58(%rdi),%rax\n 104:\tmov    0x60(%rdi),%rcx\n 108:\tmov    %rcx,0x40(%rsp)\n 10d:\ttest   %r12,%r12\n 110:\tmov    %rbx,0x20(%rsp)\n 115:\tmov    %r14,0x68(%rsp)\n 11a:\tmov    %r15,0x50(%rsp)\n 11f:\tmov    %rax,0x38(%rsp)\n 124:\tje     13f <rattle_run_buffers+0x11f>\n 126:\tlea    0x7(%r12),%rdx\n 12b:\tshr    $0x3,%rdx\n 12f:\tmov    %rax,%rdi\n 132:\txor    %esi,%esi\n 134:\tcall   139 <rattle_run_buffers+0x119>\n 139:\tcmp    $0x8,%r12d\n 13d:\tjae    147 <rattle_run_buffers+0x127>\n 13f:\txor    %r8d,%r8d\n 142:\tjmp    33d <rattle_run_buffers+0x31d>\n 147:\tmov    $0x8,%eax\n 14c:\tmov    0x40(%rsp),%rdx\n 151:\tmov    0x48(%rsp),%r10\n 156:\tmov    0x58(%rsp),%rcx\n 15b:\tmov    0x60(%rsp),%rsi\n 160:\tmov    %r15,%rdi\n 163:\txor    %r8d,%r8d\n 166:\tmov    %r12,0x98(%rsp)\n 16e:\tmov    %r13,0x90(%rsp)\n 176:\tmov    %rsi,0x88(%rsp)\n 17e:\tmov    %rcx,0x10(%rsp)\n 183:\tmov    %r10,0x18(%rsp)\n 188:\tmov    %rax,0x8(%rsp)\n 18d:\tshr    $0x3,%r8\n 191:\tmovzbl 0x0(%r13,%r8,1),%r9d\n 197:\tmov    0x80(%rsp),%rax\n 19f:\tmovzbl (%rax,%r8,1),%r11d\n 1a4:\tmov    0x70(%rsp),%rax\n 1a9:\tmovzbl (%rax,%r8,1),%eax\n 1ae:\tnot    %r9d\n 1b1:\tmovzbl (%r14,%r8,1),%ebp\n 1b6:\tnot    %ebp\n 1b8:\tmov    %r9d,0x34(%rsp)\n 1bd:\tor     %r9d,%ebp\n 1c0:\tnot    %r11d\n 1c3:\tmov    %ebp,0x2c(%rsp)\n 1c7:\tor     %ebp,%r11d\n 1ca:\tmov    %r11d,0x30(%rsp)\n 1cf:\tmov    0x78(%rsp),%rcx\n 1d4:\tmov    %r8,0xa0(%rsp)\n 1dc:\tand    (%rcx,%r8,1),%al\n 1e0:\tmovzbl %al,%eax\n 1e3:\tmov    %eax,0x28(%rsp)\n 1e7:\txor    %eax,%eax\n 1e9:\txor    %r12d,%r12d\n 1ec:\txor    %r15d,%r15d\n 1ef:\tnop\n 1f0:\tmov    %rbx,%r10\n 1f3:\tmov    (%rbx,%rax,4),%r9d\n 1f7:\tmov    (%rdi,%rax,4),%esi\n 1fa:\tshrx   %eax,0x2c(%rsp),%ebx\n 201:\tand    $0x1,%ebx\n 204:\tmov    %ebx,%ecx\n 206:\txor    $0x1,%cl\n 209:\tmov    0x30(%rsp),%r8d\n 20e:\tbt     %eax,%r8d\n 212:\tsetae  %r8b\n 216:\tmov    %rdi,%r13\n 219:\tmov    %r9d,%edi\n 21c:\tadd    %esi,%edi\n 21e:\tmovzbl %cl,%ecx\n 221:\tmov    %rdx,%rbp\n 224:\tmov    $0x0,%edx\n 229:\tcmovo  %ecx,%edx\n 22c:\tmov    0x88(%rsp),%r11\n 234:\tcmp    (%r11,%rax,4),%edi\n 238:\tmov    0x18(%rsp),%rdi\n 23d:\tmov    (%rdi,%rax,4),%edi\n 240:\tsetl   %r14b\n 244:\tand    %r8b,%r14b\n 247:\tmov    0x28(%rsp),%r8d\n 24c:\tbt     %eax,%r8d\n 250:\tsetb   %r8b\n 254:\tmov    0x10(%rsp),%r11\n 259:\tcmp    %edi,(%r11,%rax,4)\n 25d:\tsete   %dil\n 261:\tand    %r8b,%dil\n 264:\tand    %r14b,%dil\n 267:\tmov    $0x0,%r11d\n 26d:\tcmovne %r11d,%ecx\n 271:\tsub    %r9d,",
+      "shared_object": "/tmp/f109-1000000/_work/g1_five_col_compound/cso/g1_five_col_compound_ansi.so",
+      "fileio_binary": "/tmp/f109-1000000/_work/g1_five_col_compound/cfile/g1_five_col_compound_fileio"
+    },
+    "llvm_o3_proxy": {
+      "llvm_proxy_A_prim_never": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_A_prim_always": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_E_prim_never": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      },
+      "llvm_proxy_E_prim_always": {
+        "error": "rustc proxy failed (1):\nerror: rustup could not choose a version of rustc to run, because one wasn't specified explicitly, and no default is configured.\nhelp: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.\n",
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": true
+      }
+    },
+    "verified_pie": {
+      "A": {
+        "variant": "A",
+        "status": "verified",
+        "label": "rattle-verdict-O3-static-pie",
+        "proved": true,
+        "build_wall_seconds": 6.543633025998133,
+        "compile_seconds": 3.024,
+        "verify_seconds": 2.747,
+        "sha256": "cfdd158e189318cffa707b9bc700a087fa14f1728aa96ed215199353e7cd81d0",
+        "binary": "/tmp/f109-1000000/_work/g1_five_col_compound/cache/ae6c4635ac038aec611837244bd4cf9edd0707a0a21e19af93e0d9b5ab8446f3/kernel",
+        "note": null,
+        "output_checks": {
+          "reference": "live PySpark (ANSI) cross-checked with Python ANSI evaluator",
+          "reference_note": null,
+          "checked": {
+            "c_fileio": 6,
+            "pie_A_worker_warmup": 1,
+            "pie_A_oneshot": 6,
+            "pie_A_worker": 5,
+            "pie_A_oneshot_tail7": 1,
+            "pie_A_worker_tail7": 1,
+            "pie_A_oneshot_tail8": 1,
+            "pie_A_worker_tail8": 1,
+            "pie_A_oneshot_tail9": 1,
+            "pie_A_worker_tail9": 1
+          },
+          "tail_batches": {
+            "7": "ok",
+            "8": "ok",
+            "9": "ok"
+          }
+        },
+        "cached_execution": {
+          "oneshot_fork_exec_median_s": 0.024048343009781092,
+          "oneshot_samples_s": [
+            0.025377772995852865,
+            0.02358403499238193,
+            0.023197163987788372,
+            0.02493899800174404,
+            0.024048343009781092
+          ],
+          "persistent_worker_median_s": 0.028247216003364883,
+          "persistent_worker_samples_s": [
+            0.03521528100827709,
+            0.03554970400000457,
+            0.028247216003364883,
+            0.02463923199684359,
+            0.024977531997137703
+          ],
+          "persistent_worker_decode_median_s": 0.18660419300431386,
+          "persistent_worker_decode_samples_s": [
+            0.18660419300431386,
+            0.1871923979924759,
+            0.18652591900900006,
+            0.18701665400294587,
+            0.185869870998431
+          ],
+          "oneshot_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+          "ipc_spawn_note": "oneshot includes fork/exec + two file I/Os + run_batch; worker includes two FIFO I/Os + run_batch (no per-batch exec). run_batch is the proved kernel in both cases."
+        },
+        "end_to_end_oneshot_median_s": 0.024048343009781092,
+        "verdict_excerpt": "rattle verdict -O3\ntheorem_seconds=3.024\nverdict_seconds=2.747\n",
+        "theorem_seconds": 3.024,
+        "verdict_seconds": 2.747
+      },
+      "E": {
+        "variant": "E",
+        "status": "verified",
+        "label": "rattle-verdict-O3-static-pie",
+        "proved": true,
+        "build_wall_seconds": 13.25430935199256,
+        "compile_seconds": 9.397,
+        "verify_seconds": 3.082,
+        "sha256": "e218caaad91ae3655106abc4d99e09b896bac41ef30c3f1fde9cde473a1fb69a",
+        "binary": "/tmp/f109-1000000/_work/g1_five_col_compound/cache/a76b7010ca7f0656f4f98263f9ce2c49b567992563e87f78fd9e1e201e915583/kernel",
+        "note": null,
+        "output_checks": {
+          "reference": "live PySpark (ANSI) cross-checked with Python ANSI evaluator",
+          "reference_note": null,
+          "checked": {
+            "c_fileio": 6,
+            "pie_A_worker_warmup": 1,
+            "pie_A_oneshot": 6,
+            "pie_A_worker": 5,
+            "pie_A_oneshot_tail7": 1,
+            "pie_A_worker_tail7": 1,
+            "pie_A_oneshot_tail8": 1,
+            "pie_A_worker_tail8": 1,
+            "pie_A_oneshot_tail9": 1,
+            "pie_A_worker_tail9": 1,
+            "pie_E_worker_warmup": 1,
+            "pie_E_oneshot": 6,
+            "pie_E_worker": 5,
+            "pie_E_oneshot_tail7": 1,
+            "pie_E_worker_tail7": 1,
+            "pie_E_oneshot_tail8": 1,
+            "pie_E_worker_tail8": 1,
+            "pie_E_oneshot_tail9": 1,
+            "pie_E_worker_tail9": 1
+          },
+          "tail_batches": {
+            "7": "ok",
+            "8": "ok",
+            "9": "ok"
+          }
+        },
+        "cached_execution": {
+          "oneshot_fork_exec_median_s": 0.02831995699671097,
+          "oneshot_samples_s": [
+            0.02831995699671097,
+            0.031624409995856695,
+            0.029900460998760536,
+            0.02613492500677239,
+            0.025779172996408306
+          ],
+          "persistent_worker_median_s": 0.03147157799685374,
+          "persistent_worker_samples_s": [
+            0.03958087200589944,
+            0.03650933099561371,
+            0.03147157799685374,
+            0.027608917996985838,
+            0.028152594008133747
+          ],
+          "persistent_worker_decode_median_s": 0.25878839498909656,
+          "persistent_worker_decode_samples_s": [
+            0.19370095200429205,
+            0.31505437499436084,
+            0.22065995700540952,
+            0.25878839498909656,
+            0.2836812660098076
+          ],
+          "oneshot_timing_boundary": "F-109 shared one-shot file-I/O timer: stale-output unlink and input write before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' -> read output file -> t1; output recording/decode/reference diff after t1",
+          "ipc_spawn_note": "oneshot includes fork/exec + two file I/Os + run_batch; worker includes two FIFO I/Os + run_batch (no per-batch exec). run_batch is the proved kernel in both cases."
+        },
+        "end_to_end_oneshot_median_s": 0.02831995699671097,
+        "verdict_excerpt": "rattle verdict -O3\ntheorem_seconds=9.397\nverdict_seconds=3.082\n",
+        "theorem_seconds": 9.397,
+        "verdict_seconds": 3.082
+      }
+    },
+    "optional_engines": {
+      "pyarrow": {
+        "median_s": 0.006085493994760327,
+        "samples_s": [
+          0.007615587004693225,
+          0.006822287003160454,
+          0.006085493994760327,
+          0.0056514550087740645,
+          0.0054387889977078885
+        ],
+        "note": "PyArrow integer overflow wraps; Spark ANSI fails. Not a verdict."
+      },
+      "duckdb": {
+        "median_s": 0.003978685999754816,
+        "samples_s": [
+          0.004190350999124348,
+          0.004253534993040375,
+          0.003978685999754816,
+          0.003612713990150951,
+          0.003961156005971134
+        ],
+        "note": "DuckDB integer overflow is not Spark ANSI. Not a verdict."
+      },
+      "pyspark": {
+        "median_s": 0.037010276508226525,
+        "samples_s": [
+          0.04185604100348428,
+          0.03216451201296877
+        ],
+        "nrows_timed": 20000,
+        "note": "Spark toArrow() includes JVM exec + IPC, not a C-ABI kernel."
+      }
+    }
+  }
+]

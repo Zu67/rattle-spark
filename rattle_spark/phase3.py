@@ -41,7 +41,9 @@ from rattle_spark.verified_exec import (
     UnprovedArtifactError,
     VerifiedPie,
     VerifiedWorker,
+    ONESHOT_TIMING_BOUNDARY,
     require_verified_pie,
+    run_fileio_oneshot,
     run_oneshot,
     verdict_marker_path,
 )
@@ -457,16 +459,6 @@ def prove_or_refuse(
     }
 
 
-def _run_fileio_checked(binary: Path, src: Path, dst: Path, payload: bytes, checker, label: str) -> None:
-    # Remove any earlier output so a stale same-size file cannot pass as this run's.
-    if dst.exists():
-        dst.unlink()
-    proc = subprocess.run([str(binary), str(src), str(dst)], capture_output=True)
-    out = dst.read_bytes() if dst.is_file() else b""
-    if checker is not None:
-        checker.record(label, payload, proc.returncode, out)
-
-
 class OutputMismatch(AssertionError):
     # An engine output disagrees with the independent reference (F-090).
     pass
@@ -672,32 +664,63 @@ def check_tail_batches(query: "Query", pie, work: Path, tag: str, checker: "Outp
 
 
 
-def time_c_fileio(binary: Path, payload: bytes, work: Path, *, repeats: int, warmups: int, checker=None) -> list[float]:
-    src = work / "c_in.rsk1"
-    dst = work / "c_out.rso1"
-    src.write_bytes(payload)
+def time_fileio_oneshot(
+    binary: Path,
+    payload: bytes,
+    work: Path,
+    *,
+    prefix: str,
+    label: str,
+    repeats: int,
+    warmups: int,
+    checker=None,
+) -> list[float]:
+    """Time ``repeats`` one-shot file-I/O runs of ``binary`` with the shared timer.
 
-    def once() -> None:
-        _run_fileio_checked(binary, src, dst, payload, checker, "c_fileio")
+    F-109: C, LLVM proxy and verified PIE all go through
+    ``verified_exec.run_fileio_oneshot`` (see ONESHOT_TIMING_BOUNDARY). The
+    sample is exactly that function's ``t1 - t0``; stale-output removal happens
+    before t0 and recording the output for the F-090 reference diff happens
+    after t1. Outputs are diffed against the reference after all repeats.
+    """
+    work.mkdir(parents=True, exist_ok=True)
+    src = work / f"{prefix}_in.rsk1"
+    dst = work / f"{prefix}_out.rso1"
 
-    samples = timed_repeats(once, repeats=repeats, warmups=warmups)
+    def once() -> float:
+        code, out, elapsed = run_fileio_oneshot(binary, src, dst, payload)
+        if checker is not None:
+            checker.record(label, payload, code, out)
+        return elapsed
+
+    for _ in range(warmups):
+        once()
+    samples = [once() for _ in range(repeats)]
     if checker is not None:
         checker.verify_recorded()
     return samples
+
+
+def time_c_fileio(binary: Path, payload: bytes, work: Path, *, repeats: int, warmups: int, checker=None) -> list[float]:
+    return time_fileio_oneshot(
+        binary, payload, work, prefix="c", label="c_fileio",
+        repeats=repeats, warmups=warmups, checker=checker,
+    )
 
 
 def time_proxy_oneshot(binary: Path, payload: bytes, work: Path, *, repeats: int, warmups: int, checker=None) -> list[float]:
-    src = work / "proxy_in.rsk1"
-    dst = work / "proxy_out.rso1"
-    src.write_bytes(payload)
+    return time_fileio_oneshot(
+        binary, payload, work, prefix="proxy", label="llvm_proxy",
+        repeats=repeats, warmups=warmups, checker=checker,
+    )
 
-    def once() -> None:
-        _run_fileio_checked(binary, src, dst, payload, checker, "llvm_proxy")
 
-    samples = timed_repeats(once, repeats=repeats, warmups=warmups)
-    if checker is not None:
-        checker.verify_recorded()
-    return samples
+def time_pie_oneshot(pie, payload: bytes, work: Path, *, tag: str, repeats: int, warmups: int, checker=None) -> list[float]:
+    # Same shared timer as C/proxy; the PIE is passed as its checked binary path.
+    return time_fileio_oneshot(
+        pie.binary, payload, work, prefix="oneshot", label=f"pie_{tag}_oneshot",
+        repeats=repeats, warmups=warmups, checker=checker,
+    )
 
 
 def analyze_query(
@@ -739,6 +762,7 @@ def analyze_query(
         "compile_fileio_seconds": c_fileio_s,
         "compile_so_seconds": c_so_s,
         "fileio_median_s": median(c_times),
+        "fileio_timing_boundary": ONESHOT_TIMING_BOUNDARY,
         "fileio_samples_s": c_times,
         "instruction_count": c_counts.instruction_count,
         "call_count": len(c_counts.calls),
@@ -818,23 +842,26 @@ def analyze_query(
             }
             pie: VerifiedPie | None = info.get("pie")
             if pie is not None:
-                oneshot = []
                 worker_wall = []
+                worker_decode = []
                 (work / f"worker_{tag}").mkdir(parents=True, exist_ok=True)
                 (work / f"oneshot_{tag}").mkdir(parents=True, exist_ok=True)
                 with VerifiedWorker.start(pie, work / f"worker_{tag}") as worker:
                     for _ in range(warmups):
                         w_encoded, _w_times = worker.run_batch(payload)
                         checker.record(f"pie_{tag}_worker_warmup", payload, 0, w_encoded)
-                        o_code, o_out, _o_elapsed = run_oneshot(pie, payload, work=work / f"oneshot_{tag}")
-                        checker.record(f"pie_{tag}_oneshot_warmup", payload, o_code, o_out)
+                checker.verify_recorded()
+                # F-109: PIE one-shot uses the same shared timer as C and proxy.
+                oneshot = time_pie_oneshot(
+                    pie, payload, work / f"oneshot_{tag}", tag=tag,
+                    repeats=repeats, warmups=warmups, checker=checker,
+                )
+                with VerifiedWorker.start(pie, work / f"worker_{tag}") as worker:
                     for _ in range(repeats):
                         encoded, times = worker.run_batch(payload)
                         worker_wall.append(times.wall_s)
+                        worker_decode.append(times.decode_s)
                         checker.record(f"pie_{tag}_worker", payload, 0, encoded)
-                        code, out, elapsed = run_oneshot(pie, payload, work=work / f"oneshot_{tag}")
-                        oneshot.append(elapsed)
-                        checker.record(f"pie_{tag}_oneshot", payload, code, out)
                 checker.verify_recorded()
                 # F-090: 7/8/9-row tail batches (scalar tail after the 8-row tiles).
                 tail_checks = check_tail_batches(query, pie, work / f"tails_{tag}", tag, checker)
@@ -849,6 +876,9 @@ def analyze_query(
                     "oneshot_samples_s": oneshot,
                     "persistent_worker_median_s": median(worker_wall),
                     "persistent_worker_samples_s": worker_wall,
+                    "persistent_worker_decode_median_s": median(worker_decode),
+                    "persistent_worker_decode_samples_s": worker_decode,
+                    "oneshot_timing_boundary": ONESHOT_TIMING_BOUNDARY,
                     "ipc_spawn_note": (
                         "oneshot includes fork/exec + two file I/Os + run_batch; "
                         "worker includes two FIFO I/Os + run_batch (no per-batch exec). "
