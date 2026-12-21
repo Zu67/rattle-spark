@@ -14,7 +14,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import pyarrow as pa
+
+try:
+    import pyarrow as pa
+except ImportError:  # pragma: no cover
+    pa = None
 
 from rattle_spark.abi import validity_from_mask
 from rattle_spark.cache import KernelCache
@@ -111,7 +115,13 @@ def _verify_proved_simd_gate(execution: Execution, nrows: int) -> dict:
     }
 
 
-class F083LosslessParityTests(unittest.TestCase):
+class _PyarrowRequired(unittest.TestCase):
+    def setUp(self):
+        if pa is None:
+            self.skipTest("pyarrow is not installed")
+
+
+class F083LosslessParityTests(_PyarrowRequired):
     """F-083: assert logical type before conversion and compare integers losslessly."""
 
     def test_results_match_rejects_int64_overflow_truncation_to_int32(self):
@@ -215,7 +225,7 @@ class F083LosslessParityTests(unittest.TestCase):
     SparkSession is not None and libraries_ready() and proof_execroot() is not None,
     "requires PySpark, Rattle toolchain, and proof execroot",
 )
-class F081PublicApiProvedSimdGateTests(unittest.TestCase):
+class F081PublicApiProvedSimdGateTests(_PyarrowRequired):
     """F-081: cold + warm public-API proved static-PIE Variant E gate."""
 
     spark: SparkSession
