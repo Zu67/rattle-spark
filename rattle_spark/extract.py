@@ -8,9 +8,11 @@ from typing import TYPE_CHECKING, Any, Optional
 from rattle_spark.catalyst import (
     CatalystSnapshot,
     Unsupported,
+    analyzed_plan,
     freeze_plan,
     optimized_plan,
     require_leaf_relation,
+    require_source_binding,
     simple_name,
     spark_dtype_name,
     strip_aliases,
@@ -54,6 +56,7 @@ class Extracted:
     plan: str
     snapshot: Optional[CatalystSnapshot] = None
     check: Optional[CheckResult] = None
+    source_table: Optional[str] = None
 
 
 def spark_dtype(java_type: Any) -> DataType:
@@ -68,10 +71,13 @@ def spark_dtype(java_type: Any) -> DataType:
 
 def extract_sql(spark: Any, sql: str, overflow: OverflowMode) -> Extracted:
     df = spark.sql(sql)
+    analyzed = analyzed_plan(df)
     plan = optimized_plan(df)
-    # Freeze the optimized Catalyst tree before translation so the checker
-    # verifies extraction against the plan live Spark executes, including
-    # ReorderAssociativeOperator / constant folding (F-054).
+    # Fail closed on view/subquery/CTE inlining before freezing the optimized
+    # tree. Extraction still uses optimizedPlan() so F-054 reassociation is
+    # preserved; input loading is bound to spark.table(source) only when that
+    # table's optimized leaf has the same names and ExprIds.
+    source_table = require_source_binding(analyzed, plan, spark)
     snapshot = freeze_plan(plan, overflow)
     project = extract_plan(plan, overflow)
     from rattle_spark.check import require_equivalent
@@ -83,6 +89,7 @@ def extract_sql(spark: Any, sql: str, overflow: OverflowMode) -> Extracted:
         plan=plan.toString(),
         snapshot=snapshot,
         check=checked,
+        source_table=source_table,
     )
 
 

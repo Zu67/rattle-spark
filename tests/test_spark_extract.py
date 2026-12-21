@@ -14,6 +14,7 @@ from rattle_spark.engine import execute_sql, explain_sql
 from rattle_spark.evaluate import eval_expr, eval_project
 from rattle_spark.extract import Unsupported, extract_sql
 from rattle_spark.ir import Arith, CaseWhen, Cast, Column, Literal
+from rattle_spark.toolchain import libraries_ready
 from rattle_spark.types import OverflowError_, OverflowMode
 
 
@@ -122,7 +123,10 @@ class SparkExtractTests(unittest.TestCase):
                 "LocalLimit",
             ),
             "SELECT t1.a + t2.b AS result FROM input t1 JOIN input t2 ON t1.a = t2.a": ("Join",),
-            "SELECT result FROM (SELECT a + b AS result FROM input ORDER BY a) s": ("Sort",),
+            "SELECT result FROM (SELECT a + b AS result FROM input ORDER BY a) s": (
+                "Sort",
+                "Project",
+            ),
         }
         for sql, names in cases.items():
             with self.subTest(sql=sql):
@@ -144,16 +148,15 @@ class SparkExtractTests(unittest.TestCase):
             ctx.exception.reason,
         )
 
-    def test_collapsed_nested_project_still_extracts(self):
-        """CollapseProject turns `SELECT x FROM (SELECT a + b …)` into a leaf projection."""
-        extracted = extract_sql(
-            self.spark, "SELECT x FROM (SELECT a + b AS x FROM input) s", OverflowMode.ANSI
+    def test_collapsed_nested_project_fails_closed(self):
+        """CollapseProject inlines subqueries; analyzed still has the inner Project (F-059)."""
+        sql = "SELECT x FROM (SELECT a + b AS x FROM input) s"
+        with self.assertRaises(Unsupported) as ctx:
+            extract_sql(self.spark, sql, OverflowMode.ANSI)
+        self.assertTrue(
+            _reason_mentions(ctx.exception.reason, "Project", "Subquery"),
+            ctx.exception.reason,
         )
-        self.assertEqual(extracted.project.outputs[0][0], "x")
-        self.assertEqual([field.name for field in extracted.project.inputs], ["a", "b"])
-        expr = extracted.project.outputs[0][1]
-        self.assertIsInstance(expr, Arith)
-        self.assertEqual(expr.op, "add")
 
     def test_plain_projection_over_temp_view_still_extracts(self):
         extracted = extract_sql(self.spark, "SELECT a + b AS result FROM input", OverflowMode.ANSI)
@@ -180,11 +183,17 @@ class SparkExtractTests(unittest.TestCase):
         )
         with self.assertRaises(Unsupported) as ctx:
             extract_sql(self.spark, "SELECT a + b AS result FROM vals", OverflowMode.ANSI)
-        self.assertIn("LocalRelation", ctx.exception.reason)
+        self.assertTrue(
+            _reason_mentions(ctx.exception.reason, "LocalRelation", "Project"),
+            ctx.exception.reason,
+        )
         with patch("rattle_spark.engine.libraries_ready", return_value=True):
             result = execute_sql(self.spark, "SELECT a + b AS result FROM vals")
         self.assertEqual(result.backend, "spark")
-        self.assertIn("LocalRelation", result.fallback_reason)
+        self.assertTrue(
+            _reason_mentions(result.fallback_reason, "LocalRelation", "Project"),
+            result.fallback_reason,
+        )
 
     def test_constant_fold_select_one_plus_one(self):
         extracted = extract_sql(self.spark, "SELECT 1 + 1 AS result FROM input", OverflowMode.ANSI)
@@ -274,6 +283,193 @@ class SparkExtractTests(unittest.TestCase):
             self.spark, "SELECT (b + 1) - a AS result FROM f054_ops", OverflowMode.ANSI
         )
         self.assertEqual(sub.project.outputs[0][1].op, "sub")
+
+    def test_f054_parquet_reassociated_add_null_is_null(self):
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "f054.parquet")
+        self.spark.createDataFrame([(None, 2147483647)], INT_SCHEMA).write.mode("overwrite").parquet(
+            path
+        )
+        self.spark.read.parquet(path).createOrReplaceTempView("f054_pq")
+        sql = "SELECT (b + 1) + a AS result FROM f054_pq"
+        extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+        expr = extracted.project.outputs[0][1]
+        self.assertIsInstance(expr, Arith)
+        self.assertEqual(expr.op, "add")
+        self.assertIsInstance(expr.right, Literal)
+        self.assertEqual(expr.right.value, 1)
+        self.assertIsNone(eval_expr(expr, [None, 2147483647]))
+        self.assertEqual(self.spark.sql(sql).collect()[0][0], None)
+
+
+@unittest.skipUnless(SparkSession is not None, "pyspark is required")
+class ViewBindingExecuteTests(unittest.TestCase):
+    """F-058 / F-059: views, subqueries, and CTEs must not bind the wrong inputs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._warehouse = tempfile.mkdtemp()
+        cls.spark = (
+            SparkSession.builder.master("local[1]")
+            .appName("rattle-spark-view-binding")
+            .config("spark.ui.enabled", "false")
+            .config("spark.sql.shuffle.partitions", "1")
+            .config("spark.sql.warehouse.dir", cls._warehouse)
+            .getOrCreate()
+        )
+        cls.spark.sparkContext.setLogLevel("ERROR")
+        _int_view(cls.spark, "t", [(1, 10), (2, 20), (None, 30), (4, None)])
+        cls.spark.sql("CREATE OR REPLACE TEMP VIEW v AS SELECT a + 1 AS a, b FROM t")
+        cls.spark.sql("CREATE OR REPLACE TEMP VIEW w AS SELECT b AS a, a AS b FROM t")
+        cls.spark.sql("CREATE OR REPLACE TEMP VIEW r AS SELECT a AS x, b AS y FROM t")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.spark.stop()
+
+    def _spark_rows(self, sql: str):
+        return [tuple(row) for row in self.spark.sql(sql).collect()]
+
+    def _assert_extract_rejected(self, sql: str, *names: str) -> None:
+        with self.assertRaises(Unsupported) as ctx:
+            extract_sql(self.spark, sql, OverflowMode.ANSI)
+        self.assertIsInstance(ctx.exception, Unsupported)
+        self.assertTrue(_reason_mentions(ctx.exception.reason, *names), ctx.exception.reason)
+
+    def _assert_execute_matches_spark(self, sql: str) -> None:
+        expected = self._spark_rows(sql)
+        with patch("rattle_spark.engine.libraries_ready", return_value=True):
+            result = execute_sql(self.spark, sql)
+        self.assertEqual(result.backend, "spark", result.fallback_reason)
+        self.assertIsNotNone(result.fallback_reason)
+        self.assertEqual(result.rows, expected)
+
+    def test_computed_view_fails_closed_and_matches_spark(self):
+        sql = "SELECT a + 1 FROM v"
+        self._assert_extract_rejected(sql, "Project")
+        for enabled in ("true", "false"):
+            with self.subTest(ansi=enabled):
+                self.spark.conf.set("spark.sql.ansi.enabled", enabled)
+                self._assert_execute_matches_spark(sql)
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+
+    def test_swapped_view_fails_closed_and_matches_spark(self):
+        for sql in (
+            "SELECT a FROM w",
+            "SELECT b FROM w",
+            "SELECT a + 1, b - 1 FROM w",
+        ):
+            with self.subTest(sql=sql):
+                self._assert_extract_rejected(sql, "Project")
+                for enabled in ("true", "false"):
+                    self.spark.conf.set("spark.sql.ansi.enabled", enabled)
+                    self._assert_execute_matches_spark(sql)
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+
+    def test_renamed_view_fails_closed_and_matches_spark(self):
+        sql = "SELECT x + y FROM r"
+        self._assert_extract_rejected(sql, "Project")
+        for enabled in ("true", "false"):
+            with self.subTest(ansi=enabled):
+                self.spark.conf.set("spark.sql.ansi.enabled", enabled)
+                self._assert_execute_matches_spark(sql)
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+
+    def test_subquery_fails_closed_and_matches_spark(self):
+        sql = "SELECT x + 1 FROM (SELECT a AS x FROM t) s"
+        self._assert_extract_rejected(sql, "Project")
+        for enabled in ("true", "false"):
+            with self.subTest(ansi=enabled):
+                self.spark.conf.set("spark.sql.ansi.enabled", enabled)
+                self._assert_execute_matches_spark(sql)
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+
+    def test_cte_computed_and_swapped_fail_closed_and_match_spark(self):
+        cases = (
+            "WITH c AS (SELECT a + 1 AS a, b FROM t) SELECT a + 1 FROM c",
+            "WITH c AS (SELECT b AS a, a AS b FROM t) SELECT a FROM c",
+        )
+        for sql in cases:
+            with self.subTest(sql=sql):
+                self._assert_extract_rejected(sql, "WithCTE", "Project")
+                for enabled in ("true", "false"):
+                    self.spark.conf.set("spark.sql.ansi.enabled", enabled)
+                    self._assert_execute_matches_spark(sql)
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+
+    def test_direct_temp_view_still_extracts_via_optimized_plan(self):
+        sql = "SELECT (b + 1) + a AS result FROM t"
+        extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+        self.assertEqual(extracted.source_table, "t")
+        expr = extracted.project.outputs[0][1]
+        self.assertIsInstance(expr, Arith)
+        self.assertEqual(expr.op, "add")
+        self.assertIsInstance(expr.right, Literal)
+        self.assertEqual(expr.right.value, 1)
+
+    def _assert_catalog_source(self, source: str, table: str) -> None:
+        self.assertEqual(source.split(".")[-1], table, source)
+
+    def _assert_catalog_extracts_on_rattle(self, sql: str, table: str, rows) -> None:
+        extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+        self._assert_catalog_source(extracted.source_table, table)
+        explained = explain_sql(self.spark, sql)
+        self.assertTrue(explained["supported"], explained)
+        live = self._spark_rows(sql)
+        self.assertEqual(
+            [tuple(row) for row in eval_project(extracted.project, rows)],
+            live,
+        )
+        if not libraries_ready():
+            return
+        result = execute_sql(self.spark, sql)
+        self.assertEqual(result.backend, "rattle", result.fallback_reason)
+        self.assertIsNone(result.fallback_reason)
+        self.assertEqual(result.rows, live)
+
+    def test_managed_catalog_table_extracts_and_matches_spark(self):
+        rows = [(1, 10), (2, 20), (None, 30)]
+        self.spark.createDataFrame(rows, INT_SCHEMA).write.mode("overwrite").saveAsTable("mt")
+        try:
+            sql = "SELECT a + b AS result FROM mt"
+            self._assert_catalog_extracts_on_rattle(sql, "mt", rows)
+            extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+            expr = extracted.project.outputs[0][1]
+            self.assertIsInstance(expr, Arith)
+            self.assertEqual(expr.op, "add")
+        finally:
+            self.spark.sql("DROP TABLE IF EXISTS mt")
+
+    def test_qualified_catalog_table_extracts_and_matches_spark(self):
+        rows = [(3, 4), (None, 5)]
+        self.spark.createDataFrame(rows, INT_SCHEMA).write.mode("overwrite").saveAsTable(
+            "default.bt"
+        )
+        try:
+            sql = "SELECT a + b AS result FROM default.bt"
+            self._assert_catalog_extracts_on_rattle(sql, "bt", rows)
+            extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+            expr = extracted.project.outputs[0][1]
+            self.assertIsInstance(expr, Arith)
+            self.assertEqual(expr.op, "add")
+        finally:
+            self.spark.sql("DROP TABLE IF EXISTS default.bt")
+
+    def test_parquet_table_still_extracts_via_optimized_plan(self):
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "direct.parquet")
+        self.spark.createDataFrame([(1, 10), (None, 2147483647)], INT_SCHEMA).write.mode(
+            "overwrite"
+        ).parquet(path)
+        self.spark.read.parquet(path).createOrReplaceTempView("pq_t")
+        sql = "SELECT (b + 1) + a AS result FROM pq_t"
+        extracted = extract_sql(self.spark, sql, OverflowMode.ANSI)
+        self.assertEqual(extracted.source_table, "pq_t")
+        expr = extracted.project.outputs[0][1]
+        self.assertIsInstance(expr.right, Literal)
+        self.assertEqual(expr.right.value, 1)
+        extracted_legacy = extract_sql(self.spark, sql, OverflowMode.LEGACY)
+        self.assertEqual(extracted_legacy.source_table, "pq_t")
 
 
 if __name__ == "__main__":
