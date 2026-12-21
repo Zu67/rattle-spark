@@ -6,6 +6,7 @@ from rattle_spark.ir import (
     CaseWhen,
     Column,
     Compare,
+    IsNotNull,
     IsNull,
     Literal,
     Not,
@@ -205,23 +206,70 @@ def int64_legacy_add() -> Project:
     return add_chain(1, dtype=DataType.INT64, overflow=OverflowMode.LEGACY)
 
 
-def bool_and() -> Project:
+def bool_and(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
     a = Column(dtype=DataType.BOOL, nullable=True, name="a", index=0)
     b = Column(dtype=DataType.BOOL, nullable=True, name="b", index=1)
     return Project(
         (Field("a", DataType.BOOL, True), Field("b", DataType.BOOL, True)),
         (("result", And(DataType.BOOL, True, a, b)),),
-        OverflowMode.ANSI,
+        overflow,
     )
 
 
-def bool_or() -> Project:
+def bool_or(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
     a = Column(dtype=DataType.BOOL, nullable=True, name="a", index=0)
     b = Column(dtype=DataType.BOOL, nullable=True, name="b", index=1)
     return Project(
         (Field("a", DataType.BOOL, True), Field("b", DataType.BOOL, True)),
         (("result", Or(DataType.BOOL, True, a, b)),),
-        OverflowMode.ANSI,
+        overflow,
+    )
+
+
+def bool_not(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    p = Column(dtype=DataType.BOOL, nullable=True, name="p", index=0)
+    return Project(
+        (Field("p", DataType.BOOL, True),),
+        (("result", Not(DataType.BOOL, True, p)),),
+        overflow,
+    )
+
+
+def bool_and_gt_zero(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    """SELECT p AND (b + 1 > 0)."""
+    p = Column(dtype=DataType.BOOL, nullable=True, name="p", index=0)
+    b = col("b", 1)
+    plus = Arith(
+        dtype=DataType.INT32,
+        nullable=True,
+        op="add",
+        left=b,
+        right=lit(1),
+        overflow=overflow,
+    )
+    pred = Compare(DataType.BOOL, True, "gt", plus, lit(0))
+    return Project(
+        (Field("p", DataType.BOOL, True), Field("b", DataType.INT32, True)),
+        (("result", And(DataType.BOOL, True, p, pred)),),
+        overflow,
+    )
+
+
+def select_is_null(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    a = col("a", 0)
+    return Project(
+        (Field("a", DataType.INT32, True),),
+        (("result", IsNull(DataType.BOOL, False, a)),),
+        overflow,
+    )
+
+
+def select_is_not_null(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    a = col("a", 0)
+    return Project(
+        (Field("a", DataType.INT32, True),),
+        (("result", IsNotNull(DataType.BOOL, False, a)),),
+        overflow,
     )
 
 
@@ -609,6 +657,236 @@ def ext05_left_overflow_right_null_cmp(
         (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
         (("result", expr),),
         overflow,
+    )
+
+
+def compound_plus_literal(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    """F-071: `(n1 + n2) + 1` — literal combined with a compound subexpression."""
+    n1, n2 = col("n1", 0), col("n2", 1)
+    inner = Arith(DataType.INT32, True, "add", n1, n2, overflow)
+    expr = Arith(DataType.INT32, True, "add", inner, lit(1), overflow)
+    return Project(
+        (Field("n1", DataType.INT32, True), Field("n2", DataType.INT32, True)),
+        (("res", expr),),
+        overflow,
+    )
+
+
+def literal_plus_compound(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    """F-071: `1 + (n1 + n2)` — left-literal + compound."""
+    n1, n2 = col("n1", 0), col("n2", 1)
+    inner = Arith(DataType.INT32, True, "add", n1, n2, overflow)
+    expr = Arith(DataType.INT32, True, "add", lit(1), inner, overflow)
+    return Project(
+        (Field("n1", DataType.INT32, True), Field("n2", DataType.INT32, True)),
+        (("res", expr),),
+        overflow,
+    )
+
+
+def ge_then_nested_arith(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    """F-072: `CASE WHEN p >= q THEN (p - r) + (q * 2) ELSE (r - p) + 5 END`."""
+    p, q, r = col("p", 0), col("q", 1), col("r", 2)
+    then = Arith(
+        DataType.INT32,
+        True,
+        "add",
+        Arith(DataType.INT32, True, "sub", p, r, overflow),
+        Arith(DataType.INT32, True, "mul", q, lit(2), overflow),
+        overflow,
+    )
+    otherwise = Arith(
+        DataType.INT32,
+        True,
+        "add",
+        Arith(DataType.INT32, True, "sub", r, p, overflow),
+        lit(5),
+        overflow,
+    )
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=((Compare(DataType.BOOL, True, "ge", p, q), then),),
+        otherwise=otherwise,
+    )
+    return Project(
+        (
+            Field("p", DataType.INT32, True),
+            Field("q", DataType.INT32, True),
+            Field("r", DataType.INT32, True),
+        ),
+        (("res", expr),),
+        overflow,
+    )
+
+
+def le_ge_bool_compound() -> Project:
+    """F-072: Kleene `<=` / `>=` / `!=` compound BOOL."""
+    m1, m2, m3, m4 = (col(n, i) for i, n in enumerate(("m1", "m2", "m3", "m4")))
+    left = And(
+        DataType.BOOL,
+        True,
+        Compare(DataType.BOOL, True, "lt", m1, m2),
+        Compare(DataType.BOOL, True, "ge", m3, m4),
+    )
+    right = And(
+        DataType.BOOL,
+        True,
+        Compare(DataType.BOOL, True, "neq", m1, m4),
+        Not(DataType.BOOL, True, Compare(DataType.BOOL, True, "le", m2, lit(0))),
+    )
+    expr = Or(DataType.BOOL, True, left, right)
+    return Project(
+        tuple(Field(n, DataType.INT32, True) for n in ("m1", "m2", "m3", "m4")),
+        (("res", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def case_nested_arith_nolit(
+    overflow: OverflowMode = OverflowMode.ANSI,
+    dtype: DataType = DataType.INT32,
+) -> Project:
+    """F-073: `CASE WHEN a > b THEN (a + b) - c ELSE (b - c) + a END`."""
+    a, b, c_ = (col(n, i, dtype) for i, n in enumerate("abc"))
+    then = Arith(
+        dtype,
+        True,
+        "sub",
+        Arith(dtype, True, "add", a, b, overflow),
+        c_,
+        overflow,
+    )
+    otherwise = Arith(
+        dtype,
+        True,
+        "add",
+        Arith(dtype, True, "sub", b, c_, overflow),
+        a,
+        overflow,
+    )
+    expr = CaseWhen(
+        dtype=dtype,
+        nullable=True,
+        branches=((Compare(DataType.BOOL, True, "gt", a, b), then),),
+        otherwise=otherwise,
+    )
+    return Project(
+        tuple(Field(n, dtype, True) for n in "abc"),
+        (("res", expr),),
+        overflow,
+    )
+
+
+def n_col_sum(n: int, dtype: DataType = DataType.INT32) -> Project:
+    """F-074: `v0 + v1 + ... + v{n-1}` — N-column well_formed / tile proofs."""
+    cols = [col(f"v{i}", i, dtype) for i in range(n)]
+    expr = cols[0]
+    for extra in cols[1:]:
+        expr = ansi_add(expr, extra, dtype=dtype)
+    return Project(
+        tuple(Field(f"v{i}", dtype, True) for i in range(n)),
+        (("res", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def deep_compound_20(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    """F-075: 20+ op nested CASE / compare / arithmetic (U17-shaped)."""
+    a, b, c_, d = (col(n, i) for i, n in enumerate("abcd"))
+    pred1 = And(
+        DataType.BOOL,
+        True,
+        Compare(DataType.BOOL, True, "gt", a, b),
+        Compare(DataType.BOOL, True, "le", c_, d),
+    )
+    then1 = Arith(
+        DataType.INT32,
+        True,
+        "mul",
+        Arith(
+            DataType.INT32,
+            True,
+            "sub",
+            ansi_add(a, b),
+            ansi_add(c_, d),
+            overflow,
+        ),
+        lit(2),
+        overflow,
+    )
+    pred2 = Or(
+        DataType.BOOL,
+        True,
+        Compare(DataType.BOOL, True, "eq", a, c_),
+        Compare(DataType.BOOL, True, "neq", b, d),
+    )
+    then2 = Arith(
+        DataType.INT32,
+        True,
+        "sub",
+        Arith(
+            DataType.INT32,
+            True,
+            "add",
+            Arith(DataType.INT32, True, "sub", a, d, overflow),
+            Arith(DataType.INT32, True, "mul", b, lit(3), overflow),
+            overflow,
+        ),
+        c_,
+        overflow,
+    )
+    inner = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=(
+            (
+                Compare(DataType.BOOL, True, "gt", d, lit(0)),
+                Arith(
+                    DataType.INT32,
+                    True,
+                    "sub",
+                    ansi_add(a, c_),
+                    b,
+                    overflow,
+                ),
+            ),
+        ),
+        otherwise=Arith(
+            DataType.INT32,
+            True,
+            "sub",
+            ansi_add(b, d),
+            a,
+            overflow,
+        ),
+    )
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=((pred1, then1), (pred2, then2)),
+        otherwise=inner,
+    )
+    return Project(
+        tuple(Field(n, DataType.INT32, True) for n in "abcd"),
+        (("res", expr),),
+        overflow,
+    )
+
+
+ADVERSARIAL_COL_NAMES = ("chunk", "bytes", "k", "row", "out", "vals", "valid", "len")
+
+
+def adversarial_column_names() -> Project:
+    """F-070: SQL names that collide with Rattle/AnTT internals."""
+    cols = [col(name, index) for index, name in enumerate(ADVERSARIAL_COL_NAMES)]
+    expr = cols[0]
+    for extra in cols[1:]:
+        expr = ansi_add(expr, extra)
+    return Project(
+        tuple(Field(name, DataType.INT32, True) for name in ADVERSARIAL_COL_NAMES),
+        (("res", expr),),
+        OverflowMode.ANSI,
     )
 
 

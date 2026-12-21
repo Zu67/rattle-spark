@@ -80,8 +80,8 @@ class HelperCodegenTests(unittest.TestCase):
         self.assertIn("// 5-op helpers:", source)
         self.assertIn("fn h_e", source)
         self.assertIn("fn eval_row(", source)
-        self.assertIn("_agrees result a_null a_val b_null b_val", source)
-        self.assertIn("ensures { specs.agrees result a_null a_val b_null b_val }", source)
+        self.assertIn("_agrees result in_0_null in_0_val in_1_null in_1_val", source)
+        self.assertIn("ensures { specs.agrees result in_0_null in_0_val in_1_null in_1_val }", source)
         self.assertIn("unfoldable pub e0_null", specs)
         self.assertIn("unfoldable pub e2_null", specs)
         self.assertIn("unfoldable pub e7_over", specs)
@@ -110,7 +110,7 @@ class HelperCodegenTests(unittest.TestCase):
         specs = generate_specs(bool_and())
         self.assertIn("unfoldable pub e0_null", specs)
         self.assertIn(
-            "cond (e2_null a_null a_val b_null b_val) true (cond (e2_val a_null a_val b_null b_val) (cond (e1_null a_null a_val b_null b_val) true false) false)",
+            "cond (e2_null in_0_null in_0_val in_1_null in_1_val) true (cond (e2_val in_0_null in_0_val in_1_null in_1_val) (cond (e1_null in_0_null in_0_val in_1_null in_1_val) true false) false)",
             specs,
         )
 

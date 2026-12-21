@@ -137,8 +137,9 @@ class ParametricProofShapeTests(unittest.TestCase):
             spec_project=three_col_mixed_bool_int64(),
             variant=KernelVariant.C_CHUNKED,
         )
-        self.assertIn("known.after-if-f_bits-eq255", proofs)
+        self.assertIn("known.after-if-in_0_bits-eq255", proofs)
         self.assertNotIn("known.after-if-a_bits-eq255", proofs)
+        self.assertNotIn("known.after-if-f_bits-eq255", proofs)
         self.assertIn("known.if-all_valid.is", proofs)
 
     def test_hybrid_batch_proofs_are_not_generated(self):

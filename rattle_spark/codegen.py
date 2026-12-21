@@ -36,6 +36,7 @@ from rattle_spark.boundary import (
     PROOF_BOUNDARY_SO,
     PROOF_MODE_UNPROVED_SO,
 )
+from rattle_spark.idents import col_ident
 from rattle_spark.types import DataType, OverflowMode
 from rattle_spark.variants import DEFAULT_VARIANT, KernelVariant
 
@@ -146,9 +147,10 @@ def _emit_kernel(
     plan, _spec_plan = aligned_plans(expr, spec_expr)
     shareable = _shareable(expr)
     params = []
-    for field in project.inputs:
-        params.append(f"{field.name}_null: bool")
-        params.append(f"{field.name}_val: {RATTLE_TYPES[field.dtype]}")
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        params.append(f"{ident}_null: bool")
+        params.append(f"{ident}_val: {RATTLE_TYPES[field.dtype]}")
     param_list = ", ".join(params) if params else ""
     helper_ids = {id(plan.nodes[index].expr) for index in plan.helper_indices}
     tnodes = {id(node.expr): node for node in plan.nodes}
@@ -252,9 +254,10 @@ def _emit_fn(
 
 def _contract_args(project: Project) -> str:
     names = []
-    for field in project.inputs:
-        names.append(f"{field.name}_null")
-        names.append(f"{field.name}_val")
+    for index in range(len(project.inputs)):
+        ident = col_ident(index)
+        names.append(f"{ident}_null")
+        names.append(f"{ident}_val")
     return " ".join(names)
 
 
@@ -277,8 +280,9 @@ def _emit_expr(
 
     if isinstance(expr, Column):
         field = project.inputs[expr.index]
-        emitter.lines.append(f"    let {null_name} = {field.name}_null;")
-        emitter.lines.append(f"    let {val_name}: {RATTLE_TYPES[field.dtype]} = {field.name}_val;")
+        ident = col_ident(expr.index)
+        emitter.lines.append(f"    let {null_name} = {ident}_null;")
+        emitter.lines.append(f"    let {val_name}: {RATTLE_TYPES[field.dtype]} = {ident}_val;")
     elif isinstance(expr, Literal):
         if expr.value is None:
             emitter.lines.append(f"    let {null_name} = true;")
@@ -380,8 +384,8 @@ def _emit_helper_call(emitter: _Emit, expr: Expr, project: Project) -> tuple[str
     ty = RATTLE_TYPES[expr.dtype]
     args = ", ".join(
         part
-        for field in project.inputs
-        for part in (f"{field.name}_null", f"{field.name}_val")
+        for index in range(len(project.inputs))
+        for part in (f"{col_ident(index)}_null", f"{col_ident(index)}_val")
     )
     dummy_val = "false" if expr.dtype is DataType.BOOL else _zero(expr.dtype)
     emitter.lines.append(
@@ -713,30 +717,31 @@ def _row_process(
         )
     loads = []
     args = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[field.dtype]
         if field.dtype is DataType.BOOL:
             requires.append(
-                f"{indent}prove! {{ {field.name}_vals + row < length bytes.now }};"
+                f"{indent}prove! {{ {ident}_vals + row < length bytes.now }};"
             )
         else:
             requires.append(
-                f"{indent}prove! {{ {field.name}_vals + row * {width} + {width} ≤ length bytes.now }};"
+                f"{indent}prove! {{ {ident}_vals + row * {width} + {width} ≤ length bytes.now }};"
             )
         requires.append(
-            f"{indent}prove! {{ {field.name}_valid + row / 8 < length bytes.now }};"
+            f"{indent}prove! {{ {ident}_valid + row / 8 < length bytes.now }};"
         )
         if dense:
-            loads.append(f"{indent}let {field.name}_null = false;")
+            loads.append(f"{indent}let {ident}_null = false;")
         else:
             loads.append(
-                f"{indent}let {field.name}_null = !bit_is_set(bytes, {field.name}_valid, row);"
+                f"{indent}let {ident}_null = !bit_is_set(bytes, {ident}_valid, row);"
             )
         loads.append(
-            f"{indent}let {field.name}_val = {_load_call(field.dtype, field.name, "row")};"
+            f"{indent}let {ident}_val = {_load_call(field.dtype, ident, "row")};"
         )
-        args.append(f"{field.name}_null")
-        args.append(f"{field.name}_val")
+        args.append(f"{ident}_null")
+        args.append(f"{ident}_val")
     call = ", ".join(args)
     return "\n".join(
         [
@@ -773,14 +778,15 @@ def _run_loop(project: Project, out_dtype: DataType, variant: KernelVariant) -> 
     byte_requires = []
     byte_loads = []
     all_valid_parts = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         byte_requires.append(
-            f"        prove! {{ {field.name}_valid + chunk < length bytes.now }};"
+            f"        prove! {{ {ident}_valid + chunk < length bytes.now }};"
         )
         byte_loads.append(
-            f"        let {field.name}_bits = read_byte(bytes, {field.name}_valid + chunk);"
+            f"        let {ident}_bits = read_byte(bytes, {ident}_valid + chunk);"
         )
-        all_valid_parts.append(f"{field.name}_bits == 0xFFu8")
+        all_valid_parts.append(f"{ident}_bits == 0xFFu8")
     all_valid = " && ".join(all_valid_parts) if all_valid_parts else "true"
     if variant.unroll:
         dense_body = "\n".join(
@@ -831,23 +837,25 @@ def _harness(
     out_code = {DataType.BOOL: 3, DataType.INT32: 1, DataType.INT64: 2}[out_dtype]
     parse_columns = []
     at_expr = "12usize"
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[field.dtype]
         parse_columns.append(
-            f"""    if !({at_expr} < bytes.len()) {{
+            f"""    if !({at_expr} < blen) {{
         return Err(4);
     }}
-    if read_byte(bytes, {at_expr}) != {_type_code(field.dtype)}u8 {{
+    let {ident}_tag = read_byte(bytes, {at_expr});
+    if {ident}_tag != {_type_code(field.dtype)}u8 {{
         return Err(4);
     }}
-    let {field.name}_valid = {at_expr} + 1;
-    let {field.name}_vals = {field.name}_valid + vlen;
-    let {field.name}_end = {field.name}_vals + nrows * {width};
-    if {field.name}_end > bytes.len() {{
+    let {ident}_valid = {at_expr} + 1;
+    let {ident}_vals = {ident}_valid + vlen;
+    let {ident}_end = {ident}_vals + nrows * {width};
+    if {ident}_end > blen {{
         return Err(4);
     }}"""
         )
-        at_expr = f"{field.name}_end"
+        at_expr = f"{ident}_end"
     out_width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[out_dtype]
     row_loop = _run_loop(project, out_dtype, variant)
     bit_is_set_body = """    let byte = read_byte(bytes, start + index / 8);
@@ -1007,13 +1015,19 @@ fn overflow_bytes() -> Vec<u8>
     err
 }}
 
+#[inline(never)]
 fn run_batch(bytes: &[u8]) -> Result<Vec<u8>, u8>
     ensures {{ specs.batch_agrees result bytes.now }}
 {{
-    if bytes.len() < 12 {{
+    let blen = bytes.len();
+    if blen < 12 {{
         return Err(4);
     }}
-    if read_byte(bytes, 0) != b'R' || read_byte(bytes, 1) != b'S' || read_byte(bytes, 2) != b'K' || read_byte(bytes, 3) != b'1' {{
+    let magic_0 = read_byte(bytes, 0);
+    let magic_1 = read_byte(bytes, 1);
+    let magic_2 = read_byte(bytes, 2);
+    let magic_3 = read_byte(bytes, 3);
+    if magic_0 != b'R' || magic_1 != b'S' || magic_2 != b'K' || magic_3 != b'1' {{
         return Err(4);
     }}
     let nrows = read_u32(bytes, 4) as usize;
@@ -1083,20 +1097,21 @@ def _c_abi(project: Project, out_dtype: DataType) -> str:
     null_checks = ["        if (*batch).nrows as usize > 0 && ((*batch).out_valid.is_null() || (*batch).out_values.is_null()) { return 4; }"]
     loads = []
     call_args = []
-    for field in project.inputs:
-        fields.append(f"    pub {field.name}_valid: *const u8,")
-        fields.append(f"    pub {field.name}_values: {_c_ptr(field.dtype, False)},")
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        fields.append(f"    pub {ident}_valid: *const u8,")
+        fields.append(f"    pub {ident}_values: {_c_ptr(field.dtype, False)},")
         null_checks.append(
-            f"        if (*batch).{field.name}_valid.is_null() || (*batch).{field.name}_values.is_null() {{ return 4; }}"
+            f"        if (*batch).{ident}_valid.is_null() || (*batch).{ident}_values.is_null() {{ return 4; }}"
         )
         loads.append(
-            f"            let {field.name}_null = !bit_ptr((*batch).{field.name}_valid, row);"
+            f"            let {ident}_null = !bit_ptr((*batch).{ident}_valid, row);"
         )
         loads.append(
-            f"            let {field.name}_val = {_load_ptr(field.dtype, field.name)};"
+            f"            let {ident}_val = {_load_ptr(field.dtype, ident)};"
         )
-        call_args.append(f"{field.name}_null")
-        call_args.append(f"{field.name}_val")
+        call_args.append(f"{ident}_null")
+        call_args.append(f"{ident}_val")
     fields.append("    pub out_valid: *mut u8,")
     fields.append(f"    pub out_values: {_c_ptr(out_dtype, True)},")
     store = _store_ptr(out_dtype)

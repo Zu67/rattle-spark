@@ -282,13 +282,14 @@ class LoweringShapeTests(unittest.TestCase):
         self.assertIn("nover (inr (nsk, h))", tile)
         self.assertIn("unfold v_cmp_lt_post", tile)
 
-    def test_compare_leaf_leaf_keeps_generic_grind(self):
+    def test_compare_uses_child_val_closer(self):
+        """F-072: every Compare, including leaf-leaf `>=`/`<=`, uses n*_val."""
         pre = g1_case_gt100()
         proofs = contract_bundle(
             _opt(pre), spec_project=pre, variant=SIMD_VARIANT
         )[2]
         tile = proofs.split("pub eval_tile8-returns", 1)[1]
-        self.assertNotIn("nover (inr (nsk, h))", tile)
+        self.assertIn("nover (inr (nsk, h))", tile)
 
     def test_f065_bool_ovf_is_result_2_and_length_nat(self):
         """BOOL eval_tile8 is `(valid, bits, ovf)` so out_ovf is `.2` (F-065)."""
@@ -440,10 +441,10 @@ class Ext05PlumbingTests(unittest.TestCase):
 
     def test_mutate_eager_right_error_drops_left_valid(self):
         src = _simd_source(ext05_left_null_right_add_overflow())
-        self.assertIn("255u8 & a_valid", src)
+        self.assertIn("255u8 & in_0_valid", src)
         mutated = mutate_eager_right_error(src)
         self.assertNotEqual(mutated, src)
-        self.assertNotIn("255u8 & a_valid", mutated)
+        self.assertNotIn("255u8 & in_0_valid", mutated)
         self.assertEqual(_eval_row_region(mutated), _eval_row_region(src))
 
     def test_mutate_tile8_zero_valid_and_select_leave_eval_row(self):
@@ -472,16 +473,18 @@ class Ext06RowNameTests(unittest.TestCase):
 
     def test_generated_loads_keep_row_id_and_growth(self):
         src = _simd_source(ext06_row_id_minus_growth_plus_one())
-        self.assertIn("load_i32(bytes, row_id_vals + (chunk * 8 + 0) * 4)", src)
-        self.assertIn("load_i32(bytes, growth_vals + (chunk * 8 + 0) * 4)", src)
-        self.assertIn("row_id_valid + chunk", src)
-        self.assertIn("growth_valid + chunk", src)
+        self.assertIn("load_i32(bytes, in_0_vals + (chunk * 8 + 0) * 4)", src)
+        self.assertIn("load_i32(bytes, in_1_vals + (chunk * 8 + 0) * 4)", src)
+        self.assertIn("in_0_valid + chunk", src)
+        self.assertIn("in_1_valid + chunk", src)
         self.assertNotIn("(chunk * 8 + 0)_id_vals", src)
         self.assertNotIn("gro(chunk", src)
-        self.assertIn("row_id: &[i32; 8]", src)
-        self.assertIn("growth: &[i32; 8]", src)
-        self.assertIn("row_id_valid: u8", src)
-        self.assertIn("growth_valid: u8", src)
+        self.assertIn("in_0: &[i32; 8]", src)
+        self.assertIn("in_1: &[i32; 8]", src)
+        self.assertIn("in_0_valid: u8", src)
+        self.assertIn("in_1_valid: u8", src)
+        self.assertNotIn("row_id: &[i32; 8]", src)
+        self.assertNotIn("growth: &[i32; 8]", src)
 
     def test_eval_row_only_in_scalar_tail(self):
         src = _simd_source(ext06_row_id_minus_growth_plus_one())
@@ -501,8 +504,8 @@ class Ext06RowNameTests(unittest.TestCase):
         self.assertEqual(named.count("fn eval_row("), 1)
         self.assertEqual(letters.count("fn eval_row("), 1)
         self.assertEqual(named.count("match eval_row("), 1)
-        self.assertIn("row_id_null", _eval_row_region(named))
-        self.assertIn("255u8 & row_id_valid", named)
+        self.assertIn("in_0_null", _eval_row_region(named))
+        self.assertIn("255u8 & in_0_valid", named)
 
     def test_tile8_only_mutations_leave_eval_row_and_specs(self):
         pre = ext06_row_id_minus_growth_plus_one()
@@ -556,7 +559,7 @@ def _objdump_text(binary: Path) -> str:
 
 
 def _objdump_symbols(binary: Path, names: tuple[str, ...]) -> str:
-    """F-053: disassemble only `run_batch` / `eval_tile8`, not the whole binary."""
+    """F-053 / F-069: disassemble named symbols; flush on adjacent matches."""
     dump = _objdump_text(binary)
     chunks: list[str] = []
     current: list[str] = []
@@ -565,14 +568,14 @@ def _objdump_symbols(binary: Path, names: tuple[str, ...]) -> str:
     for line in dump.splitlines(keepends=True):
         match = header.search(line)
         if match is not None:
+            if capturing and current:
+                chunks.append("".join(current))
+                current = []
             ident = match.group(1)
             capturing = any(name in ident for name in names)
-            if "rattle_simd_lib" in ident and "rattle_simd_lib::v_" not in ident:
-                capturing = False
             if capturing:
                 current = [line]
-            elif current:
-                chunks.append("".join(current))
+            else:
                 current = []
         elif capturing:
             current.append(line)
@@ -682,7 +685,7 @@ class SimdVerdictTests(unittest.TestCase):
         ):
             compiled = self._verdict(pre)
             dump = _objdump_symbols(
-                compiled.binary, ("eval_tile8", "run_batch", "rattle_simd_lib::v_")
+                compiled.binary, ("eval_tile8", "run_batch")
             )
             self.assertIn("run_batch", dump, pre.canonical()[:80])
             # F-066: LLVM -O3 may inline `eval_tile8` into `kernel::run_batch`.
@@ -693,7 +696,7 @@ class SimdVerdictTests(unittest.TestCase):
                 r"<[^>]*eval_tile8[\s\S]{0,4000}core::panicking::abort",
             )
             present = [m for m in SIMD_MNEMONICS if re.search(rf"\b{m}\b", dump)]
-            calls = re.findall(r"callq?\s+\S*(v_add|v_sub|v_mul|v_cmp|v_select|v_kleene)", dump)
+            calls = re.findall(r"callq?\s+(?:[0-9a-f]+\s+)?<?\S*(v_add|v_sub|v_mul|v_cmp|v_select|v_kleene)", dump)
             self.assertTrue(
                 present or calls,
                 f"run_batch (or inlined eval_tile8) must call SIMD primitives for {pre.canonical()[:80]}",

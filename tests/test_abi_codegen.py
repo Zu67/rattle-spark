@@ -36,8 +36,8 @@ class AbiCodegenTests(unittest.TestCase):
         self.assertIn("fn eval_row(", src)
         self.assertIn("checked_add", src)
         self.assertIn("checked_sub", src)
-        self.assertIn("a_valid", src)
-        self.assertIn("b_values", src)
+        self.assertIn("in_0_valid", src)
+        self.assertIn("in_1_values", src)
 
     def test_int64_legacy_library_uses_wrapping_add(self):
         src = generate_library(int_add_project(DataType.INT64, OverflowMode.LEGACY))

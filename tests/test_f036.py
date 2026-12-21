@@ -45,9 +45,13 @@ from tests.test_helpers import _mutate_first_helper
 
 _NON_FUNCTIONAL_ERROR_MARKERS = (
     "has no field",
+    "no field",
+    "projects from",
     "unbound",
     "parse error",
     "syntax error",
+    "elaborat",
+    "not in scope",
     "doesn't cover",
     "no proof execroot",
     "cannot find",
@@ -55,7 +59,9 @@ _NON_FUNCTIONAL_ERROR_MARKERS = (
 
 _FUNCTIONAL_OBLIGATION_MARKERS = (
     "`grind` found no proof",
+    "grind_qf` finds no proof",
     "the goal fails",
+    "has goals that its tactic doesn't prove",
     "FAIL_THEOREM",
 )
 

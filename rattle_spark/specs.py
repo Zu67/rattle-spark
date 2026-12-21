@@ -42,6 +42,7 @@ from rattle_spark.simd_lowering import (
     generate_tile8_spec,
     uses_simd,
 )
+from rattle_spark.idents import col_ident
 from rattle_spark.types import DataType, OverflowMode
 from rattle_spark.variants import DEFAULT_VARIANT, KernelVariant
 
@@ -71,7 +72,7 @@ from Rattle.kernel.specs use
     bit_set, no_overflow, no_overflow_before, nrows_of, overflow_encoding, put_bool, put_byte, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
     row_bytes, row_over, stamp_header, success_encoding, validity_upto, values_upto, vlen, well_formed, window, with_bit
 from Prim.Native.Nat use ◌*◌
-from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, not, true, ltb, pos, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
+from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, leb, not, true, ltb, pos, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌, ◌&&◌
 from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
 from std.Logic use inl, inr
 from std.List use append-nil, append_assoc
@@ -555,9 +556,10 @@ class _Params:
         self.fields = project.inputs
         names = []
         types = []
-        for field in project.inputs:
-            names.append(f"{field.name}_null")
-            names.append(f"{field.name}_val")
+        for index, field in enumerate(project.inputs):
+            ident = col_ident(index)
+            names.append(f"{ident}_null")
+            names.append(f"{ident}_val")
             types.append("Bool")
             types.append("Bool" if field.dtype is DataType.BOOL else "ℤ")
         self.names = " ".join(names)
@@ -583,9 +585,9 @@ class _Spec:
         val_ty = "Bool" if expr.dtype is DataType.BOOL else "ℤ"
 
         if isinstance(expr, Column):
-            field = self.params.fields[expr.index]
-            self._abbrev(f"{ident}_null", tys, "Bool", binders, f"{field.name}_null")
-            self._abbrev(f"{ident}_val", tys, val_ty, binders, f"{field.name}_val")
+            col = col_ident(expr.index)
+            self._abbrev(f"{ident}_null", tys, "Bool", binders, f"{col}_null")
+            self._abbrev(f"{ident}_val", tys, val_ty, binders, f"{col}_val")
             self._abbrev(f"{ident}_over", tys, "Type 0", binders, "⊥")
         elif isinstance(expr, Literal):
             self._abbrev(f"{ident}_null", tys, "Bool", binders, "true" if expr.value is None else "false")
@@ -822,21 +824,40 @@ class _Spec:
         # Helper-root null/val/over stay opaque to callers. Everything inlined
         # into a function stays `abbrev` so auto-prover and `run_batch` can see
         # a ≤5-op cone without a handwritten unfolding line on every lemma.
-        keyword = "unfoldable pub" if self._opaque_root(name) else "abbrev pub"
+        keyword = "unfoldable pub" if self._opaque_root(name, body) else "abbrev pub"
         self.lines.append(f"{keyword} {name} : {tys} → {result}")
         self.lines.append(f"{name} {binders} = {body}")
         self.lines.append("")
 
-    def _opaque_root(self, name: str) -> bool:
-        # Root `e0_*` stay opaque so `run_batch-loop-chunk-preserved` elaborates
-        # in size independent of IR depth (unfold `eval_tile8_post`, not `e0_*`).
-        if name in ("e0_null", "e0_val", "e0_over"):
+    def _opaque_root(self, name: str, body: str = "") -> bool:
+        # Root `e0_null` / `e0_val` stay opaque so `run_batch-loop-chunk-preserved`
+        # elaborates in size independent of IR depth (unfold `eval_tile8_post`).
+        if name in ("e0_null", "e0_val"):
             return True
+        # Nested `⊎` overflow types must not auto-unfold in SIMD `n*_ovf`
+        # annotations (AnTT 64-deep cliff). Leaf `= ⊥` must stay `abbrev` so
+        # `zero_ovf`'s `⊥` matches without an unfolding line.
+        if name.endswith("_over"):
+            return body.strip() != "⊥"
         for index in self.plan.helper_indices:
             ident = self.plan.ident(index)
-            if name in (f"{ident}_null", f"{ident}_val", f"{ident}_over"):
+            if name in (f"{ident}_null", f"{ident}_val"):
                 return True
         return False
+
+
+def _bool_and_tree(terms: list[str]) -> str:
+    """Balanced `&&` tree so AnTT type nesting stays O(log N) (F-074)."""
+    if not terms:
+        return "true"
+    if len(terms) == 1:
+        return terms[0]
+    mid = (len(terms) + 1) // 2
+    left = _bool_and_tree(terms[:mid])
+    right = _bool_and_tree(terms[mid:])
+    if len(terms) == 2:
+        return f"{left} && {right}"
+    return f"({left}) && ({right})"
 
 
 def _params(project: Project) -> _Params:
@@ -936,7 +957,7 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
             f"abbrev pub c{index}_end : List ℕ → ℕ",
             f"c{index}_end bytes = c{index}_vals bytes + nrows_of bytes * {width}",
             "",
-            f"abbrev pub c{index}_ok : List ℕ → Bool",
+            f"unfoldable pub c{index}_ok : List ℕ → Bool",
             f"c{index}_ok bytes = eqb (byte_at bytes ({offset})) {code} && leb (c{index}_end bytes) (length bytes)",
             "",
         ]
@@ -976,12 +997,21 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         f"abbrev pub row_val : List ℕ → ℕ → {row_ty}",
         f"row_val bytes row = {val_name} {args}",
         "",
-        "abbrev pub header_ok : List ℕ → Bool",
-        "header_ok bytes = leb 12 (length bytes) && eqb (byte_at bytes 0) 82 && eqb (byte_at bytes 1) 83 && eqb (byte_at bytes 2) 75 && eqb (byte_at bytes 3) 49 && eqb (le32 bytes 8) "
-        + str(len(project.inputs)),
+        "unfoldable pub header_ok : List ℕ → Bool",
+        "header_ok bytes = "
+        + _bool_and_tree(
+            [
+                "leb 12 (length bytes)",
+                "eqb (byte_at bytes 0) 82",
+                "eqb (byte_at bytes 1) 83",
+                "eqb (byte_at bytes 2) 75",
+                "eqb (byte_at bytes 3) 49",
+                "eqb (le32 bytes 8) " + str(len(project.inputs)),
+            ]
+        ),
         "",
         "abbrev pub well_formed : List ℕ → Bool",
-        "well_formed bytes = header_ok bytes" + "".join(f" && {name}" for name in col_ok),
+        "well_formed bytes = " + _bool_and_tree(["header_ok bytes", *col_ok]),
         "",
         "abbrev pub some_overflow : List ℕ → Type 0",
         "some_overflow bytes = (row : ℕ) × (ltb row (nrows_of bytes) ≡ true) × row_over bytes row",
@@ -1128,7 +1158,7 @@ row-width bytes row =
         spec_line,
         "    " + ", ".join(spec_names) + ",\n" + spec_line,
     )
-    loop_goals = loop_goal_imports(variant)
+    loop_goals = loop_goal_imports(variant, project)
     text = text.replace(
         "    run_batch-loop-row-init-goal, run_batch-loop-row-preserved-goal,\n"
         "    run_batch-returns-goal, run_batch-returns-in-Err-goal,",
@@ -1141,7 +1171,7 @@ row-width bytes row =
         text = text.replace(
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n",
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n"
-            "from native.Bits use bit_not, bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-two-pow-sub-one, bit_or-lt-two-pow\n"
+            "from native.Bits use bit_not, bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, one-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-two-pow-sub-one, bit_and-le_right, bit_or-lt-two-pow\n"
             "from native.List use get_elem?\n"
             "from std.Option use some\n"
             "from RattleGenerated.Prelude use ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌&&◌, ◌||◌\n"

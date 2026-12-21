@@ -110,12 +110,12 @@ def specs_are_fixed(pre, variants: tuple[KernelVariant, ...] = VARIANTS) -> tupl
 
 def mutate_skip_null_check(source: str) -> str:
     """Corrupt a winning body: skip an input NULL test against the same spec."""
-    original = "let a_null = !bit_is_set(bytes, a_valid, row);"
+    original = "let in_0_null = !bit_is_set(bytes, in_0_valid, row);"
     if original in source:
-        return source.replace(original, "let a_null = false;", 1)
-    dense = "let a_null = false;"
+        return source.replace(original, "let in_0_null = false;", 1)
+    dense = "let in_0_null = false;"
     if dense in source:
-        return source.replace(dense, "let a_null = true;", 1)
+        return source.replace(dense, "let in_0_null = true;", 1)
     if "if overflow { return Err(1); }" in source:
         return source.replace("if overflow { return Err(1); }", "if false { return Err(1); }", 1)
     raise ValueError("no null-check or overflow site to mutate")
