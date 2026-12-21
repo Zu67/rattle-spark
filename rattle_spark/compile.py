@@ -31,9 +31,19 @@ from rattle_spark.toolchain import (
 from rattle_spark.variants import KernelVariant
 
 
-def _simd_dep(source_text: str) -> dict | None:
-    """Verified `rattle_simd_lib` artifacts when the kernel calls it."""
-    if "rattle_simd_lib::" not in source_text:
+def needs_simd_lib(source_text: str, proofs_text: str = "") -> bool:
+    """True when Rust or AnTT proofs mention `rattle_simd_lib` (F-079).
+
+    Variant E `SELECT a IS NULL` may emit no `rattle_simd_lib::` in Rust
+    (`let bits = !in_0_valid`) while proofs still `use Rattle.rattle_simd_lib`.
+    """
+    blob = f"{source_text}\n{proofs_text}"
+    return "rattle_simd_lib" in blob
+
+
+def _simd_dep(source_text: str, proofs_text: str = "") -> dict | None:
+    """Verified `rattle_simd_lib` artifacts when the kernel or proofs need it."""
+    if not needs_simd_lib(source_text, proofs_text):
         return None
     from rattle_spark.simd_lib import SIMD_PROCESSOR, ensure_verified
 
@@ -41,6 +51,13 @@ def _simd_dep(source_text: str) -> dict | None:
     info = dict(info)
     info["processor"] = SIMD_PROCESSOR
     return info
+
+
+def _entry_proofs_text(entry: CacheEntry) -> str:
+    proofs = entry.directory / "proofs" / "Lib.antt"
+    if proofs.is_file():
+        return proofs.read_text()
+    return ""
 
 
 def _add_simd_interfaces(cmd: list[str], dep: dict) -> None:
@@ -504,7 +521,7 @@ def _compile_proved(entry: CacheEntry, source_text: str) -> CompileResult:
 
 def _rattle_run_proved(entry: CacheEntry) -> CompileResult | None:
     """`rattle-run --proved --release` is `rattle verdict -O3` with library proofs."""
-    if "rattle_simd_lib::" in entry.source.read_text():
+    if needs_simd_lib(entry.source.read_text(), _entry_proofs_text(entry)):
         return None
     home = _rattle_run_home()
     if home is None:
@@ -728,7 +745,7 @@ def _run_theorem_entry(entry: CacheEntry) -> tuple[bool, str, float]:
     compiler = str(rattle_bin())
     logs: list[str] = []
     started = time.perf_counter()
-    simd = _simd_dep(main.read_text())
+    simd = _simd_dep(main.read_text(), proofs.read_text() if proofs.is_file() else "")
 
     contracts_cmd = [
         compiler,
@@ -828,7 +845,7 @@ def _run_theorem_rattle_run(entry: CacheEntry) -> tuple[bool, str, float]:
     That command includes `rattle theorem`. Used when no Bazel execroot is
     present. A mutated body should make it return non-zero.
     """
-    if "rattle_simd_lib::" in entry.source.read_text():
+    if needs_simd_lib(entry.source.read_text(), _entry_proofs_text(entry)):
         if proof_execroot() is not None:
             return _run_theorem_entry(entry)
         return False, "SIMD kernels need a proof execroot for rattle_simd_lib", 0.0
@@ -888,7 +905,7 @@ def _direct_proved(entry: CacheEntry) -> CompileResult | None:
     compiler = str(rattle_bin())
     logs: list[str] = []
     started = time.perf_counter()
-    simd = _simd_dep(main.read_text())
+    simd = _simd_dep(main.read_text(), proofs.read_text() if proofs.is_file() else "")
 
     contracts_cmd = [
         compiler,

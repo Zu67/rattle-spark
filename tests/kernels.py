@@ -6,6 +6,7 @@ from rattle_spark.ir import (
     CaseWhen,
     Column,
     Compare,
+    IsNotNull,
     IsNull,
     Literal,
     Not,
@@ -205,23 +206,70 @@ def int64_legacy_add() -> Project:
     return add_chain(1, dtype=DataType.INT64, overflow=OverflowMode.LEGACY)
 
 
-def bool_and() -> Project:
+def bool_and(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
     a = Column(dtype=DataType.BOOL, nullable=True, name="a", index=0)
     b = Column(dtype=DataType.BOOL, nullable=True, name="b", index=1)
     return Project(
         (Field("a", DataType.BOOL, True), Field("b", DataType.BOOL, True)),
         (("result", And(DataType.BOOL, True, a, b)),),
-        OverflowMode.ANSI,
+        overflow,
     )
 
 
-def bool_or() -> Project:
+def bool_or(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
     a = Column(dtype=DataType.BOOL, nullable=True, name="a", index=0)
     b = Column(dtype=DataType.BOOL, nullable=True, name="b", index=1)
     return Project(
         (Field("a", DataType.BOOL, True), Field("b", DataType.BOOL, True)),
         (("result", Or(DataType.BOOL, True, a, b)),),
-        OverflowMode.ANSI,
+        overflow,
+    )
+
+
+def bool_not(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    p = Column(dtype=DataType.BOOL, nullable=True, name="p", index=0)
+    return Project(
+        (Field("p", DataType.BOOL, True),),
+        (("result", Not(DataType.BOOL, True, p)),),
+        overflow,
+    )
+
+
+def bool_and_gt_zero(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    """SELECT p AND (b + 1 > 0)."""
+    p = Column(dtype=DataType.BOOL, nullable=True, name="p", index=0)
+    b = col("b", 1)
+    plus = Arith(
+        dtype=DataType.INT32,
+        nullable=True,
+        op="add",
+        left=b,
+        right=lit(1),
+        overflow=overflow,
+    )
+    pred = Compare(DataType.BOOL, True, "gt", plus, lit(0))
+    return Project(
+        (Field("p", DataType.BOOL, True), Field("b", DataType.INT32, True)),
+        (("result", And(DataType.BOOL, True, p, pred)),),
+        overflow,
+    )
+
+
+def select_is_null(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    a = col("a", 0)
+    return Project(
+        (Field("a", DataType.INT32, True),),
+        (("result", IsNull(DataType.BOOL, False, a)),),
+        overflow,
+    )
+
+
+def select_is_not_null(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    a = col("a", 0)
+    return Project(
+        (Field("a", DataType.INT32, True),),
+        (("result", IsNotNull(DataType.BOOL, False, a)),),
+        overflow,
     )
 
 

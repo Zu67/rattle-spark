@@ -39,6 +39,12 @@ WIDTH_FOR = {
     DataType.INT64: 8,
 }
 
+TYPE_CODE_FOR = {
+    DataType.INT32: 1,
+    DataType.INT64: 2,
+    DataType.BOOL: 3,
+}
+
 SPARSE_INNER = "loop-i-else-all_valid"
 
 
@@ -103,10 +109,12 @@ def _call(base: str, index: int) -> str:
 
 
 def column_spec_imports(project: Project) -> str:
-    parts = []
+    parts = ["header_ok"]
     for index in range(len(project.inputs)):
         parts.append(f"c{index}_valid")
         parts.append(f"c{index}_vals")
+        parts.append(f"c{index}_end")
+        parts.append(f"c{index}_ok")
         parts.append(f"c{index}_null")
         parts.append(f"c{index}_val")
     return ", ".join(parts)
@@ -218,7 +226,7 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
     sparse: _Loop | None = None
     if variant.simd:
         parts.append(_chunk_lemmas())
-        parts.append(_chunk_init(out.width))
+        parts.append(_chunk_init(project, out.width))
         row_loop = _Loop(
             name="loop-row",
             row="known.loop-row.row",
@@ -260,7 +268,7 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
         return "\n".join(parts)
     if variant.chunked:
         parts.append(_chunk_lemmas())
-        parts.append(_chunk_init(out.width))
+        parts.append(_chunk_init(project, out.width))
         if variant.unroll:
             raise NotImplementedError(
                 "KernelVariant.D_HYBRID (unrolled) batch proofs are not generated"
@@ -343,7 +351,7 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
         parts.append(_chunk_preserved(variant))
         parts.append(_tail_init())
     else:
-        parts.append(_row_init(out.width))
+        parts.append(_row_init(project, out.width))
     parts.append(_row_preserved(project, out, row_loop))
     parts.append(_returns_in_err(project, variant, dense, sparse, row_loop))
     parts.append(_returns(row_loop, out.width, chunked=variant.chunked))
@@ -508,7 +516,7 @@ def _simd_null_at(
         )
         if field.dtype is DataType.BOOL:
             lines.append(
-                f"{pad}let {name}_val_{tag} : tile_bit known.{name}_bits {k} ≡"
+                f"{pad}let {name}_val_{tag} : tile_bit known.{name}_bits.result {k} ≡"
                 f" c{index}_val known.args.bytes.now row_{tag} =\n"
                 f"{pad}  grind only ({name}_null_{tag}, {_simd_load_hyps(project)},"
                 f" {name}_place, counted, quot_{tag}, rem_{tag}, chunk_lt, nchunks_is, {hk}) in"
@@ -551,7 +559,7 @@ def _simd_lane_glue(
         )
         if field.dtype is DataType.BOOL:
             lines.append(
-                f"      let {name}_val_k : tile_bit known.{name}_bits {k} ≡"
+                f"      let {name}_val_k : tile_bit known.{name}_bits.result {k} ≡"
                 f" c{index}_val known.args.bytes.now row_k =\n"
                 f"        grind only ({name}_null_k, {_simd_load_hyps(project)},"
                 f" {name}_place, counted, quot_k, rem_k, chunk_lt, nchunks_is, {hk}) in"
@@ -860,6 +868,9 @@ pub no_overflow_before_of : (bytes : List ℕ) (n : ℕ) →
 unfolding no_overflow_before
 no_overflow_before_of bytes n h = h
 
+pub and_true : (a b : Bool) → (a ≡ true) → (b ≡ true) → (a && b) ≡ true
+and_true a b ha hb = grind_qf only (ha, hb)
+
 """
 
 
@@ -934,7 +945,7 @@ def _simd_lane_tile_args(project: Project, lane: int | str) -> list[str]:
         vmask = f"known.read_byte-{ident}_vmask.result"
         args.append(f"(not (tile_bit {vmask} {lane}))")
         if field.dtype is DataType.BOOL:
-            args.append(f"(tile_bit known.{ident}_bits {lane})")
+            args.append(f"(tile_bit known.{ident}_bits.result {lane})")
         else:
             args.append(f"(tile_lane ({_simd_built_tile(field, ident)}) {lane})")
     return args
@@ -1059,8 +1070,115 @@ def _store_at(out: _Out, row: str) -> str:
     return f"13 + known.vlen.result + {row} * {out.width}"
 
 
-def _row_init(width: int) -> str:
+def _and_tree_terms(terms: list[str]) -> str:
+    """Match `specs._bool_and_tree` so `and_true` rebuilds `well_formed`."""
+    if not terms:
+        return "true"
+    if len(terms) == 1:
+        return terms[0]
+    mid = (len(terms) + 1) // 2
+    left = _and_tree_terms(terms[:mid])
+    right = _and_tree_terms(terms[mid:])
+    if len(terms) == 2:
+        return f"{left} && {right}"
+    return f"({left}) && ({right})"
+
+
+def _and_true_lets(parts: list[tuple[str, str]], name: str, indent: str = "  ") -> str:
+    """Binary-tree `and_true` of `(term, hyp)` facts. Each step is O(1) nesting."""
+    if not parts:
+        return f"{indent}let {name} : true ≡ true = refl in\n"
+    if len(parts) == 1:
+        term, hyp = parts[0]
+        if name == hyp:
+            return ""
+        return f"{indent}let {name} : {term} ≡ true = {hyp} in\n"
+    mid = (len(parts) + 1) // 2
+    left_name, right_name = f"{name}_l", f"{name}_r"
+    left_lets = _and_true_lets(parts[:mid], left_name, indent)
+    right_lets = _and_true_lets(parts[mid:], right_name, indent)
+    left_term = _and_tree_terms([p[0] for p in parts[:mid]])
+    right_term = _and_tree_terms([p[0] for p in parts[mid:]])
+    combo = (
+        f"{left_term} && {right_term}"
+        if len(parts) == 2
+        else f"({left_term}) && ({right_term})"
+    )
+    return (
+        f"{left_lets}{right_lets}"
+        f"{indent}let {name} : {combo} ≡ true =\n"
+        f"{indent}  and_true ({left_term}) ({right_term}) {left_name} {right_name} in\n"
+    )
+
+
+def _type_code_if_hyp(fields, index: int) -> str:
+    code = TYPE_CODE_FOR[fields[index].dtype]
+    prior = sum(1 for field in fields[:index] if TYPE_CODE_FOR[field.dtype] == code)
+    base = f"known.if-read_byte-ne-{code}u8"
+    return base if prior == 0 else f"{base}-{prior + 1}"
+
+
+def _col_ok_hyps(project: Project, index: int) -> str:
+    ident = col_ident(index)
+    rb_n = 5 + index
+    rb = "known.read_byte" if rb_n == 1 else f"known.read_byte-{rb_n}"
+    hyps = [
+        f"known.{ident}_valid.is",
+        f"known.{ident}_vals.is",
+        f"known.{ident}_end.is",
+        "known.vlen.is",
+        "counted",
+        f"{rb}.ensures.value",
+        f"known.if-{ident}_end-gt-bytes.len.is",
+        f"{_type_code_if_hyp(project.inputs, index)}.is",
+    ]
+    if index == 0:
+        hyps.append("known.if-not-12usize-lt-bytes.len.is")
+    else:
+        prev = col_ident(index - 1)
+        hyps.append(f"known.{prev}_end.is")
+        hyps.append(f"known.if-not-{prev}_end-lt-bytes.len.is")
+    return ", ".join(hyps)
+
+
+def _formed_init_lets(project: Project, indent: str = "  ") -> str:
+    """Prove `well_formed` as header_ok ∧ per-column cN_ok, O(1) nesting each."""
+    n = len(project.inputs)
+    hdr_hyps = ", ".join(
+        [
+            "known.if-bytes.len-lt12.is",
+            "known.read_byte.ensures.value",
+            "known.read_byte-2.ensures.value",
+            "known.read_byte-3.ensures.value",
+            "known.read_byte-4.ensures.value",
+            "known.nrows.is",
+            "known.read_u32.ensures.value",
+            "known.ncols.is",
+            "known.read_u32-2.ensures.value",
+            f"known.if-ncols-ne-{n}.is",
+        ]
+    )
+    lines = [
+        f"{indent}let hdr_ok : header_ok known.args.bytes.now ≡ true =",
+        f"{indent}  unfold header_ok in",
+        f"{indent}  grind_qf only ({hdr_hyps}) in",
+    ]
+    parts: list[tuple[str, str]] = [("header_ok known.args.bytes.now", "hdr_ok")]
+    for index in range(n):
+        hyp = f"c{index}_ok_prf"
+        lines.append(
+            f"{indent}let {hyp} : c{index}_ok known.args.bytes.now ≡ true ="
+        )
+        lines.append(f"{indent}  unfold c{index}_ok in")
+        lines.append(f"{indent}  grind_qf only ({_col_ok_hyps(project, index)}) in")
+        parts.append((f"c{index}_ok known.args.bytes.now", hyp))
+    lines.append(_and_true_lets(parts, "formed", indent).rstrip("\n"))
+    return "\n".join(lines) + "\n"
+
+
+def _row_init(project: Project, width: int) -> str:
     return _init_lemma(
+        project,
         "run_batch-loop-row-init",
         "run_batch-loop-row-init-goal",
         width,
@@ -1068,8 +1186,9 @@ def _row_init(width: int) -> str:
     )
 
 
-def _chunk_init(width: int) -> str:
+def _chunk_init(project: Project, width: int) -> str:
     return _init_lemma(
+        project,
         "run_batch-loop-chunk-init",
         "run_batch-loop-chunk-init-goal",
         width,
@@ -1077,14 +1196,17 @@ def _chunk_init(width: int) -> str:
     )
 
 
-def _init_lemma(name: str, goal: str, width: int, processed: str) -> str:
+def _init_lemma(
+    project: Project, name: str, goal: str, width: int, processed: str
+) -> str:
     # Header write. `processed` is 0 for the flat row loop and `8 * 0` for
     # the chunked loop so the bound matches `8 * now.chunk ≤ now.nrows`.
+    formed = _formed_init_lets(project)
     return f"""pub {name} {{𝓁}} : {goal} {{𝓁}}
-unfolding validity_upto values_upto stamp_header no_overflow_before
+unfolding validity_upto values_upto stamp_header no_overflow_before well_formed
 {name} known =
   let zero : ℕ = 0 in
-  let bound : {processed} ≤ known.nrows.result = grind in
+  let bound : {processed} ≤ known.nrows.result = omega in
   let zeros : known.vec!from_zero-encoded.result ≡ replicate (13 + known.vlen.result + known.nrows.result * {width}) 0 =
     known.vec!from_zero-encoded.ensures.elements in
   let slice_old : known.as_mut_slice.result.old ≡ known.vec!from_zero-encoded.result =
@@ -1102,7 +1224,8 @@ unfolding validity_upto values_upto stamp_header no_overflow_before
   let shaped : known.borrow-as_mut_slice.new ≡ header_bytes known.nrows.result ++ replicate (known.vlen.result + known.nrows.result * {width}) 0 =
     written ∙ ap (λ rest. header_bytes known.nrows.result ++ rest) tail in
   let vlen_is : known.vlen.result ≡ vlen known.nrows.result = grind only (known.vlen.is) in
-  let counted : known.nrows.result ≡ nrows_of known.args.bytes.now = grind in
+  let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
+    grind_qf only (known.nrows.is, known.read_u32.ensures.value) in
   let header_len : length (header_bytes known.nrows.result) ≡ 13 = header-length known.nrows.result in
   let buf_len : length known.borrow-as_mut_slice.new ≡ 13 + vlen known.nrows.result + known.nrows.result * {width} =
     grind only (shaped, header_len, vlen_is, length-append (header_bytes known.nrows.result) (replicate (known.vlen.result + known.nrows.result * {width}) 0),
@@ -1117,8 +1240,9 @@ unfolding validity_upto values_upto stamp_header no_overflow_before
       ≡ values_upto known.args.bytes.now ({processed}) ++ replicate ((known.nrows.result - ({processed})) * {width}) 0 =
     grind only (rest, vlen_is, drop-drop known.vlen.result 13 known.borrow-as_mut_slice.new,
       drop-replicate known.vlen.result (known.vlen.result + known.nrows.result * {width}) zero) in
-  let formed : well_formed known.args.bytes.now ≡ true = grind in
-  let quiet : no_overflow_before known.args.bytes.now ({processed}) = grind in
+{formed}  let quiet : no_overflow_before known.args.bytes.now ({processed}) =
+    no_overflow_before_of known.args.bytes.now ({processed}) (
+      λ j hj over. absurd (grind_qf only (hj))) in
   (bound, buf_len, header, bits, values, formed, quiet)
 
 """
@@ -1684,7 +1808,7 @@ pub run_batch-loop-chunk-preserved {{𝓁}} : run_batch-loop-chunk-preserved-goa
 unfolding put_byte tile_bit tile_lane with_bit bit_set byte_at
 run_batch-loop-chunk-preserved known =
   let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
-    grind only (known.nrows.is, known.read_u32.ensures.value) in
+    grind_qf only (known.nrows.is, known.read_u32.ensures.value) in
 {place}  let bound : 8 * known.loop-chunk.chunk + 0 ≤ known.nrows.result =
     grind only (known.loop-chunk.invariant) in
   let nchunks_is : known.nchunks.result ≡ known.nrows.result / 8 =
@@ -1715,7 +1839,7 @@ run_batch-loop-chunk-preserved known =
         ++ replicate ((known.nrows.result - (8 * known.loop-chunk.chunk + 0)) * {width}) 0 =
     grind only (final, known.loop-chunk.invariant, vlen_is, drop-set_of_lt, chunk_lt, nchunks_is) in
   let formed : well_formed known.args.bytes.now ≡ true =
-    grind only (known.loop-chunk.invariant) in
+    grind_qf only (known.loop-chunk.invariant) in
   let ovf0 : {_simd_ovf_result(out)} ≡ 0 =
     grind only (known.if-out_ovf-ne0.is) in
   let chunk_vlen : known.loop-chunk.chunk < vlen known.nrows.result =
@@ -1845,7 +1969,7 @@ def _simd_store_preserved(project: Project, out: _Out) -> str:
 unfolding {out.put} row_bytes values_upto eval_tile8_post tile_bit tile_lane e0_null e0_val e0_over put_bytes {col_unfold} i32_at i64_at
 run_batch-loop-i-preserved known =
   let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
-    grind only (known.nrows.is, known.read_u32.ensures.value) in
+    grind_qf only (known.nrows.is, known.read_u32.ensures.value) in
 {place}  let nchunks_is : known.nchunks.result ≡ known.nrows.result / 8 =
     grind only (known.nchunks.is) in
   let chunk_lt : known.loop-chunk.chunk < known.nchunks.result =
@@ -1940,7 +2064,7 @@ run_batch-loop-i-preserved known =
   let next_bound : 8 * known.loop-chunk.chunk + ((known.loop-i.i + 1) % address_space known.target) ≤ known.nrows.result =
     grind only (next_row, row_lt, i_lt, chunk_lt, nchunks_is, known.loop-i.invariant) in
   let formed_next : well_formed known.args.bytes.now ≡ true =
-    grind only (known.loop-i.invariant) in
+    grind_qf only (known.loop-i.invariant) in
   let quiet_next : no_overflow_before known.args.bytes.now (8 * known.loop-chunk.chunk + 8) =
     known.loop-i.invariant.6 in
   (next_bound, buf_len, header, bits, vals_stored, formed_next, quiet_next)
@@ -2011,9 +2135,9 @@ pub run_batch-returns-then-out_ovf-ne0 {{𝓁}} : run_batch-returns-then-out_ovf
 unfolding batch_agrees overflow_encoding well_formed some_overflow row_over eval_tile8_post tile_bit tile_lane {col_unfold} i32_at i64_at byte_at bit_set
 run_batch-returns-then-out_ovf-ne0 known =
   let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
-    grind only (known.nrows.is, known.read_u32.ensures.value) in
+    grind_qf only (known.nrows.is, known.read_u32.ensures.value) in
 {place}  let formed : well_formed known.args.bytes.now ≡ true =
-    grind only (known.loop-chunk.invariant) in
+    grind_qf only (known.loop-chunk.invariant) in
   let payload : known.overflow_bytes.result ≡ overflow_encoding =
     grind only (known.overflow_bytes.ensures.value) in
   let ovf_ne : ¬ ({ovf} ≡ 0) =
@@ -2179,7 +2303,7 @@ def _row_preserved(
 {unfold_put}
 run_batch-{row_id}-preserved known =
   let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
-    grind only (known.nrows.is, known.read_u32.ensures.value) in
+    grind_qf only (known.nrows.is, known.read_u32.ensures.value) in
 {place}{dense_bridge}{bound_lets}{live_lets}  let same_null : {loop.in_ok}.field-0.0 ≡ row_null known.args.bytes.now {row} =
     grind only (
       {facts}
@@ -2390,7 +2514,7 @@ def _then_branch(
       let next_bound : {nxt} ≤ known.nrows.result =
         grind only (next_row, {test}, {inv}{extra}) in
       let formed_next : well_formed known.args.bytes.now ≡ true =
-        grind only ({inv}) in
+        grind_qf only ({inv}) in
       (next_bound, buf_len, header_stored, bits_stored, vals_stored, formed_next, quiet_next)"""
 
 
@@ -2505,7 +2629,7 @@ def _else_branch(
       let next_bound : {nxt} ≤ known.nrows.result =
         grind only (next_row, {test}, {inv}{extra}) in
       let formed_next : well_formed known.args.bytes.now ≡ true =
-        grind only ({inv}) in
+        grind_qf only ({inv}) in
       (next_bound, buf_len, header_stored, bits_stored, vals_stored, formed_next, quiet_next)"""
 
 
@@ -2549,9 +2673,9 @@ def _overflow_return(
 unfolding batch_agrees overflow_encoding well_formed some_overflow row_over agrees {col_unfold} i32_at i64_at byte_at
 {lemma} known =
   let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
-    grind only (known.nrows.is, known.read_u32.ensures.value) in
+    grind_qf only (known.nrows.is, known.read_u32.ensures.value) in
 {place}{bridge}{bounds}{live}  let formed : well_formed known.args.bytes.now ≡ true =
-    grind only ({loop.invariant}) in
+    grind_qf only ({loop.invariant}) in
   let below : ltb {loop.row} (nrows_of known.args.bytes.now) ≡ true =
     grind only ({below_src}) in
   let payload : {overflow}.result ≡ overflow_encoding =
@@ -2628,11 +2752,11 @@ def _returns(loop: _Loop, width: int, chunked: bool = False) -> str:
 unfolding success_encoding header_bytes replicate
 run_batch-returns known =
   let formed : well_formed known.args.bytes.now ≡ true =
-    grind only ({inv}) in
+    grind_qf only ({inv}) in
   let same_row : {row} ≡ known.nrows.result =
     {same} in
   let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
-    grind only (known.nrows.is, known.read_u32.ensures.value) in
+    grind_qf only (known.nrows.is, known.read_u32.ensures.value) in
   let quiet : no_overflow known.args.bytes.now =
     λ row below over.
       no_overflow_before_app known.args.bytes.now {row} row {inv}.{q} (grind only (below, same_row, counted)) over in

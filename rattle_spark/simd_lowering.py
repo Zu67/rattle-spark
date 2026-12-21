@@ -672,7 +672,7 @@ def _strip_antt_parens(term: str) -> str:
 
 
 def _lt256_prf(term: str) -> str:
-    """Explicit `x < 256` witness. Never a bare `(grind)` (F-075)."""
+    """Explicit `x < 256` witness. Never a bare `(grind)` on `bit_and`/`bit_or`."""
     t = _strip_antt_parens(term)
     if t in ("255", "255u8"):
         return "lt256_255"
@@ -685,12 +685,14 @@ def _lt256_prf(term: str) -> str:
         args = _split_antt_args(t[len("bit_and "):])
         if len(args) >= 2:
             left, right = args[0], args[1]
-            return f"(bit_and_lt256 {left} {right} {_lt256_prf(left)})"
+            return f"(bit_and_lt256 {left} {right} {_lt256_prf(right)})"
     if t.startswith("bit_or "):
         args = _split_antt_args(t[len("bit_or "):])
         if len(args) >= 2:
             left, right = args[0], args[1]
-            return f"(bit_or_lt256 {left} {right} {_lt256_prf(left)} {_lt256_prf(right)})"
+            return (
+                f"(bit_or_lt256 {left} {right} {_lt256_prf(left)} {_lt256_prf(right)})"
+            )
     if t.startswith("255 - "):
         inner = t[len("255 - "):].strip()
         return f"(sub255_lt256 {inner} {_lt256_prf(inner)})"
@@ -3423,11 +3425,11 @@ lt256_255 = grind
 lt256_0 : 0 < 256
 lt256_0 = grind
 
-bit_and_lt256 : (x y : ℕ) → x < 256 → bit_and x y < 256
-bit_and_lt256 x y hx = grind
+bit_and_lt256 : (x y : ℕ) → y < 256 → bit_and x y < 256
+bit_and_lt256 x y hy = grind (bit_and-le_right)
 
 bit_or_lt256 : (x y : ℕ) → x < 256 → y < 256 → bit_or x y < 256
-bit_or_lt256 x y hx hy = grind
+bit_or_lt256 x y hx hy = bit_or-lt-two-pow 8 x y hx hy
 
 sub255_lt256 : (x : ℕ) → x < 256 → (255 - x) < 256
 sub255_lt256 x hx = grind

@@ -72,7 +72,7 @@ from Rattle.kernel.specs use
     bit_set, no_overflow, no_overflow_before, nrows_of, overflow_encoding, put_bool, put_byte, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
     row_bytes, row_over, stamp_header, success_encoding, validity_upto, values_upto, vlen, well_formed, window, with_bit
 from Prim.Native.Nat use ◌*◌
-from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, not, true, ltb, pos, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
+from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, leb, not, true, ltb, pos, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌, ◌&&◌
 from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
 from std.Logic use inl, inr
 from std.List use append-nil, append_assoc
@@ -824,24 +824,24 @@ class _Spec:
         # Helper-root null/val/over stay opaque to callers. Everything inlined
         # into a function stays `abbrev` so auto-prover and `run_batch` can see
         # a ≤5-op cone without a handwritten unfolding line on every lemma.
-        keyword = "unfoldable pub" if self._opaque_root(name) else "abbrev pub"
+        keyword = "unfoldable pub" if self._opaque_root(name, body) else "abbrev pub"
         self.lines.append(f"{keyword} {name} : {tys} → {result}")
         self.lines.append(f"{name} {binders} = {body}")
         self.lines.append("")
 
-    def _opaque_root(self, name: str) -> bool:
-        # Root `e0_*` stay opaque so `run_batch-loop-chunk-preserved` elaborates
-        # in size independent of IR depth (unfold `eval_tile8_post`, not `e0_*`).
-        if name in ("e0_null", "e0_val", "e0_over"):
+    def _opaque_root(self, name: str, body: str = "") -> bool:
+        # Root `e0_null` / `e0_val` stay opaque so `run_batch-loop-chunk-preserved`
+        # elaborates in size independent of IR depth (unfold `eval_tile8_post`).
+        if name in ("e0_null", "e0_val"):
             return True
-        # F-075: nested `⊎` overflow types must not auto-unfold in SIMD
-        # `n*_ovf` annotations (AnTT 64-deep type-nesting cliff). eval_row
-        # still opens the 5-op cone via `unfolding_names`.
+        # Nested `⊎` overflow types must not auto-unfold in SIMD `n*_ovf`
+        # annotations (AnTT 64-deep cliff). Leaf `= ⊥` must stay `abbrev` so
+        # `zero_ovf`'s `⊥` matches without an unfolding line.
         if name.endswith("_over"):
-            return True
+            return body.strip() != "⊥"
         for index in self.plan.helper_indices:
             ident = self.plan.ident(index)
-            if name in (f"{ident}_null", f"{ident}_val", f"{ident}_over"):
+            if name in (f"{ident}_null", f"{ident}_val"):
                 return True
         return False
 
@@ -957,7 +957,7 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
             f"abbrev pub c{index}_end : List ℕ → ℕ",
             f"c{index}_end bytes = c{index}_vals bytes + nrows_of bytes * {width}",
             "",
-            f"abbrev pub c{index}_ok : List ℕ → Bool",
+            f"unfoldable pub c{index}_ok : List ℕ → Bool",
             f"c{index}_ok bytes = eqb (byte_at bytes ({offset})) {code} && leb (c{index}_end bytes) (length bytes)",
             "",
         ]
@@ -997,7 +997,7 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         f"abbrev pub row_val : List ℕ → ℕ → {row_ty}",
         f"row_val bytes row = {val_name} {args}",
         "",
-        "abbrev pub header_ok : List ℕ → Bool",
+        "unfoldable pub header_ok : List ℕ → Bool",
         "header_ok bytes = "
         + _bool_and_tree(
             [
@@ -1171,7 +1171,7 @@ row-width bytes row =
         text = text.replace(
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n",
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n"
-            "from native.Bits use bit_not, bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-two-pow-sub-one, bit_or-lt-two-pow\n"
+            "from native.Bits use bit_not, bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-two-pow-sub-one, bit_and-le_right, bit_or-lt-two-pow\n"
             "from native.List use get_elem?\n"
             "from std.Option use some\n"
             "from RattleGenerated.Prelude use ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌&&◌, ◌||◌\n"

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from rattle_spark.codegen import generate_library, generate_program
-from rattle_spark.compile import compile_project, contract_bundle, run_theorem
+from rattle_spark.compile import compile_project, contract_bundle, needs_simd_lib, run_theorem
 from rattle_spark.evaluate import eval_project
 from rattle_spark.helpers import op_count
 from rattle_spark.idents import col_ident
@@ -25,6 +25,10 @@ from rattle_spark.variants import SIMD_VARIANT
 from tests.kernels import (
     ADVERSARIAL_COL_NAMES,
     adversarial_column_names,
+    bool_and,
+    bool_and_gt_zero,
+    bool_not,
+    bool_or,
     case_nested_arith_nolit,
     compound_plus_literal,
     deep_compound_20,
@@ -32,6 +36,8 @@ from tests.kernels import (
     le_ge_bool_compound,
     literal_plus_compound,
     n_col_sum,
+    select_is_not_null,
+    select_is_null,
 )
 from tests.test_g1_simd_lowering import (
     _expect,
@@ -181,6 +187,20 @@ class F074WellFormedTreeTests(unittest.TestCase):
             self.assertIn(f"c{n - 1}_ok bytes", line)
             self.assertTrue(can_lower_project(n_col_sum(n)))
 
+    def test_init_counted_and_formed_stay_shallow(self):
+        proofs = _simd_proofs(n_col_sum(8))
+        init = proofs.split("pub run_batch-loop-chunk-init", 1)[1]
+        init = init.split("pub ", 1)[0]
+        self.assertIn(
+            "grind_qf only (known.nrows.is, known.read_u32.ensures.value)", init
+        )
+        self.assertNotRegex(init, r"let counted :[^\n]+ = grind in")
+        self.assertIn("let hdr_ok : header_ok known.args.bytes.now ≡ true", init)
+        self.assertIn("let c0_ok_prf : c0_ok known.args.bytes.now ≡ true", init)
+        self.assertIn("let c7_ok_prf : c7_ok known.args.bytes.now ≡ true", init)
+        self.assertIn("and_true", init)
+        self.assertNotRegex(init, r"let formed : well_formed[^\n]+ = grind in")
+
     def test_eight_column_reference_eval(self):
         pre = n_col_sum(8)
         row = tuple(range(8))
@@ -199,11 +219,87 @@ class F075DeepCompoundTests(unittest.TestCase):
         self.assertIn("v_cmp_eq_post", unfold)
         self.assertNotRegex(proofs, r"bit_not8_law [^\n]*\(grind\)")
         self.assertIn("lt256_255", proofs)
+        self.assertIn("grind (bit_and-le_right)", proofs)
+        self.assertIn("bit_or-lt-two-pow 8 x y hx hy", proofs)
+        self.assertNotRegex(proofs, r"bit_and_lt256 x y hx = grind\n")
+        self.assertNotRegex(proofs, r"bit_or_lt256 x y hx hy = grind\n")
 
     def test_reference_eval_nested_case(self):
         pre = deep_compound_20()
         self.assertEqual(eval_project(pre, [(5, 1, 2, 3)]), [[2]])
         self.assertEqual(eval_project(pre, [(1, 5, 1, 0)]), [[15]])
+
+    def test_leaf_over_stays_abbrev_so_zero_ovf_matches(self):
+        specs = generate_specs(compound_plus_literal())
+        self.assertRegex(specs, r"abbrev pub e\d+_over : .*?\n\S+ .* = ⊥")
+        proofs = _simd_proofs(compound_plus_literal())
+        self.assertIn("zero_ovf", proofs)
+
+
+class F078BoolSimdGlueTests(unittest.TestCase):
+    CASES = (
+        bool_and(),
+        bool_or(),
+        bool_not(),
+        bool_and_gt_zero(),
+        bool_and(OverflowMode.LEGACY),
+        bool_or(OverflowMode.LEGACY),
+        bool_not(OverflowMode.LEGACY),
+        bool_and_gt_zero(OverflowMode.LEGACY),
+    )
+
+    def test_bool_column_bits_use_crate_result(self):
+        for pre in self.CASES:
+            proofs = _simd_proofs(pre)
+            self.assertRegex(
+                proofs,
+                r"tile_bit known\.in_\d+_bits\.result",
+                pre.canonical()[:80],
+            )
+            self.assertNotRegex(
+                proofs,
+                r"tile_bit known\.in_\d+_bits \d",
+                pre.canonical()[:80],
+            )
+            self.assertTrue(can_lower_project(pre), pre.canonical()[:80])
+            self.assertTrue(uses_simd(pre, SIMD_VARIANT), pre.canonical()[:80])
+
+    def test_bool_reference_eval(self):
+        self.assertEqual(eval_project(bool_and(), [(True, True)]), [[True]])
+        self.assertEqual(eval_project(bool_and(), [(True, False)]), [[False]])
+        self.assertEqual(eval_project(bool_and(), [(None, True)]), [[None]])
+        self.assertEqual(eval_project(bool_or(), [(False, True)]), [[True]])
+        self.assertEqual(eval_project(bool_not(), [(True,)]), [[False]])
+        self.assertEqual(eval_project(bool_not(), [(None,)]), [[None]])
+        self.assertEqual(eval_project(bool_and_gt_zero(), [(True, 1)]), [[True]])
+        self.assertEqual(eval_project(bool_and_gt_zero(), [(True, -1)]), [[False]])
+        self.assertEqual(eval_project(bool_and_gt_zero(), [(False, 1)]), [[False]])
+
+
+class F079IsNullSimdDepTests(unittest.TestCase):
+    CASES = (
+        select_is_null(),
+        select_is_not_null(),
+        select_is_null(OverflowMode.LEGACY),
+        select_is_not_null(OverflowMode.LEGACY),
+    )
+
+    def test_isnull_proofs_pull_simd_lib_without_rust_call(self):
+        for pre in self.CASES:
+            src = generate_program(_opt(pre), spec_project=pre, variant=SIMD_VARIANT)
+            proofs = _simd_proofs(pre)
+            self.assertNotIn("rattle_simd_lib::", src, pre.canonical()[:80])
+            self.assertIn("from Rattle.rattle_simd_lib.specs use", proofs, pre.canonical()[:80])
+            self.assertFalse(needs_simd_lib(src), pre.canonical()[:80])
+            self.assertTrue(needs_simd_lib(src, proofs), pre.canonical()[:80])
+            self.assertTrue(can_lower_project(pre), pre.canonical()[:80])
+            self.assertTrue(uses_simd(pre, SIMD_VARIANT), pre.canonical()[:80])
+
+    def test_isnull_reference_eval(self):
+        self.assertEqual(eval_project(select_is_null(), [(None,)]), [[True]])
+        self.assertEqual(eval_project(select_is_null(), [(1,)]), [[False]])
+        self.assertEqual(eval_project(select_is_not_null(), [(None,)]), [[False]])
+        self.assertEqual(eval_project(select_is_not_null(), [(1,)]), [[True]])
 
 
 @unittest.skipUnless(RATTLE, "Rattle toolchain is required for Variant E theorems")
@@ -243,6 +339,25 @@ class UnseenSqlTheoremTests(unittest.TestCase):
     def test_f070_adversarial_names(self):
         self._theorem(adversarial_column_names())
 
+    def test_f078_bool_columns(self):
+        for pre in (
+            bool_and(),
+            bool_or(),
+            bool_not(),
+            bool_and_gt_zero(),
+            bool_and(OverflowMode.LEGACY),
+            bool_or(OverflowMode.LEGACY),
+            bool_not(OverflowMode.LEGACY),
+            bool_and_gt_zero(OverflowMode.LEGACY),
+        ):
+            self._theorem(pre)
+
+    def test_f079_is_null(self):
+        self._theorem(select_is_null())
+        self._theorem(select_is_not_null())
+        self._theorem(select_is_null(OverflowMode.LEGACY))
+        self._theorem(select_is_not_null(OverflowMode.LEGACY))
+
     def test_eval_tile8_only_mutation_is_proof_failure(self):
         pre = compound_plus_literal()
         source = _simd_source(pre)
@@ -273,6 +388,10 @@ class UnseenSqlVerdictTests(unittest.TestCase):
         ("F-074-10col", n_col_sum(10)),
         ("F-075-20op", deep_compound_20()),
         ("F-070-idents", adversarial_column_names()),
+        ("F-078-and", bool_and()),
+        ("F-078-or", bool_or()),
+        ("F-079-isnull", select_is_null()),
+        ("F-079-isnotnull", select_is_not_null()),
     )
 
     def test_verdict_o3_table(self):
