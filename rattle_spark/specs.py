@@ -30,7 +30,14 @@ from rattle_spark.ir import (
     Or,
     Project,
 )
+from rattle_spark.batch_proofs import (
+    column_spec_imports,
+    generate_invariants_record,
+    generate_loop_proofs,
+    loop_goal_imports,
+)
 from rattle_spark.types import DataType, OverflowMode
+from rattle_spark.variants import DEFAULT_VARIANT, KernelVariant
 
 PROOFS = """from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
@@ -52,13 +59,13 @@ from Rattle.kernel.crate.needs use
     run_batch-returns-goal, run_batch-returns-in-Err-goal,
     store_bool-returns-goal, store_i32-returns-goal, store_i64-returns-goal
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌, ◌/◌, ◌^◌
-from RattleLanguage.Target use word_bytes
+from RattleLanguage.Target use address_space, word_bytes
 from Rattle.kernel.specs use
     batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,
-    no_overflow, no_overflow_before, nrows_of, put_bool, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
+    no_overflow, no_overflow_before, nrows_of, overflow_encoding, put_bool, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
     row_bytes, row_over, stamp_header, success_encoding, validity_upto, values_upto, vlen, well_formed, window, with_bit
 from Prim.Native.Nat use ◌*◌
-from RattleGenerated.Prelude use List, Ok, [], bit_or, cond, true, ltb, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
+from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, not, true, ltb, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
 from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
 from std.Logic use inl, inr
 from std.List use append-nil, append_assoc
@@ -480,327 +487,6 @@ drop-header-bit buf row =
   shifted
     ∙ ap (λ b. set (drop 13 buf) (row / 8) (bit_or b (2 ^ ((104 + row) % 8)))) same_byte
     ∙ ap (λ m. set (drop 13 buf) (row / 8) (bit_or (get_or (drop 13 buf) (row / 8) 0) (2 ^ m))) same_mod
-
-pub run_batch-loop-row-init {𝓁} : run_batch-loop-row-init-goal {𝓁}
-unfolding validity_upto values_upto stamp_header
-run_batch-loop-row-init known =
-  let zero : ℕ = 0 in
-  let bound : 0 ≤ known.nrows.result = grind in
-  let zeros : known.vec!from_zero-encoded.result ≡ replicate (13 + known.vlen.result + known.nrows.result * 4) 0 =
-    known.vec!from_zero-encoded.ensures.elements in
-  let slice_old : known.as_mut_slice.result.old ≡ known.vec!from_zero-encoded.result =
-    known.as_mut_slice.ensures.before in
-  let stamped : known.borrow.new ≡ stamp_header known.as_mut_slice.result.old (known.nrows.result % 2 ^ 32) =
-    grind only (known.write_header.ensures.value) in
-  let count_fits : known.nrows.result % 2 ^ 32 ≡ known.nrows.result =
-    grind only (known.nrows.is, known.read_u32.range) in
-  let written : known.borrow-as_mut_slice.new ≡ header_bytes known.nrows.result ++ drop 13 known.vec!from_zero-encoded.result =
-    grind only (known.as_mut_slice.ensures.after, known.end-value, stamped, slice_old, count_fits) in
-  let wide : 13 ≤ 13 + known.vlen.result + known.nrows.result * 4 = grind in
-  let tail : drop 13 known.vec!from_zero-encoded.result ≡ replicate (known.vlen.result + known.nrows.result * 4) 0 =
-    ap (drop 13) zeros ∙ drop-replicate 13 (13 + known.vlen.result + known.nrows.result * 4) zero
-      ∙ ap (λ n. replicate n zero) (grind only (wide)) in
-  let shaped : known.borrow-as_mut_slice.new ≡ header_bytes known.nrows.result ++ replicate (known.vlen.result + known.nrows.result * 4) 0 =
-    written ∙ ap (λ rest. header_bytes known.nrows.result ++ rest) tail in
-  let vlen_is : known.vlen.result ≡ vlen known.nrows.result = grind only (known.vlen.is) in
-  let counted : known.nrows.result ≡ nrows_of known.args.bytes.now = grind in
-  let header_len : length (header_bytes known.nrows.result) ≡ 13 = header-length known.nrows.result in
-  let buf_len : length known.borrow-as_mut_slice.new ≡ 13 + vlen known.nrows.result + known.nrows.result * 4 =
-    grind only (shaped, header_len, vlen_is, length-append (header_bytes known.nrows.result) (replicate (known.vlen.result + known.nrows.result * 4) 0),
-      length-replicate (known.vlen.result + known.nrows.result * 4) zero) in
-  let header : take 13 known.borrow-as_mut_slice.new ≡ header_bytes known.nrows.result =
-    grind only (shaped, header_len, take_left (header_bytes known.nrows.result) (replicate (known.vlen.result + known.nrows.result * 4) 0)) in
-  let rest : drop 13 known.borrow-as_mut_slice.new ≡ replicate (known.vlen.result + known.nrows.result * 4) 0 =
-    grind only (shaped, header_len, drop_left (header_bytes known.nrows.result) (replicate (known.vlen.result + known.nrows.result * 4) 0)) in
-  let bits : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice.new) ≡ validity_upto known.args.bytes.now 0 =
-    grind only (rest, vlen_is, counted, take-replicate known.vlen.result (known.vlen.result + known.nrows.result * 4) zero) in
-  let values : drop (13 + vlen known.nrows.result) known.borrow-as_mut_slice.new
-      ≡ values_upto known.args.bytes.now 0 ++ replicate ((known.nrows.result - 0) * 4) 0 =
-    grind only (rest, vlen_is, drop-drop known.vlen.result 13 known.borrow-as_mut_slice.new,
-      drop-replicate known.vlen.result (known.vlen.result + known.nrows.result * 4) zero) in
-  let formed : well_formed known.args.bytes.now ≡ true = grind in
-  let quiet : no_overflow_before known.args.bytes.now 0 = grind in
-  (bound, buf_len, header, bits, values, formed, quiet)
-
-pub run_batch-loop-row-preserved {𝓁} : run_batch-loop-row-preserved-goal {𝓁}
-unfolding put_i32 row_bytes values_upto
-run_batch-loop-row-preserved known =
-  let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
-    grind only (known.nrows.is, known.read_u32.ensures.value) in
-  let a_place : known.a_vals.result ≡ c0_vals known.args.bytes.now =
-    grind only (counted, known.a_valid.is, known.a_vals.is, known.vlen.is) in
-  let b_place : known.b_vals.result ≡ c1_vals known.args.bytes.now =
-    grind only (counted, known.a_end.is, known.a_vals.is, known.b_valid.is, known.b_vals.is, known.vlen.is, a_place) in
-  let a_bits : known.a_valid.result ≡ c0_valid known.args.bytes.now =
-    grind only (known.a_valid.is) in
-  let b_bits : known.b_valid.result ≡ c1_valid known.args.bytes.now =
-    grind only (known.b_valid.is, known.a_end.is, known.a_vals.is, known.vlen.is, a_place, counted) in
-  let same_null : known.in-Ok.field-0.0 ≡ row_null known.args.bytes.now known.loop-row.row =
-    grind only (
-      known.eval_row.ensures.value, known.in-Ok.is,
-      known.a_null.is, known.b_null.is,
-      known.bit_is_set.ensures.value, known.bit_is_set-2.ensures.value,
-      known.load_i32-a_val.ensures.value, known.load_i32-b_val.ensures.value,
-      known.loop-row.invariant, known.loop-row-test.is,
-      a_place, b_place, a_bits, b_bits, counted
-    ) in
-  let same_val : known.in-Ok.field-0.1 ≡ row_val known.args.bytes.now known.loop-row.row =
-    grind only (
-      known.eval_row.ensures.value, known.in-Ok.is, same_null,
-      known.a_null.is, known.b_null.is,
-      known.bit_is_set.ensures.value, known.bit_is_set-2.ensures.value,
-      known.load_i32-a_val.ensures.value, known.load_i32-b_val.ensures.value,
-      known.loop-row.invariant, known.loop-row-test.is,
-      a_place, b_place, a_bits, b_bits, counted
-    ) in
-  let vlen_is : known.vlen.result ≡ vlen known.nrows.result = grind only (known.vlen.is) in
-  let next_row : (known.loop-row.row + 1) % 256 ^ word_bytes known.target ≡ suc known.loop-row.row =
-    grind only (
-      known.wide_words.address_space, known.nrows.range, known.loop-row-test.is,
-      known.ranges-loop-row.row
-    ) in
-  let wide : length (row_bytes known.args.bytes.now known.loop-row.row) ≡ 4 =
-    row-width known.args.bytes.now known.loop-row.row in
-  let prefix : length (values_upto known.args.bytes.now known.loop-row.row) ≡ known.loop-row.row * 4 =
-    values-length known.args.bytes.now known.loop-row.row in
-  elim known.if-not-is_null.branch [
-    inl way ↦
-      let bit_old : way.as_mut_slice-then-not-is_null.result.old ≡ known.loop-row.encoded =
-        way.as_mut_slice-then-not-is_null.ensures.before in
-      let bit_written : way.borrow-2.new ≡ with_bit way.as_mut_slice-then-not-is_null.result.old (104 + known.loop-row.row) =
-        grind only (way.set_bit.ensures.value) in
-      let bit_vec : way.borrow-as_mut_slice-then-not-is_null.new ≡ way.as_mut_slice-then-not-is_null.result.new =
-        way.as_mut_slice-then-not-is_null.ensures.after in
-      let updated : known.if-not-is_null.encoded ≡ with_bit known.loop-row.encoded (104 + known.loop-row.row) =
-        grind only (way.encoded-is, bit_vec, way.end-value-2, bit_written, bit_old) in
-      let kept_len : length known.if-not-is_null.encoded ≡ length known.loop-row.encoded =
-        grind only (updated, length-set) in
-      let next_bits : validity_upto known.args.bytes.now (suc known.loop-row.row) ≡ with_bit (validity_upto known.args.bytes.now known.loop-row.row) known.loop-row.row =
-        grind only (same_null, way.if-not-is_null.is) in
-      let inside : known.loop-row.row / 8 < vlen known.nrows.result =
-        grind only (known.loop-row-test.is, known.vlen.is) in
-      let past : 13 ≤ (104 + known.loop-row.row) / 8 = grind only (bit-byte known.loop-row.row) in
-      let header_kept : take 13 known.if-not-is_null.encoded ≡ header_bytes known.nrows.result =
-        grind only (updated, known.loop-row.invariant, take-header-bit known.loop-row.encoded known.loop-row.row past) in
-      let bits_now : take (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)
-          ≡ validity_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) =
-        grind only (updated, next_bits, next_row, known.loop-row.invariant, counted,
-          drop-header-bit known.loop-row.encoded known.loop-row.row,
-          take-bit (drop 13 known.loop-row.encoded) (vlen known.nrows.result) known.loop-row.row inside,
-          bits-length known.args.bytes.now known.loop-row.row) in
-      let vals_kept : drop (13 + vlen known.nrows.result) known.if-not-is_null.encoded ≡ drop (13 + vlen known.nrows.result) known.loop-row.encoded =
-        grind only (updated, inside, vlen_is,
-          drop-drop (vlen known.nrows.result) 13 known.if-not-is_null.encoded,
-          drop-drop (vlen known.nrows.result) 13 known.loop-row.encoded,
-          drop-header-bit known.loop-row.encoded known.loop-row.row,
-          drop-bit (drop 13 known.loop-row.encoded) (vlen known.nrows.result) known.loop-row.row inside) in
-      let store_old : known.as_mut_slice-in-Ok.result.old ≡ known.if-not-is_null.encoded =
-        known.as_mut_slice-in-Ok.ensures.before in
-      let stored : known.borrow-2.new ≡ put_i32 known.as_mut_slice-in-Ok.result.old (13 + known.vlen.result + known.loop-row.row * 4) known.in-Ok.field-0.1 =
-        grind only (known.store_i32.ensures.value) in
-      let row_bytes_now : row_bytes known.args.bytes.now known.loop-row.row ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1) =
-        grind only (same_null, same_val, way.if-not-is_null.is) in
-      let final : known.borrow-as_mut_slice-in-Ok.new ≡ put_i32 known.if-not-is_null.encoded (13 + known.vlen.result + known.loop-row.row * 4) known.in-Ok.field-0.1 =
-        grind only (known.as_mut_slice-in-Ok.ensures.after, known.end-value-2, stored, store_old) in
-      let header_len : length (header_bytes known.nrows.result) ≡ 13 = header-length known.nrows.result in
-      let room_at : 13 ≤ 13 + known.vlen.result + known.loop-row.row * 4 = grind in
-      let wide_buf : 13 + known.vlen.result + known.loop-row.row * 4 ≤ length known.if-not-is_null.encoded =
-        grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is) in
-      let header_stored : take 13 known.borrow-as_mut_slice-in-Ok.new ≡ header_bytes known.nrows.result =
-        grind only (final, header_kept, row_bytes_now,
-          take-put-after known.if-not-is_null.encoded (row_bytes known.args.bytes.now known.loop-row.row) 13 (13 + known.vlen.result + known.loop-row.row * 4) room_at wide_buf) in
-      let bits_stored : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-in-Ok.new)
-          ≡ validity_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) =
-        grind only (final, bits_now, vlen_is, known.loop-row.invariant, known.loop-row-test.is, wide, row_bytes_now, kept_len,
-          drop-put-after known.if-not-is_null.encoded (row_bytes known.args.bytes.now known.loop-row.row) 13 (known.vlen.result + known.loop-row.row * 4)
-            (grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is, wide, row_bytes_now)),
-          take-put-after (drop 13 known.if-not-is_null.encoded) (row_bytes known.args.bytes.now known.loop-row.row) (vlen known.nrows.result) (known.vlen.result + known.loop-row.row * 4)
-            (grind only (vlen_is)) (grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is))) in
-      let filled : drop (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)
-          ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row) * 4) 0 =
-        grind only (vals_kept, known.loop-row.invariant, vlen_is, drop-drop (vlen known.nrows.result) 13 known.if-not-is_null.encoded) in
-      let room : (known.nrows.result - known.loop-row.row) * 4 ≡ ((known.nrows.result - known.loop-row.row - 1) * 4) + 4 =
-        grind only (known.loop-row-test.is, known.loop-row.invariant) in
-      let filled_rest : drop (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)
-          ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate (((known.nrows.result - known.loop-row.row - 1) * 4) + 4) 0 =
-        grind only (filled, room) in
-      let stepped : put_bytes (drop (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)) (known.loop-row.row * 4) (row_bytes known.args.bytes.now known.loop-row.row)
-          ≡ values_upto known.args.bytes.now known.loop-row.row ++ row_bytes known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row - 1) * 4) 0 =
-        grind only (
-          fill-step (drop (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)) (values_upto known.args.bytes.now known.loop-row.row) (row_bytes known.args.bytes.now known.loop-row.row) ((known.nrows.result - known.loop-row.row - 1) * 4) filled_rest wide,
-          prefix, known.loop-row-test.is, known.loop-row.invariant
-        ) in
-      let vals_stored : drop (13 + vlen known.nrows.result) known.borrow-as_mut_slice-in-Ok.new
-          ≡ values_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target)
-            ++ replicate ((known.nrows.result - ((known.loop-row.row + 1) % 256 ^ word_bytes known.target)) * 4) 0 =
-        grind only (final, stepped, vlen_is, row_bytes_now, next_row, known.loop-row.invariant, known.loop-row-test.is, kept_len,
-          drop-drop (vlen known.nrows.result) 13 known.borrow-as_mut_slice-in-Ok.new,
-          drop-drop (vlen known.nrows.result) 13 known.if-not-is_null.encoded,
-          drop-put-after known.if-not-is_null.encoded (row_bytes known.args.bytes.now known.loop-row.row) 13 (known.vlen.result + known.loop-row.row * 4)
-            (grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is, wide, row_bytes_now)),
-          drop-put-after (drop 13 known.if-not-is_null.encoded) (row_bytes known.args.bytes.now known.loop-row.row) (vlen known.nrows.result) (known.loop-row.row * 4)
-            (grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is, wide, row_bytes_now))) in
-      let buf_len : length known.borrow-as_mut_slice-in-Ok.new ≡ 13 + vlen known.nrows.result + known.nrows.result * 4 =
-        grind only (final, kept_len, known.loop-row.invariant, wide, row_bytes_now, vlen_is,
-          put-length known.if-not-is_null.encoded (row_bytes known.args.bytes.now known.loop-row.row) (13 + known.vlen.result + known.loop-row.row * 4)
-            (grind only (known.at-store_i32-requires, wide, row_bytes_now))) in
-      let quiet_here : ¬ row_over known.args.bytes.now known.loop-row.row =
-        grind only (
-          known.eval_row.ensures.value, known.in-Ok.is,
-          known.a_null.is, known.b_null.is,
-          known.bit_is_set.ensures.value, known.bit_is_set-2.ensures.value,
-          known.load_i32-a_val.ensures.value, known.load_i32-b_val.ensures.value,
-          a_place, b_place, a_bits, b_bits, counted,
-          known.loop-row.invariant, known.loop-row-test.is
-        ) in
-      let quiet_next : (j : ℕ) → ltb j ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) ≡ true → ¬ row_over known.args.bytes.now j =
-        λ j below over.
-          let earlier : (j < known.loop-row.row) ⊎ (known.loop-row.row ≤ j) = omega in
-          elim earlier [
-            inl before ↦ known.loop-row.invariant.6 j (grind only (before)) over
-          | inr later ↦
-              let same_j : j ≡ known.loop-row.row = grind only (below, later, next_row) in
-              quiet_here (grind only (same_j, over))
-          ] in
-      let next_bound : (known.loop-row.row + 1) % 256 ^ word_bytes known.target ≤ known.nrows.result =
-        grind only (next_row, known.loop-row-test.is, known.loop-row.invariant) in
-      let formed_next : well_formed known.args.bytes.now ≡ true =
-        grind only (known.loop-row.invariant) in
-      (next_bound, buf_len, header_stored, bits_stored, vals_stored, formed_next, quiet_next)
-  | inr way ↦
-      let kept : known.if-not-is_null.encoded ≡ known.loop-row.encoded =
-        grind only (way.encoded-is) in
-      let kept_len : length known.if-not-is_null.encoded ≡ length known.loop-row.encoded =
-        grind only (kept) in
-      let next_bits : validity_upto known.args.bytes.now (suc known.loop-row.row) ≡ validity_upto known.args.bytes.now known.loop-row.row =
-        grind only (same_null, way.if-not-is_null.is) in
-      let header_kept : take 13 known.if-not-is_null.encoded ≡ header_bytes known.nrows.result =
-        grind only (kept, known.loop-row.invariant) in
-      let bits_now : take (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)
-          ≡ validity_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) =
-        grind only (kept, next_bits, next_row, known.loop-row.invariant) in
-      let store_old : known.as_mut_slice-in-Ok.result.old ≡ known.if-not-is_null.encoded =
-        known.as_mut_slice-in-Ok.ensures.before in
-      let stored : known.borrow-2.new ≡ put_i32 known.as_mut_slice-in-Ok.result.old (13 + known.vlen.result + known.loop-row.row * 4) known.in-Ok.field-0.1 =
-        grind only (known.store_i32.ensures.value) in
-      let row_bytes_now : row_bytes known.args.bytes.now known.loop-row.row ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1) =
-        grind only (same_null, same_val, way.if-not-is_null.is) in
-      let final : known.borrow-as_mut_slice-in-Ok.new ≡ put_i32 known.if-not-is_null.encoded (13 + known.vlen.result + known.loop-row.row * 4) known.in-Ok.field-0.1 =
-        grind only (known.as_mut_slice-in-Ok.ensures.after, known.end-value-2, stored, store_old) in
-      let room_at : 13 ≤ 13 + known.vlen.result + known.loop-row.row * 4 = grind in
-      let wide_buf : 13 + known.vlen.result + known.loop-row.row * 4 ≤ length known.if-not-is_null.encoded =
-        grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is) in
-      let header_stored : take 13 known.borrow-as_mut_slice-in-Ok.new ≡ header_bytes known.nrows.result =
-        grind only (final, header_kept, row_bytes_now,
-          take-put-after known.if-not-is_null.encoded (row_bytes known.args.bytes.now known.loop-row.row) 13 (13 + known.vlen.result + known.loop-row.row * 4) room_at wide_buf) in
-      let bits_stored : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-in-Ok.new)
-          ≡ validity_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) =
-        grind only (final, bits_now, vlen_is, known.loop-row.invariant, known.loop-row-test.is, wide, row_bytes_now, kept_len,
-          drop-put-after known.if-not-is_null.encoded (row_bytes known.args.bytes.now known.loop-row.row) 13 (known.vlen.result + known.loop-row.row * 4)
-            (grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is, wide, row_bytes_now)),
-          take-put-after (drop 13 known.if-not-is_null.encoded) (row_bytes known.args.bytes.now known.loop-row.row) (vlen known.nrows.result) (known.vlen.result + known.loop-row.row * 4)
-            (grind only (vlen_is)) (grind only (kept_len, known.loop-row.invariant, vlen_is))) in
-      let filled : drop (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)
-          ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row) * 4) 0 =
-        grind only (kept, known.loop-row.invariant, vlen_is, drop-drop (vlen known.nrows.result) 13 known.if-not-is_null.encoded) in
-      let room : (known.nrows.result - known.loop-row.row) * 4 ≡ ((known.nrows.result - known.loop-row.row - 1) * 4) + 4 =
-        grind only (known.loop-row-test.is, known.loop-row.invariant) in
-      let filled_rest : drop (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)
-          ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate (((known.nrows.result - known.loop-row.row - 1) * 4) + 4) 0 =
-        grind only (filled, room) in
-      let stepped : put_bytes (drop (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)) (known.loop-row.row * 4) (row_bytes known.args.bytes.now known.loop-row.row)
-          ≡ values_upto known.args.bytes.now known.loop-row.row ++ row_bytes known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row - 1) * 4) 0 =
-        grind only (
-          fill-step (drop (vlen known.nrows.result) (drop 13 known.if-not-is_null.encoded)) (values_upto known.args.bytes.now known.loop-row.row) (row_bytes known.args.bytes.now known.loop-row.row) ((known.nrows.result - known.loop-row.row - 1) * 4) filled_rest wide,
-          prefix, known.loop-row-test.is, known.loop-row.invariant
-        ) in
-      let vals_stored : drop (13 + vlen known.nrows.result) known.borrow-as_mut_slice-in-Ok.new
-          ≡ values_upto known.args.bytes.now ((known.loop-row.row + 1) % 256 ^ word_bytes known.target)
-            ++ replicate ((known.nrows.result - ((known.loop-row.row + 1) % 256 ^ word_bytes known.target)) * 4) 0 =
-        grind only (final, stepped, vlen_is, row_bytes_now, next_row, known.loop-row.invariant, known.loop-row-test.is, kept_len,
-          drop-drop (vlen known.nrows.result) 13 known.borrow-as_mut_slice-in-Ok.new,
-          drop-drop (vlen known.nrows.result) 13 known.if-not-is_null.encoded,
-          drop-put-after known.if-not-is_null.encoded (row_bytes known.args.bytes.now known.loop-row.row) 13 (known.vlen.result + known.loop-row.row * 4)
-            (grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is, wide, row_bytes_now)),
-          drop-put-after (drop 13 known.if-not-is_null.encoded) (row_bytes known.args.bytes.now known.loop-row.row) (vlen known.nrows.result) (known.loop-row.row * 4)
-            (grind only (kept_len, known.loop-row.invariant, vlen_is, known.loop-row-test.is, wide, row_bytes_now))) in
-      let buf_len : length known.borrow-as_mut_slice-in-Ok.new ≡ 13 + vlen known.nrows.result + known.nrows.result * 4 =
-        grind only (final, kept_len, known.loop-row.invariant, wide, row_bytes_now, vlen_is,
-          put-length known.if-not-is_null.encoded (row_bytes known.args.bytes.now known.loop-row.row) (13 + known.vlen.result + known.loop-row.row * 4)
-            (grind only (known.at-store_i32-requires, wide, row_bytes_now))) in
-      let quiet_here : ¬ row_over known.args.bytes.now known.loop-row.row =
-        grind only (
-          known.eval_row.ensures.value, known.in-Ok.is,
-          known.a_null.is, known.b_null.is,
-          known.bit_is_set.ensures.value, known.bit_is_set-2.ensures.value,
-          known.load_i32-a_val.ensures.value, known.load_i32-b_val.ensures.value,
-          a_place, b_place, a_bits, b_bits, counted,
-          known.loop-row.invariant, known.loop-row-test.is
-        ) in
-      let quiet_next : (j : ℕ) → ltb j ((known.loop-row.row + 1) % 256 ^ word_bytes known.target) ≡ true → ¬ row_over known.args.bytes.now j =
-        λ j below over.
-          let earlier : (j < known.loop-row.row) ⊎ (known.loop-row.row ≤ j) = omega in
-          elim earlier [
-            inl before ↦ known.loop-row.invariant.6 j (grind only (before)) over
-          | inr later ↦
-              let same_j : j ≡ known.loop-row.row = grind only (below, later, next_row) in
-              quiet_here (grind only (same_j, over))
-          ] in
-      let next_bound : (known.loop-row.row + 1) % 256 ^ word_bytes known.target ≤ known.nrows.result =
-        grind only (next_row, known.loop-row-test.is, known.loop-row.invariant) in
-      let formed_next : well_formed known.args.bytes.now ≡ true =
-        grind only (known.loop-row.invariant) in
-      (next_bound, buf_len, header_stored, bits_stored, vals_stored, formed_next, quiet_next)
-  ]
-
-pub run_batch-returns-in-Err {𝓁} : run_batch-returns-in-Err-goal {𝓁}
-run_batch-returns-in-Err known = grind
-
-pub run_batch-returns {𝓁} : run_batch-returns-goal {𝓁}
-unfolding success_encoding header_bytes replicate
-run_batch-returns known =
-  let formed : well_formed known.args.bytes.now ≡ true =
-    grind only (known.loop-row.invariant) in
-  let same_row : known.loop-row.row ≡ known.nrows.result =
-    grind only (known.loop-row.is-between, known.loop-row-test.is) in
-  let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
-    grind only (known.nrows.is, known.read_u32.ensures.value) in
-  let quiet : no_overflow known.args.bytes.now =
-    λ row below over.
-      known.loop-row.invariant.6 row (grind only (below, same_row, counted)) over in
-  let vlen_is : known.vlen.result ≡ vlen known.nrows.result = grind only (known.vlen.is) in
-  let header : take 13 known.loop-row.encoded ≡ header_bytes known.nrows.result =
-    grind only (known.loop-row.invariant) in
-  let bits : take (vlen known.nrows.result) (drop 13 known.loop-row.encoded)
-      ≡ validity_upto known.args.bytes.now (nrows_of known.args.bytes.now) =
-    grind only (known.loop-row.invariant, same_row, counted) in
-  let filled : drop (13 + vlen known.nrows.result) known.loop-row.encoded
-      ≡ values_upto known.args.bytes.now known.loop-row.row ++ replicate ((known.nrows.result - known.loop-row.row) * 4) 0 =
-    grind only (known.loop-row.invariant) in
-  let zero : ℕ = 0 in
-  let empty_tail : replicate ((known.nrows.result - known.loop-row.row) * 4) zero ≡ [] =
-    grind only (same_row) in
-  let values : drop (13 + vlen known.nrows.result) known.loop-row.encoded
-      ≡ values_upto known.args.bytes.now (nrows_of known.args.bytes.now) =
-    grind only (filled, empty_tail, same_row, counted, append-nil (values_upto known.args.bytes.now known.loop-row.row)) in
-  let rest_now : drop 13 known.loop-row.encoded
-      ≡ validity_upto known.args.bytes.now (nrows_of known.args.bytes.now)
-        ++ values_upto known.args.bytes.now (nrows_of known.args.bytes.now) =
-    sym (take-append-drop (vlen known.nrows.result) (drop 13 known.loop-row.encoded))
-      ∙ ap (λ front. front ++ drop (vlen known.nrows.result) (drop 13 known.loop-row.encoded)) bits
-      ∙ ap (λ back. validity_upto known.args.bytes.now (nrows_of known.args.bytes.now) ++ back)
-          (drop-drop (vlen known.nrows.result) 13 known.loop-row.encoded ∙ values) in
-  let encoded : known.loop-row.encoded ≡ success_encoding known.args.bytes.now =
-    sym (take-append-drop 13 known.loop-row.encoded)
-      ∙ ap (λ front. front ++ drop 13 known.loop-row.encoded) header
-      ∙ ap (λ back. header_bytes known.nrows.result ++ back) rest_now
-      ∙ ap (λ n. header_bytes n ++ validity_upto known.args.bytes.now (nrows_of known.args.bytes.now) ++ values_upto known.args.bytes.now (nrows_of known.args.bytes.now)) counted in
-  ( (λ malformed. absurd (grind only (formed, malformed)))
-  , (λ _ overflow. absurd (quiet overflow.0 overflow.1 overflow.2))
-  , (λ _ _. grind only (encoded, counted))
-  )
-
-
 """
 
 
@@ -1333,17 +1019,23 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
     return lines
 
 
-def generate_proofs(project: Project, spec_project: Project | None = None) -> str:
-    """Specialize the batch proof to this kernel's input loads and output width."""
+def _coerce_proof_variant(variant: KernelVariant | str | None) -> KernelVariant:
+    if variant is None:
+        return DEFAULT_VARIANT
+    if isinstance(variant, KernelVariant):
+        return variant
+    return KernelVariant(variant)
+
+
+def generate_proofs(
+    project: Project,
+    spec_project: Project | None = None,
+    variant: KernelVariant | str | None = None,
+) -> str:
+    """Specialize shared lemmas, then emit N-column / chunked loop proofs."""
     spec_project = spec_project or project
+    variant = _coerce_proof_variant(variant)
     text = PROOFS
-    load_for = {
-        DataType.BOOL: "load_bool",
-        DataType.INT32: "load_i32",
-        DataType.INT64: "load_i64",
-    }
-    for field in project.inputs:
-        text = text.replace(f"load_i32-{field.name}_val", f"{load_for[field.dtype]}-{field.name}_val")
     out = project.outputs[0][1].dtype
     if out is not DataType.INT32:
         width = {DataType.BOOL: 1, DataType.INT64: 8}[out]
@@ -1352,22 +1044,6 @@ def generate_proofs(project: Project, spec_project: Project | None = None) -> st
             raise ValueError("batch proof is missing row-width")
         batch = marker + tail
         if out is DataType.BOOL:
-            batch = batch.replace("known.store_i32", "known.store_bool")
-            batch = batch.replace("known.at-store_i32-requires", "known.at-store_bool-requires")
-            batch = batch.replace("unfolding put_i32", "unfolding put_bool")
-            batch = batch.replace("put_i32 known.", "put_bool known.")
-            batch = batch.replace(
-                "known.loop-row.row * 4",
-                "known.loop-row.row",
-            )
-            batch = batch.replace(
-                "length (values_upto known.args.bytes.now known.loop-row.row) ≡ known.loop-row.row",
-                "length (values_upto known.args.bytes.now known.loop-row.row) ≡ known.loop-row.row * 1",
-            )
-            batch = batch.replace(
-                "row_bytes known.args.bytes.now known.loop-row.row ≡ little_endian 4 (unsigned 32 known.in-Ok.field-0.1)",
-                "row_bytes known.args.bytes.now known.loop-row.row ≡ cond known.in-Ok.field-0.1 (1 ∷ []) (0 ∷ [])",
-            )
             batch = batch.replace(
                 """pub row-width : (bytes : List ℕ) (row : ℕ) → length (row_bytes bytes row) ≡ 4
 unfolding row_bytes little_endian
@@ -1386,14 +1062,6 @@ row-width bytes row =
   grind only (zeros, ones)""",
             )
         else:
-            batch = batch.replace("known.store_i32", "known.store_i64")
-            batch = batch.replace("known.at-store_i32-requires", "known.at-store_i64-requires")
-            batch = batch.replace("unfolding put_i32", "unfolding put_i64")
-            batch = batch.replace("put_i32 known.", "put_i64 known.")
-            batch = batch.replace(
-                "little_endian 4 (unsigned 32 known.in-Ok.field-0.1)",
-                "little_endian 8 (unsigned 64 known.in-Ok.field-0.1)",
-            )
             batch = batch.replace(
                 """  let zeros : length (zero ∷ zero ∷ zero ∷ zero ∷ []) ≡ 4 = refl in
   let encoded : length (little_endian 4 (unsigned 32 (row_val bytes row))) ≡ 4 = refl in""",
@@ -1405,14 +1073,9 @@ row-width bytes row =
         batch = batch.replace(") + 4", f") + {width}")
         batch = batch.replace("rest + 4", f"rest + {width}")
         batch = batch.replace("length chunk ≡ 4", f"length chunk ≡ {width}")
-        batch = batch.replace("(length prefix) chunk) (rest + 4)", f"(length prefix) chunk) (rest + {width})")
         batch = batch.replace("drop-drop 4 ", f"drop-drop {width} ")
         batch = batch.replace("drop-replicate 4 ", f"drop-replicate {width} ")
         batch = batch.replace("length prefix + 4", f"length prefix + {width}")
-        batch = batch.replace(
-            f"length (row_bytes known.args.bytes.now known.loop-row.row) ≡ 4",
-            f"length (row_bytes known.args.bytes.now known.loop-row.row) ≡ {width}",
-        )
         text = helpers + batch
     impl_expr = project.outputs[0][1]
     spec_expr = spec_project.outputs[0][1]
@@ -1430,12 +1093,26 @@ row-width bytes row =
             + ", load_i32-returns-goal,",
         )
     spec_names = all_expression_spec_names(spec_plan)
+    col_imports = column_spec_imports(project)
+    col_part = f"{col_imports}, " if col_imports else ""
+    spec_line = (
+        f"    batch_agrees, byte_at, {col_part}header_bytes, i32_at, i64_at, le32, le64,"
+    )
     text = text.replace(
         "    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,",
-        "    "
-        + ", ".join(spec_names)
-        + ",\n    batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,",
+        spec_line,
     )
+    text = text.replace(
+        spec_line,
+        "    " + ", ".join(spec_names) + ",\n" + spec_line,
+    )
+    loop_goals = loop_goal_imports(variant)
+    text = text.replace(
+        "    run_batch-loop-row-init-goal, run_batch-loop-row-preserved-goal,\n"
+        "    run_batch-returns-goal, run_batch-returns-in-Err-goal,",
+        "    " + ",\n    ".join(loop_goals.split(", ")) + ",",
+    )
+    text += "\n" + generate_loop_proofs(project, variant)
     text += _returns_proofs(plan, spec_plan)
     return text
 
@@ -1468,40 +1145,26 @@ def _returns_proofs(plan: HelperPlan, spec_plan: HelperPlan | None = None) -> st
     return "".join(chunks)
 
 
-def generate_invariants(project: Project | None = None) -> str:
-    """Loop invariant for the generated `run_batch` row loop.
+def generate_invariants(
+    project: Project | None = None,
+    variant: KernelVariant | str | None = None,
+) -> str:
+    """Loop invariants for the generated `run_batch` loops.
 
     The RSO1 buffer is allocated once. Each write reborrows that buffer, so
-    the loop state is the buffer itself. After `row` iterations the first 13
-    bytes are the header, the next bytes hold `validity_upto row`, the values
-    hold `values_upto row`, and the unread value tail is still zeros.
+    the loop state is the buffer itself. After `row` (or `8 * chunk`)
+    iterations the first 13 bytes are the header, the next bytes hold
+    `validity_upto processed`, the values hold `values_upto processed`, and
+    the unread value tail is still zeros.
     """
-    width = 4
-    if project is not None:
-        width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[project.outputs[0][1].dtype]
-    return f"""from RattleGenerated.Prelude use ThisTarget
-mod invariants ⦃this_target : ThisTarget⦄ where
-
-from Rattle.kernel.crate.given use run_batch-given
-from Rattle.kernel.specs use header_bytes, no_overflow_before, validity_upto, values_upto, vlen, well_formed
-from Prim.Native.Nat use ◌*◌, ◌-◌, ◌≤◌
-from native.List use drop, length, replicate, take
-from Prim.Native.Nat use ◌+◌
-from RattleGenerated.Prelude use true, ◌++◌
-from std.Path use ◌≡◌
-
-abbrev pub run_batch {{𝓁}} : run_batch-given {{𝓁, _}}
-run_batch = record {{
-  loop-row = λ now.
-    (now.row ≤ now.nrows)
-    × (length now.encoded ≡ 13 + vlen now.nrows + now.nrows * {width})
-    × (take 13 now.encoded ≡ header_bytes now.nrows)
-    × (take (vlen now.nrows) (drop 13 now.encoded) ≡ validity_upto now.bytes.now now.row)
-    × (drop (13 + vlen now.nrows) now.encoded ≡ values_upto now.bytes.now now.row ++ replicate ((now.nrows - now.row) * {width}) 0)
-    × (well_formed now.bytes.now ≡ true)
-    × no_overflow_before now.bytes.now now.row;
-}}
-"""
+    variant = _coerce_proof_variant(variant)
+    if project is None:
+        project = Project(
+            (),
+            (("result", Literal(dtype=DataType.INT32, nullable=False, value=0)),),
+            OverflowMode.ANSI,
+        )
+    return generate_invariants_record(project, variant)
 
 
 def _cmp(expr: Compare, left: str, right: str, binders: str) -> str:

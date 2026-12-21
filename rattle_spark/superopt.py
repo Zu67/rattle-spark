@@ -86,6 +86,13 @@ def frozen_root_spec(pre) -> str:
 
 def generate_variant_bundle(pre, variant: KernelVariant):
     optimized = optimize(pre).project
+    if variant.unroll:
+        from rattle_spark.codegen import generate_program
+        from rattle_spark.specs import generate_specs
+
+        source = generate_program(optimized, spec_project=pre, variant=variant)
+        specs = generate_specs(pre, impl_project=optimized)
+        return optimized, source, specs, "", ""
     source, specs, proofs, invariants = contract_bundle(
         optimized, spec_project=pre, variant=variant
     )
@@ -140,6 +147,10 @@ def prove_variant(
     if "axiom" in source or "admit" in source or "sorry" in source:
         result.rejected = True
         result.reason = "generated body contains axiom/admit/sorry"
+        return result
+    if variant.unroll:
+        result.rejected = True
+        result.reason = "KernelVariant.D_HYBRID (unrolled) batch proofs are not generated"
         return result
     if not proved:
         result.reason = "proof skipped"
