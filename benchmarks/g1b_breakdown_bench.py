@@ -57,6 +57,11 @@ from rattle_spark.toolchain import libraries_ready  # noqa: E402
 from rattle_spark.compile import proof_execroot  # noqa: E402
 from rattle_spark.variants import DEFAULT_VARIANT, SIMD_VARIANT  # noqa: E402
 
+try:
+    import duckdb as _duckdb
+except ImportError:  # pragma: no cover
+    _duckdb = None
+
 DEFAULT_SIZES = (100_000, 1_000_000, 10_000_000)
 REPEATS = 5
 WARMUPS = 1
@@ -175,15 +180,21 @@ def run_query(
             repeats=repeats,
         )
 
-        import duckdb
+        duck_skipped = _duckdb is None
+        if duck_skipped:
+            from rattle_spark.demo import Timed
 
-        dcon = duckdb.connect()
-        dcon.register("t", arrow)
-        duck, duck_col = time_call(
-            lambda: dcon.sql(query.sql).to_arrow_table().column(0),
-            repeats=repeats,
-        )
-        dcon.close()
+            duck = Timed()
+            duck.samples = [float("nan")]
+            duck_col = None
+        else:
+            dcon = _duckdb.connect()
+            dcon.register("t", arrow)
+            duck, duck_col = time_call(
+                lambda: dcon.sql(query.sql).to_arrow_table().column(0),
+                repeats=repeats,
+            )
+            dcon.close()
         arrow_t, arrow_col = time_call(
             lambda: pyarrow_compute(query, table=arrow),
             repeats=repeats,
@@ -224,7 +235,10 @@ def run_query(
                 print(f"    WARN {label} did not match Spark bit-identically")
             return checks[label]
 
-        _arrow_match(duck_col, "duckdb")
+        if duck_col is not None:
+            _arrow_match(duck_col, "duckdb")
+        else:
+            checks["duckdb"] = {"ok": False, "detail": "duckdb not installed", "skipped": True}
         pa_note = (
             "PyArrow compute uses wrapping arithmetic, not Spark ANSI overflow. "
             "This dataset does not overflow, so values should still match."
@@ -248,7 +262,7 @@ def run_query(
                     "speedup_vs_variant_a": _ratio(a_time.median, e_med),
                     "speedup_vs_spark_memory": _ratio(spark_mem.median, e_med),
                     "speedup_vs_spark_parquet": _ratio(spark_parq.median, e_med),
-                    "speedup_vs_duckdb": _ratio(duck.median, e_med),
+                    "speedup_vs_duckdb": None if duck_skipped else _ratio(duck.median, e_med),
                     "speedup_vs_pyarrow": _ratio(arrow_t.median, e_med),
                     "pct_of_c_o3_native": _pct_of(e_med, c_time.median),
                 },
@@ -276,8 +290,9 @@ def run_query(
                     "path": str(parquet_path),
                 },
                 "duckdb": {
-                    "exec": duck.as_dict(),
-                    "mrows_per_sec": mrows_per_sec(duck.median, nrows),
+                    "skipped": duck_skipped,
+                    "exec": duck.as_dict() if not duck_skipped else {"median_ms": None, "median_s": None, "p95_ms": None, "p95_s": None, "samples_s": []},
+                    "mrows_per_sec": None if duck_skipped else mrows_per_sec(duck.median, nrows),
                 },
                 "pyarrow_compute": {
                     "exec": arrow_t.as_dict(),
@@ -292,7 +307,7 @@ def run_query(
             f"A {format_seconds(a_time.median)}  "
             f"C {format_seconds(c_time.median)}  "
             f"Spark {format_seconds(spark_mem.median)}  "
-            f"DuckDB {format_seconds(duck.median)}  "
+            f"DuckDB {'skipped' if duck_skipped else format_seconds(duck.median)}  "
             f"PyArrow {format_seconds(arrow_t.median)}"
         )
         per_size.append(rec)
@@ -387,11 +402,17 @@ def write_markdown(report: dict, path: Path) -> None:
         "- Cached kernel times are **pure `rattle_run_buffers` / `run_batch`** on pre-loaded "
         "NumPy buffers (allocation is outside the timer). Spark numbers are `toArrow()` "
         "on a cached DataFrame (JVM exec + IPC), not a C-ABI kernel.",
-        "- Variant E here is the **8-row `eval_tile8` tile** called from a ctypes `.so` "
-        "wrapper that gathers 8 lanes into stack arrays per chunk. Variant A is a scalar "
-        "`eval_row` loop that LLVM `-O3` can auto-vectorize. On this 4-core AVX-512 VM, "
-        "A often **beats** E on simple INT32 queries; E is closer to (or slightly ahead of) "
-        "A/C on the INT64 CASE. That is a measurement, not a slogan.",
+        "- The C baseline is a **fair** `clang -O3 -march=native` kernel (F-076): "
+        "`restrict`-hoisted pointers, 8-row chunks, whole-byte validity stores, "
+        "deferred overflow, branchless CASE/NULL masks. Variant E is an 8-row "
+        "`eval_tile8` tile behind a ctypes `.so` that gathers lanes into stack arrays "
+        "and calls non-inlined `v_*` helpers from `rattle_simd_lib`. If fair C is "
+        "faster than E, that is expected: auto-vectorized C vs tile gather/scatter + "
+        "an unproved-so ABI wrapper. Do not read E/C % as 'SIMD beat C' unless the "
+        "number is actually below 100%.",
+        "- Variant A is a scalar `eval_row` loop that LLVM `-O3` can auto-vectorize. "
+        "On this 4-core AVX-512 VM A often tracks fair C; E is the tile ABI, not a "
+        "drop-in replacement for that loop.",
         "- `g1_int64_case_or_not` Variant E **static-PIE** `rattle theorem` hit the frozen "
         "compiler's `grind` limit. The unproved-so `.so` still ran and matched Spark. "
         "Variant A of the same query **did** prove (`rattle verdict -O3`).",
@@ -436,20 +457,21 @@ def write_markdown(report: dict, path: Path) -> None:
             d = size["engines"]["duckdb"]
             p = size["engines"]["pyarrow_compute"]
             ems = e["cached_exec"]["median_ms"]
+            duck_skip = bool(d.get("skipped") or d.get("exec", {}).get("median_ms") is None)
             lines.append(
-                "| {rows:,} | {ems:.3f} | {em:.2f} | {ams:.3f} | {cms:.3f} | {sms:.3f} | {dms:.3f} | {pms:.3f} | {pct} | {va} | {vs} | {vd} | {vp} | {mv:.3f} |".format(
+                "| {rows:,} | {ems:.3f} | {em:.2f} | {ams:.3f} | {cms:.3f} | {sms:.3f} | {dms} | {pms:.3f} | {pct} | {va} | {vs} | {vd} | {vp} | {mv:.3f} |".format(
                     rows=size["rows"],
                     ems=ems,
                     em=e["mrows_per_sec"],
                     ams=a["cached_exec"]["median_ms"],
                     cms=c["cached_exec"]["median_ms"],
                     sms=s["toarrow"]["median_ms"],
-                    dms=d["exec"]["median_ms"],
+                    dms=("n/a" if duck_skip else f"{d['exec']['median_ms']:.3f}"),
                     pms=p["exec"]["median_ms"],
                     pct=("n/a" if e["pct_of_c_o3_native"] is None else f"{e['pct_of_c_o3_native']:.1f}%"),
                     va=("n/a" if e["speedup_vs_variant_a"] is None else f"{e['speedup_vs_variant_a']:.2f}x"),
                     vs=("n/a" if e["speedup_vs_spark_memory"] is None else f"{e['speedup_vs_spark_memory']:.2f}x"),
-                    vd=("n/a" if e["speedup_vs_duckdb"] is None else f"{e['speedup_vs_duckdb']:.2f}x"),
+                    vd=("n/a" if duck_skip or e["speedup_vs_duckdb"] is None else f"{e['speedup_vs_duckdb']:.2f}x"),
                     vp=("n/a" if e["speedup_vs_pyarrow"] is None else f"{e['speedup_vs_pyarrow']:.2f}x"),
                     mv=size["data_movement_seconds"],
                 )
@@ -472,7 +494,7 @@ def write_markdown(report: dict, path: Path) -> None:
         "export RATTLE_ROOT=/tmp/rattle/rattle",
         "export RATTLE_BIN=$RATTLE_ROOT/build/rattle",
         "# optional: RATTLE_PROOF_EXECROOT=<bazel execroot/_main> if logic.hashes must cover call_table",
-        "PYTHONPATH=. python3 benchmarks/g1b_breakdown_bench.py",
+        "PYTHONPATH=. python3 benchmarks/g1b_breakdown_bench.py --out benchmarks",
         "```",
         "",
         "The compiler remains frozen. This report is generated by "
@@ -488,7 +510,19 @@ def main(argv=None) -> int:
     parser.add_argument("--repeats", type=int, default=REPEATS)
     parser.add_argument("--queries", default=",".join(q.name for q in QUERIES))
     parser.add_argument("--no-prove", action="store_true")
-    parser.add_argument("--cache", type=Path, default=None)
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=HERE,
+        help="Directory for g1b_breakdown_results.json and G1B_BENCHMARK_REPORT.md "
+        "(default: benchmarks/). Pass another path so ad-hoc runs do not clobber tracked files.",
+    )
+    parser.add_argument(
+        "--cache",
+        type=Path,
+        default=None,
+        help="Kernel cache directory (default: a temp dir, not repo .rattle-cache).",
+    )
     args = parser.parse_args(argv)
 
     ensure_rattle_env()
@@ -506,10 +540,9 @@ def main(argv=None) -> int:
     print(json.dumps({k: hardware[k] for k in ("cpu_model", "simd_flags", "pyspark", "duckdb", "pyarrow", "c_compiler", "git_head", "proof_execroot") if k in hardware}, indent=2))
 
     spark = make_spark(app="rattle-spark-g1b-bench", memory="4g")
-    tmp = tempfile.TemporaryDirectory()
-    cache = KernelCache(args.cache or (ROOT / ".rattle-cache"))
-    work = HERE / "out" / "g1b"
-    work.mkdir(parents=True, exist_ok=True)
+    scratch = tempfile.TemporaryDirectory(prefix="g1b-bench-")
+    work = Path(scratch.name)
+    cache = KernelCache(args.cache or (work / "kernels"))
 
     results = []
     t0 = time.perf_counter()
@@ -541,14 +574,16 @@ def main(argv=None) -> int:
     print("measuring cold .so compile times (not lumped into kernel time)...")
     fill_cold_so_times(report, spark, work)
     spark.stop()
-    out_json = HERE / "g1b_breakdown_results.json"
-    out_md = HERE / "G1B_BENCHMARK_REPORT.md"
+    out_dir = args.out
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_json = out_dir / "g1b_breakdown_results.json"
+    out_md = out_dir / "G1B_BENCHMARK_REPORT.md"
     out_json.write_text(json.dumps(report, indent=2) + "\n")
     write_markdown(report, out_md)
     print(f"\nwrote {out_json}")
     print(f"wrote {out_md}")
     print(f"wall {format_seconds(elapsed)}")
-    tmp.cleanup()
+    scratch.cleanup()
     return 0
 
 

@@ -993,27 +993,50 @@ def c_type(dtype: DataType) -> str:
     return {DataType.INT32: "int32_t", DataType.INT64: "int64_t", DataType.BOOL: "uint8_t"}[dtype]
 
 
+def _indent_c(text: str, spaces: int) -> str:
+    pad = " " * spaces
+    lines = text.strip("\n").split("\n")
+    return "\n".join(pad + line if line.strip() else line for line in lines)
+
+
 def generate_c_kernel(query: Query) -> str:
-    """Idiomatic C with Spark ANSI nullable semantics, same ctypes ABI as Rattle."""
+    """Fair idiomatic C (F-076): restrict pointers, 8-row chunks, deferred overflow.
+
+    Spark ANSI nullable semantics, same ctypes ABI as ``rattle_run_buffers``.
+    Not a Rattle verdict. Compiled with ``clang/gcc -O3 -march=native``.
+    """
+    out_ty = "int64_t" if query.name == "g1_int64_case_or_not" else "int32_t"
     fields = ["    uint32_t nrows;"]
+    hoist: list[str] = []
+    null_checks: list[str] = []
+    vb_loads: list[str] = []
+    lane_loads: list[str] = []
+    tail_loads: list[str] = []
     for name, dtype in zip(query.columns, query.dtypes):
+        ty = c_type(dtype)
         fields.append(f"    const uint8_t *{name}_valid;")
-        fields.append(f"    const {c_type(dtype)} *{name}_values;")
-    out_ty = c_type(query.dtypes[0] if query.name != "g1_int64_case_or_not" else DataType.INT64)
-    if query.name == "g1_int64_case_or_not":
-        out_ty = "int64_t"
-    else:
-        out_ty = "int32_t"
+        fields.append(f"    const {ty} *{name}_values;")
+        hoist.append(f"    const uint8_t * restrict {name}_valid = batch->{name}_valid;")
+        hoist.append(f"    const {ty} * restrict {name}_vals = batch->{name}_values;")
+        null_checks.append(f"    if (!batch->{name}_valid || !batch->{name}_values) return 4;")
+        vb_loads.append(f"        const uint8_t {name}_vb = {name}_valid[base >> 3];")
+        lane_loads.append(f"            const {ty} {name} = {name}_vals[base + (size_t)lane];")
+        lane_loads.append(
+            f"            const int {name}_null = (({name}_vb >> lane) & 1) == 0;"
+        )
+        tail_loads.append(f"        const {ty} {name} = {name}_vals[base];")
+        tail_loads.append(
+            f"        const int {name}_null = (({name}_valid[base >> 3] >> (base & 7u)) & 1) == 0;"
+        )
     fields.append("    uint8_t *out_valid;")
     fields.append(f"    {out_ty} *out_values;")
     body = _C_BODIES[query.name]
-    decls = "\n".join(
-        f"        const {c_type(dtype)} {name} = batch->{name}_values[row];\n"
-        f"        const int {name}_null = !bit_ptr(batch->{name}_valid, row);"
-        for name, dtype in zip(query.columns, query.dtypes)
-    )
-    return f"""/* Spark ANSI nullable reference. clang/gcc -O3 -march=native.
+    lane_body = _indent_c(body, 12)
+    tail_body = _indent_c(body, 8)
+    return f"""/* Fair Spark ANSI C baseline (F-076). clang/gcc -O3 -march=native.
  * Same ctypes ABI as rattle_run_buffers. Not a Rattle verdict.
+ * restrict-hoisted pointers, 8-row chunks, whole-byte validity stores,
+ * deferred overflow via chunk_ovf, branchless CASE/NULL masks.
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -1022,127 +1045,119 @@ typedef struct {{
 {chr(10).join(fields)}
 }} RattleBatch;
 
-static int bit_ptr(const uint8_t *bits, uint32_t index) {{
-    return (bits[index / 8] >> (index % 8)) & 1;
-}}
-
-static void set_bit_ptr(uint8_t *bits, uint32_t index) {{
-    bits[index / 8] |= (uint8_t)(1u << (index % 8));
-}}
-
 int32_t rattle_abi_version(void) {{ return {ABI_VERSION}; }}
 int32_t rattle_proof_boundary(void) {{ return {PROOF_MODE_UNPROVED_SO}; }}
 
 int32_t rattle_run_buffers(const RattleBatch *batch) {{
     if (!batch) return 4;
     if (batch->nrows > 0 && (!batch->out_valid || !batch->out_values)) return 4;
-{chr(10).join(f"    if (!batch->{n}_valid || !batch->{n}_values) return 4;" for n in query.columns)}
-    const uint32_t nrows = batch->nrows;
-    const uint32_t vlen = (nrows + 7u) / 8u;
-    for (uint32_t i = 0; i < vlen; i++) batch->out_valid[i] = 0;
-    for (uint32_t row = 0; row < nrows; row++) {{
-{decls}
+{chr(10).join(null_checks)}
+    const size_t n = (size_t)batch->nrows;
+{chr(10).join(hoist)}
+    {out_ty} * restrict out_vals = batch->out_values;
+    uint8_t * restrict out_valid = batch->out_valid;
+    const size_t vlen = (n + 7u) / 8u;
+    for (size_t i = 0; i < vlen; i++) out_valid[i] = 0;
+    size_t base = 0;
+    for (; base + 8 <= n; base += 8) {{
+        uint8_t valid_byte = 0;
+        uint8_t chunk_ovf = 0;
+{chr(10).join(vb_loads)}
+        for (int lane = 0; lane < 8; lane++) {{
+{chr(10).join(lane_loads)}
+            {out_ty} result = 0;
+            int result_null = 1;
+            uint8_t ovf = 0;
+{lane_body}
+            chunk_ovf |= ovf;
+            out_vals[base + (size_t)lane] = result_null ? ({out_ty})0 : result;
+            valid_byte |= (uint8_t)((uint8_t)(!result_null) << lane);
+        }}
+        if (__builtin_expect(chunk_ovf, 0)) return 1;
+        out_valid[base >> 3] = valid_byte;
+    }}
+    for (; base < n; base++) {{
+{chr(10).join(tail_loads)}
         {out_ty} result = 0;
         int result_null = 1;
-{body}
-        batch->out_values[row] = result_null ? 0 : result;
-        if (!result_null) set_bit_ptr(batch->out_valid, row);
+        uint8_t ovf = 0;
+{tail_body}
+        if (__builtin_expect(ovf, 0)) return 1;
+        out_vals[base] = result_null ? ({out_ty})0 : result;
+        if (!result_null) out_valid[base >> 3] |= (uint8_t)(1u << (base & 7u));
     }}
     return 0;
 }}
 """
 
 
+# Lane bodies: set result, result_null, ovf. No `return` (overflow is deferred).
 _C_BODIES = {
     "int32_ansi_add": """
-        if (a_null || b_null) {
-            result_null = 1;
-        } else if (__builtin_add_overflow(a, b, &result)) {
-            return 1;
-        } else {
-            result_null = 0;
-        }
+int32_t sum = 0;
+const uint8_t both = (uint8_t)(!(a_null | b_null));
+ovf = (uint8_t)((uint8_t)__builtin_add_overflow(a, b, &sum) & both);
+result_null = !both;
+result = both ? sum : (int32_t)0;
 """,
     "ext06_sub_add": """
-        /* F-046: NULL left (row_id) suppresses right-child overflow. */
-        if (row_id_null) {
-            result_null = 1;
-        } else if (growth_null) {
-            result_null = 1;
-        } else {
-            int32_t gp1;
-            if (__builtin_add_overflow(growth, 1, &gp1)) return 1;
-            if (__builtin_sub_overflow(row_id, gp1, &result)) return 1;
-            result_null = 0;
-        }
+/* F-046: NULL left (row_id) suppresses right-child overflow. */
+int32_t gp1 = 0;
+const uint8_t live_right = (uint8_t)!row_id_null;
+const uint8_t add_ovf = (uint8_t)__builtin_add_overflow(growth, (int32_t)1, &gp1);
+const uint8_t sub_ovf = (uint8_t)__builtin_sub_overflow(row_id, gp1, &result);
+ovf = (uint8_t)((add_ovf | sub_ovf) & live_right & (uint8_t)!growth_null);
+result_null = row_id_null | growth_null;
+result = result_null ? (int32_t)0 : result;
 """,
     "g1_case_gt100": """
-        int cond_null = a_null;
-        int cond_true = (!a_null && a > 100);
-        if (!cond_null && cond_true) {
-            if (a_null || b_null) result_null = 1;
-            else if (__builtin_add_overflow(a, b, &result)) return 1;
-            else result_null = 0;
-        } else {
-            if (a_null || b_null) result_null = 1;
-            else if (__builtin_sub_overflow(a, b, &result)) return 1;
-            else result_null = 0;
-        }
+/* Spark CASE: NULL WHEN takes ELSE. Dead-branch overflow is masked. */
+int32_t sum = 0, diff = 0;
+const uint8_t both = (uint8_t)(!(a_null | b_null));
+const uint8_t take_then = (uint8_t)(!a_null && a > 100);
+const uint8_t add_ovf = (uint8_t)__builtin_add_overflow(a, b, &sum);
+const uint8_t sub_ovf = (uint8_t)__builtin_sub_overflow(a, b, &diff);
+ovf = (uint8_t)(((take_then & add_ovf) | (((uint8_t)!take_then) & sub_ovf)) & both);
+result_null = !both;
+result = take_then ? sum : diff;
+result = result_null ? (int32_t)0 : result;
 """,
     "g1_five_col_compound": """
-        int lt_null = 1, lt_true = 0;
-        if (a_null || b_null) {
-            lt_null = 1;
-        } else {
-            int32_t sum;
-            if (__builtin_add_overflow(a, b, &sum)) return 1;
-            if (c_null) { lt_null = 1; }
-            else { lt_null = 0; lt_true = sum < c; }
-        }
-        int pred_null, pred_true;
-        if (!lt_null && !lt_true) {
-            pred_null = 0; pred_true = 0;
-        } else {
-            int eq_null = (d_null || e_null);
-            int eq_true = (!eq_null && d == e);
-            if (!eq_null && !eq_true) { pred_null = 0; pred_true = 0; }
-            else if (!lt_null && lt_true && !eq_null && eq_true) { pred_null = 0; pred_true = 1; }
-            else { pred_null = 1; pred_true = 0; }
-        }
-        if (!pred_null && pred_true) {
-            if (a_null) result_null = 1;
-            else if (__builtin_mul_overflow(a, (int32_t)3, &result)) return 1;
-            else result_null = 0;
-        } else {
-            if (b_null || a_null) result_null = 1;
-            else if (__builtin_sub_overflow(b, a, &result)) return 1;
-            else result_null = 0;
-        }
+/* WHEN (a+b)<c AND d=e THEN a*3 ELSE b-a. a+b is always live when a,b valid. */
+int32_t sum = 0, prod = 0, diff = 0;
+const uint8_t ab = (uint8_t)(!(a_null | b_null));
+const uint8_t add_ovf = (uint8_t)__builtin_add_overflow(a, b, &sum);
+ovf = (uint8_t)(add_ovf & ab);
+const uint8_t lt_null = (uint8_t)(!ab | (uint8_t)c_null);
+const uint8_t lt_true = (uint8_t)(!lt_null && sum < c);
+const uint8_t eq_null = (uint8_t)(d_null | e_null);
+const uint8_t eq_true = (uint8_t)(!eq_null && d == e);
+const uint8_t take_then = (uint8_t)(lt_true & eq_true);
+const uint8_t mul_ovf = (uint8_t)__builtin_mul_overflow(a, (int32_t)3, &prod);
+const uint8_t sub_ovf = (uint8_t)__builtin_sub_overflow(b, a, &diff);
+ovf |= (uint8_t)(take_then & mul_ovf);
+ovf |= (uint8_t)(((uint8_t)!take_then) & sub_ovf & ab);
+result_null = take_then ? a_null : (a_null | b_null);
+result = take_then ? prod : diff;
+result = result_null ? (int32_t)0 : result;
 """,
     "g1_int64_case_or_not": """
-        int eq_null = (a_null || b_null);
-        int eq_true = (!eq_null && a == b);
-        int or_null, or_true;
-        if (!eq_null && eq_true) {
-            or_null = 0; or_true = 1;
-        } else {
-            int lt_null = (c_null || d_null);
-            int lt_true = (!lt_null && c < d);
-            if (!eq_null && !eq_true) { or_null = lt_null; or_true = lt_true; }
-            else if (!lt_null && lt_true) { or_null = 0; or_true = 1; }
-            else { or_null = 1; or_true = 0; }
-        }
-        int cond_null = or_null;
-        int cond_true = (!or_null && !or_true); /* NOT */
-        if (!cond_null && cond_true) {
-            if (a_null || c_null) result_null = 1;
-            else if (__builtin_add_overflow(a, c, &result)) return 1;
-            else result_null = 0;
-        } else {
-            if (b_null || d_null) result_null = 1;
-            else if (__builtin_sub_overflow(b, d, &result)) return 1;
-            else result_null = 0;
-        }
+/* NOT (a=b OR c<d): 3-valued OR/NOT, CASE NULL WHEN -> ELSE, dead-branch mask. */
+int64_t sum = 0, diff = 0;
+const uint8_t eq_null = (uint8_t)(a_null | b_null);
+const uint8_t eq_true = (uint8_t)(!eq_null && a == b);
+const uint8_t lt_null = (uint8_t)(c_null | d_null);
+const uint8_t lt_true = (uint8_t)(!lt_null && c < d);
+const uint8_t or_true = (uint8_t)(eq_true | lt_true);
+const uint8_t or_false = (uint8_t)((!eq_null && !eq_true) && (!lt_null && !lt_true));
+const uint8_t take_then = or_false;
+const uint8_t add_ovf = (uint8_t)__builtin_add_overflow(a, c, &sum);
+const uint8_t sub_ovf = (uint8_t)__builtin_sub_overflow(b, d, &diff);
+ovf = (uint8_t)(take_then & add_ovf & (uint8_t)(!(a_null | c_null)));
+ovf |= (uint8_t)(((uint8_t)!take_then) & sub_ovf & (uint8_t)(!(b_null | d_null)));
+result_null = take_then ? (a_null | c_null) : (b_null | d_null);
+result = take_then ? sum : diff;
+result = result_null ? (int64_t)0 : result;
 """,
 }
 
