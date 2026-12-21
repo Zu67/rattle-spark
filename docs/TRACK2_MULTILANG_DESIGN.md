@@ -1,0 +1,127 @@
+# Track 2: Multi-language verified compiler core
+
+This document is the feasibility assessment and semantics contract for
+`rattle_core/` plus three experimental frontends (Python, JS/TS, C-like)
+and a Spark-free SQL expression frontend used for cross-language IR
+equivalence. It does **not** claim a Rattle verdict, a benchmark, or a
+Spark measurement unless the corresponding tool actually ran.
+
+Reproduce:
+
+```
+PYTHONPATH=. python3 scripts/demo_multilang.py
+PYTHONPATH=. python3 -m unittest tests.test_track2_multilang -v
+PYTHONPATH=. python3 -m unittest discover -s tests -v
+```
+
+## Feasibility
+
+The existing Milestone 1 pipeline is already an IR → Rattle → AnTT → SIMD
+compiler. Spark/SQL is one frontend. Factoring that compiler into
+`rattle_core/` and keeping `rattle_spark/` as a re-exporting Spark
+frontend is feasible without changing `rattle-spark-ir/1`.
+
+What is **not** claimed:
+
+- Source-language semantics are not proved. Parsers are TCB.
+- This VM generated `.rt`, AnTT, and SIMD-tile **text**. It did **not**
+  run `rattle`, `rattle theorem`, or `rattle verdict`.
+- PySpark was **not** present. SQL lowering used `rattle_core.frontends.sql_frontend`,
+  not Catalyst extraction.
+
+## Architecture
+
+```
+ Python AST          JS/TS parser         C-like parser        SQL subset
+ (ast module)        (recursive desc.)    (recursive desc.)    (no Spark)
+        \                  |                    |                  /
+         \                 |                    |                 /
+          v                v                    v                v
+                 rattle_core IR  (rattle-spark-ir/1)
+                 types / overflow / nullability
+                 optimizer (same rewrites)
+                              |
+              +---------------+----------------+
+              |               |                |
+              v               v                v
+        Rattle .rt      AnTT proofs      SIMD tile
+        codegen         (generate_specs) (rattle_simd_lib)
+              |
+              v
+        rattle_spark/   Spark extract + execute_sql  (unchanged imports)
+```
+
+`rattle_spark/*.py` modules that used to hold the compiler now re-export
+`rattle_core` so every historical import path keeps working. `Column` from
+`rattle_spark.ir` **is** `rattle_core.ir.Column`.
+
+## Strict language semantics
+
+Overflow names `ANSI`/`LEGACY` are SQL. Language-independent names are
+`CHECKED`/`WRAPPING`. Codegen treats `ANSI≡CHECKED` (trap) and
+`LEGACY≡WRAPPING` (two's-complement wrap). Cross-language IR comparison
+uses `semantic_canonical()`, which rewrites `ansi→checked` and
+`legacy→wrapping`. Frontends **reject** using SQL `LEGACY` as a silent
+default for Python or C.
+
+| | Python | JS/TS | C-like | SQL (Milestone 1) |
+|---|---|---|---|---|
+| Widths | `int` → configured `i64`/`i32` | explicit `i32`/`i64` | `int32_t`/`int64_t` | `INT`/`BIGINT` |
+| Overflow | **CHECKED only** (Python ints are unbounded; wrapping would lie) | i32 default **WRAPPING** (`Math.imul` / `x\|0`); explicit **CHECKED** i32/i64; **i64 WRAPPING rejected** | **CHECKED** (signed overflow is UB; never SQL LEGACY wrap) | ANSI trap / LEGACY wrap |
+| NULL | reject dynamic `None` unless `Optional` + `nullable=True` | reject `null`/`undefined` | reject `NULL` | Kleene 3VL when columns are nullable |
+| Equality | `==` / `!=` same type | **`===` / `!==` only** | `==` / `!=` same width | `=` / `<>` (3VL) |
+| Rejected | `/` `//` `%` float str loops mutation calls untyped params chained cmp | loose `==` `!=` `/` `%` BigInt objects closures loops `++` `--` | pointers arrays unsigned `/` `%` shifts mixed-width side effects loops `NULL` bare `int` | `/` `%` strings floats joins aggs |
+
+Python `//` is floor division. The shared IR has no division operator; the
+frontend refuses rather than substituting C/SQL truncating division.
+
+JS i32 wrapping was differentially tested against Node. JS checked i32 uses
+a Node **BigInt** oracle (JS `Number` is not an i64/i32-checked model).
+C checked i32 was differentially tested against gcc using `int64_t`
+widening, not `-fwrapv`.
+
+## TCB and proof boundary
+
+| Layer | In the TCB? | What is proved (when Rattle runs) |
+|---|---|---|
+| Python/JS/C/SQL parsers | **Yes** | Nothing. Wrong parse → wrong IR. |
+| Spark Catalyst extract (`rattle_spark.extract`) | **Yes** | Bounded Catalyst-vs-IR check, not SMT. |
+| IR evaluator (`rattle_core.evaluate`) | Spec of the IR | Used as the differential oracle. |
+| Optimizer | Preservation is tested, not proved | Pre-opt AnTT specs stay on the original tree. |
+| Rattle `.rt` + AnTT | No (generated from IR) | `eval_row` / `run_batch` contracts when `rattle theorem` / `rattle verdict` actually run |
+| SIMD `rattle_simd_lib` | Vendored library | Same as today: kernel proofs import library specs; `.so` is not a verdict |
+| Native Python / Node / gcc oracles | Yes (oracles) | They check the IR evaluator, not machine code |
+
+This VM: **rattle was not present**. Generated `.rt` / AnTT / `eval_tile8`
+text is not a `rattle verdict`.
+
+## LOC / shared-core reuse
+
+Physical lines (`str.splitlines()`), counted by `rattle_core.loc_metrics`.
+
+Shared core = `rattle_core/*.py` excluding `rattle_core/frontends/`.
+
+| Unit | Physical LOC | reuse% = 100 × shared / (shared + unit) |
+|---|---:|---:|
+| shared `rattle_core/` | 13913 | — |
+| Python frontend | 472 | 96.72% |
+| JS/TS frontend | 564 | 96.10% |
+| C-like frontend | 514 | 96.44% |
+| SQL subset frontend | 411 | 97.13% |
+| python+js+c | 1550 | **89.98% overall** |
+
+Re-run `python3 scripts/demo_multilang.py` for the live table if files move.
+
+## Tools executed on the implementation VM
+
+Recorded by `rattle_core.frontends.native.tool_status` and the demo:
+
+| Tool | Present | Executed |
+|---|---|---|
+| `python3` | yes | yes (frontends, IR eval, tests, demo) |
+| `node` | yes (`/exec-daemon/node`) | yes (checked BigInt + wrapping `\|0` oracles) |
+| `gcc` | yes (`/usr/bin/gcc`) | yes (checked i32 oracle) |
+| `rattle` | **no** | **not executed** |
+| `pyspark` | **no** | **not executed** |
+
+No benchmark numbers are reported.

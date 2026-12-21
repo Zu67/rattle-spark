@@ -1,0 +1,108 @@
+"""Tiny IR constructors shared by the experimental frontends."""
+
+from __future__ import annotations
+
+from rattle_core.ir import (
+    And,
+    Arith,
+    CaseWhen,
+    Column,
+    Compare,
+    Expr,
+    Literal,
+    Not,
+    Or,
+    Project,
+)
+from rattle_core.types import DataType, Field, OverflowMode, fits_int
+
+
+def int_lit(value: int, dtype: DataType) -> Literal:
+    if not fits_int(value, dtype):
+        raise ValueError(f"literal {value} does not fit {dtype.value}")
+    return Literal(dtype=dtype, nullable=False, value=value)
+
+
+def bool_lit(value: bool) -> Literal:
+    return Literal(dtype=DataType.BOOL, nullable=False, value=value)
+
+
+def column(name: str, index: int, dtype: DataType, nullable: bool = False) -> Column:
+    return Column(dtype=dtype, nullable=nullable, name=name, index=index)
+
+
+def arith(op: str, left: Expr, right: Expr, overflow: OverflowMode) -> Arith:
+    if left.dtype is not right.dtype:
+        raise TypeError(f"arithmetic operand dtype mismatch {left.dtype} vs {right.dtype}")
+    if left.dtype not in (DataType.INT32, DataType.INT64):
+        raise TypeError(f"arithmetic on {left.dtype}")
+    return Arith(
+        dtype=left.dtype,
+        nullable=left.nullable or right.nullable,
+        op=op,
+        left=left,
+        right=right,
+        overflow=overflow,
+    )
+
+
+def compare(op: str, left: Expr, right: Expr) -> Compare:
+    if left.dtype is not right.dtype:
+        raise TypeError(f"comparison dtype mismatch {left.dtype} vs {right.dtype}")
+    return Compare(
+        dtype=DataType.BOOL,
+        nullable=left.nullable or right.nullable,
+        op=op,
+        left=left,
+        right=right,
+    )
+
+
+def land(left: Expr, right: Expr) -> And:
+    if left.dtype is not DataType.BOOL or right.dtype is not DataType.BOOL:
+        raise TypeError("boolean and requires bool operands")
+    return And(
+        dtype=DataType.BOOL,
+        nullable=left.nullable or right.nullable,
+        left=left,
+        right=right,
+    )
+
+
+def lor(left: Expr, right: Expr) -> Or:
+    if left.dtype is not DataType.BOOL or right.dtype is not DataType.BOOL:
+        raise TypeError("boolean or requires bool operands")
+    return Or(
+        dtype=DataType.BOOL,
+        nullable=left.nullable or right.nullable,
+        left=left,
+        right=right,
+    )
+
+
+def lnot(child: Expr) -> Not:
+    if child.dtype is not DataType.BOOL:
+        raise TypeError("boolean not requires a bool operand")
+    return Not(dtype=DataType.BOOL, nullable=child.nullable, child=child)
+
+
+def select(cond: Expr, then: Expr, otherwise: Expr) -> CaseWhen:
+    if cond.dtype is not DataType.BOOL:
+        raise TypeError("condition must be bool")
+    if then.dtype is not otherwise.dtype:
+        raise TypeError("branch dtype mismatch")
+    return CaseWhen(
+        dtype=then.dtype,
+        nullable=then.nullable or otherwise.nullable,
+        branches=((cond, then),),
+        otherwise=otherwise,
+    )
+
+
+def project(
+    inputs: list[Field],
+    expr: Expr,
+    overflow: OverflowMode,
+    name: str = "result",
+) -> Project:
+    return Project(inputs=tuple(inputs), outputs=((name, expr),), overflow=overflow)
