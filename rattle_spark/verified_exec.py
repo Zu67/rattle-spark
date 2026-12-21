@@ -127,33 +127,63 @@ def require_verified_pie(
     )
 
 
+ONESHOT_TIMING_BOUNDARY = (
+    "F-109 shared one-shot file-I/O timer: stale-output unlink and input write "
+    "before t0; timed region = t0 -> subprocess '<binary> <in.rsk1> <out.rso1>' "
+    "-> read output file -> t1; output recording/decode/reference diff after t1"
+)
+
+
+def run_fileio_oneshot(
+    binary: Path | str,
+    src: Path,
+    dst: Path,
+    payload: bytes,
+) -> tuple[int, bytes, float]:
+    """The one shared one-shot timer for C, LLVM-proxy and verified-PIE binaries.
+
+    Boundary (F-109 / EXT-13), identical for every engine:
+      * before t0: write ``payload`` to ``src`` and unlink any stale ``dst``;
+      * timed:     fork/exec ``binary src dst``, wait, read ``dst`` back;
+      * after t1:  caller records/decodes/diffs the output (F-090 checks).
+    Returns ``(exit_code, output_bytes, t1 - t0)``; output is ``b""`` if the
+    binary wrote no output file.
+    """
+    src = Path(src)
+    dst = Path(dst)
+    src.write_bytes(payload)
+    # F-090: never let an earlier run's output stand in for this one.
+    try:
+        dst.unlink()
+    except FileNotFoundError:
+        pass
+    started = time.perf_counter()
+    proc = subprocess.run(
+        [str(binary), str(src), str(dst)],
+        capture_output=True,
+    )
+    try:
+        encoded = dst.read_bytes()
+    except FileNotFoundError:
+        encoded = b""
+    elapsed = time.perf_counter() - started
+    return proc.returncode, encoded, elapsed
+
+
 def run_oneshot(
     pie: VerifiedPie,
     payload: bytes,
     *,
     work: Path | None = None,
 ) -> tuple[int, bytes, float]:
-    """Fork/exec one RSK1 batch. Returns ``(exit_code, rso1, wall_seconds)``."""
+    """Fork/exec one RSK1 batch on a verified PIE via the shared one-shot timer."""
     cleanup = None
     root = work
     if root is None:
         cleanup = tempfile.TemporaryDirectory()
         root = Path(cleanup.name)
     try:
-        src = root / "in.rsk1"
-        dst = root / "out.rso1"
-        # F-090: never let an earlier run's output stand in for this one.
-        if dst.exists():
-            dst.unlink()
-        src.write_bytes(payload)
-        started = time.perf_counter()
-        proc = subprocess.run(
-            [str(pie.binary), str(src), str(dst)],
-            capture_output=True,
-        )
-        elapsed = time.perf_counter() - started
-        encoded = dst.read_bytes() if dst.is_file() else b""
-        return proc.returncode, encoded, elapsed
+        return run_fileio_oneshot(pie.binary, root / "in.rsk1", root / "out.rso1", payload)
     finally:
         if cleanup is not None:
             cleanup.cleanup()
@@ -161,7 +191,12 @@ def run_oneshot(
 
 @dataclass
 class WorkerTimes:
-    """Host-side split of one persistent-worker round-trip."""
+    """Host-side split of one persistent-worker round-trip.
+
+    ``wall_s`` = ``ipc_s`` = t1 - t0, the FIFO round trip including reading the
+    reply (F-110). ``decode_s`` is the structural RSO1 validation measured
+    *after* t1, so it is reported separately and is not part of ``wall_s``.
+    """
 
     wall_s: float
     encode_s: float
@@ -266,7 +301,7 @@ class VerifiedWorker:
         return encoded, WorkerTimes(
             wall_s=t1 - t0,
             encode_s=encode_s,
-            ipc_s=(t1 - t0) - decode_s,
+            ipc_s=t1 - t0,  # F-110: decode_s is outside [t0, t1]
             decode_s=decode_s,
         )
 

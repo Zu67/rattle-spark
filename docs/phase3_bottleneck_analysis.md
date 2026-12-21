@@ -2,7 +2,7 @@
 
 **Parent:** PR #15 head `a21cc84059056584790f240566d1cd77c9283b05`  
 **This VM date:** 2026-12-21  
-**Rattle on this VM:** not installed. Verified-PIE timings are **pending box-Rattle**.  
+**Rattle on this VM:** not installed when this section was written. The `pending-box-rattle` labels below are historical VM placeholders; live `rattle verdict -O3` box results are in "Live box results" below.  
 **What was measured here:** generated source, `rustc -C opt-level=3 -C target-cpu=native -C lto=fat` LLVM proxy of that source, and `clang -O3 -march=native` C with the same null/overflow contract.
 
 Never read an unproved `.so` time as verified-executable performance. G1-B’s cached kernel table is the ctypes `.so` path (`unproved-so`). This note cites those numbers only as prior in-process ABI context.
@@ -201,38 +201,78 @@ Do not copy `.so` medians into the verified columns.
 
 ## Live box results: rattle verdict -O3 verified static-PIE (shared 8-core box)
 
-Environment: pinned Rattle 3237c1496, Python 3.12, live PySpark 4.0.1 (ANSI), medians of 5 repeats after 1 warmup. Every timed PIE is a rattle verdict -O3 static-PIE checked by require_verified_pie (a .so is refused). Only the persistent FIFO --worker and the one-shot file mode are timed. All numbers below come from the committed code (stream path removed), outputs /tmp/phase3-final-100k and /tmp/phase3-final-1m.
+Environment: pinned Rattle 3237c1496, Python 3.12, live PySpark 4.0.1 (ANSI), medians of 5 repeats after 1 warmup. Every timed PIE is a rattle verdict -O3 static-PIE checked by require_verified_pie (a .so is refused). Only the persistent FIFO --worker and the one-shot file mode are timed.
 
-**Output validation (F-090).** Outside the timed region, every C, one-shot and worker output (including warmups) is fully decoded and compared with live PySpark 4.0.1 ANSI, which is cross-checked against the Python ANSI evaluator. The comparison covers status, row count, type, validity and non-null values, plus 7/8/9-row tail batches. Each query/size recorded "live PySpark (ANSI) cross-checked with Python ANSI evaluator", with 42 checked outputs per query/size and tails 7/8/9 ok. Worker replies must be a complete RSO1 for the request (exact length, header, full decode). Exit 10 is accepted only when the reference also overflows. Negative controls are in tests/test_phase3_bench.py: header-only RSO1, stale same-size output, flipped validity bit, and unexpected nonzero exit including exit 10.
+**Output validation (F-090).** Outside the timed region, every C, proxy, one-shot and worker output (including warmups) is fully decoded and compared with live PySpark 4.0.1 ANSI, which is cross-checked against the Python ANSI evaluator. The comparison covers status, row count, type, validity and non-null values, plus 7/8/9-row tail batches. Each query/size in the symmetric rerun below recorded "live PySpark (ANSI) cross-checked with Python ANSI evaluator", with 66 checked outputs per query/size (C, 4 LLVM proxies, PIE A/E one-shot and worker, tails 7/8/9 ok). Worker replies must be a complete RSO1 for the request (exact length, header, full decode). Exit 10 is accepted only when the reference also overflows. Negative controls are in tests/test_phase3_bench.py: header-only RSO1, stale same-size output, flipped validity bit, and unexpected nonzero exit including exit 10.
 
-### Timings (ms) with separate build phases (seconds)
+### F-109 / EXT-13: one shared one-shot timer
 
-| rows | query | variant | cold theorem (s) | formal verdict (s) | cached one-shot PIE | cached FIFO --worker PIE | C -O3 -march=native file-I/O | C kernel-only, in-process (unproved .so, not a verified timing) |
+Before this fix, `time_c_fileio` / `time_proxy_oneshot` timed stale-output `unlink` + subprocess + output `read_bytes` + `checker.record`, while the verified PIE one-shot (`run_oneshot`) timed only the subprocess. That charged about 1.6 ms at 1M rows (reviewer lab) to C only.
+
+Now C, the LLVM proxy and the verified PIE one-shot all call `verified_exec.run_fileio_oneshot` (via `phase3.time_fileio_oneshot`, `time_c_fileio`, `time_proxy_oneshot`, `time_pie_oneshot`):
+
+- before t0: write the RSK1 input, unlink any stale output (F-090 stale-output protection kept);
+- timed [t0, t1]: fork/exec `<binary> <in.rsk1> <out.rso1>`, wait, read the output file back;
+- after t1: record the output; decode and diff against the live PySpark reference after all repeats.
+
+Injected-delay check (20k-row `a + b`, medians of 9; the PIE slot used a shell stand-in with the same `<bin> in out` CLI): a 30 ms delay injected into the output `read_bytes` moved C by +30.42 ms, proxy by +30.74 ms and PIE by +30.80 ms; a 10 ms delay moved them by +10.38 / +10.18 / +10.51 ms. A delay injected into the stale-output `unlink` does not enter any sample. `tests/test_phase3_bench.py::F109SharedOneshotTimerTests` asserts this symmetry and that header-only, truncated, missing (stale left behind) and exit-3 outputs still fail through the shared timer for both the C and PIE paths.
+
+The FIFO `--worker` boundary is different: its wall time covers two FIFO open/write-or-read/close round trips including reading the reply, with no per-batch fork/exec. **FIFO vs file-I/O comparisons are descriptive only** (different transport and process model); a persistent-worker speed claim would need a persistent C baseline over the same FIFO transport. They are not kernel speedups.
+
+### Timings (ms) with the symmetric one-shot timer, and separate build phases (seconds)
+
+Outputs on the box: `/tmp/f109b-100000`, `/tmp/f109b-1000000` (committed as `benchmarks/phase3_f109_symmetric/phase3_100000.json` and `phase3_1000000.json`; the earlier symmetric run is `earlier_run_phase3_*.json`); branch `fix/f109-f110-timing-symmetry`. Box load average was about 2.7-4.0 (1-minute) during these runs.
+
+| rows | query | variant | cold theorem (s) | formal verdict (s) | C -O3 -march=native file-I/O (one-shot) | PIE one-shot (shared timer) | PIE FIFO --worker (descriptive) | worker decode after t1 (not in wall) |
 |---|---|---|---|---|---|---|---|---|
-| 100k | a + b | A | 3.491 | 3.115 | 1.715 | 0.982 | 1.888 | 0.1381 |
-| 100k | a + b | E | 5.229 | 3.635 | 1.873 | 1.220 | 1.888 | 0.1381 |
-| 100k | a * b + c | A | 3.013 | 2.892 | 2.101 | 1.732 | 2.359 | 0.1962 |
-| 100k | a * b + c | E | 6.661 | 3.418 | 2.793 | 2.083 | 2.359 | 0.1962 |
-| 100k | CASE a>100 | A | 3.560 | 3.457 | 1.850 | 1.118 | 2.001 | 0.2092 |
-| 100k | CASE a>100 | E | 5.078 | 3.362 | 1.942 | 1.450 | 2.001 | 0.2092 |
-| 100k | five-col CASE | A | 3.260 | 2.955 | 2.159 | 2.109 | 3.225 | 0.3811 |
-| 100k | five-col CASE | E | 10.006 | 3.478 | 2.482 | 2.911 | 3.225 | 0.3811 |
-| 1M | a + b | A | 3.090 | 3.877 | 12.740 | 9.323 | 15.260 | 1.0857 |
-| 1M | a + b | E | 5.705 | 3.183 | 12.977 | 11.311 | 15.260 | 1.0857 |
-| 1M | a * b + c | A | 3.372 | 4.947 | 18.937 | 17.516 | 13.714 | 2.0204 |
-| 1M | a * b + c | E | 6.543 | 3.490 | 24.290 | 19.961 | 13.714 | 2.0204 |
-| 1M | CASE a>100 | A | 4.139 | 4.773 | 19.363 | 11.037 | 13.800 | 2.1754 |
-| 1M | CASE a>100 | E | 6.199 | 4.606 | 17.067 | 13.540 | 13.800 | 2.1754 |
-| 1M | five-col CASE | A | 3.844 | 3.845 | 26.513 | 29.173 | 28.143 | 5.7618 |
-| 1M | five-col CASE | E | 11.222 | 4.294 | 29.982 | 34.440 | 28.143 | 5.7618 |
+| 100k | a + b | A | 2.763 | 3.019 | 2.063 | 1.656 | 0.901 | 22.136 |
+| 100k | a + b | E | 4.632 | 3.033 | 2.063 | 1.795 | 1.085 | 21.306 |
+| 100k | a * b + c | A | 2.841 | 2.809 | 2.124 | 2.469 | 1.358 | 21.574 |
+| 100k | a * b + c | E | 6.412 | 3.064 | 2.124 | 2.205 | 1.540 | 21.770 |
+| 100k | CASE a>100 | A | 2.781 | 3.099 | 1.770 | 1.620 | 1.040 | 22.406 |
+| 100k | CASE a>100 | E | 4.682 | 2.952 | 1.770 | 1.862 | 1.448 | 32.766 |
+| 100k | five-col CASE | A | 3.091 | 3.107 | 2.966 | 2.194 | 2.253 | 19.910 |
+| 100k | five-col CASE | E | 9.876 | 3.077 | 2.966 | 2.544 | 2.568 | 18.990 |
+| 1M | a + b | A | 3.590 | 3.280 | 15.275 | 11.000 | 10.057 | 236.950 |
+| 1M | a + b | E | 6.331 | 3.416 | 15.275 | 12.121 | 10.545 | 246.100 |
+| 1M | a * b + c | A | 3.015 | 4.471 | 15.567 | 15.265 | 16.724 | 255.103 |
+| 1M | a * b + c | E | 6.049 | 3.522 | 15.567 | 19.028 | 17.653 | 241.060 |
+| 1M | CASE a>100 | A | 2.930 | 3.222 | 12.774 | 12.272 | 11.005 | 253.906 |
+| 1M | CASE a>100 | E | 5.012 | 3.941 | 12.774 | 16.868 | 15.289 | 490.269 |
+| 1M | five-col CASE | A | 3.306 | 3.157 | 23.453 | 24.454 | 27.886 | 195.176 |
+| 1M | five-col CASE | E | 10.285 | 4.005 | 23.453 | 29.489 | 31.512 | 213.468 |
 
 Boundary notes:
-- One-shot = fork/exec + file read + run_batch + file write.
-- FIFO worker = two FIFO open/read/close round trips + run_batch.
-- C file-I/O = the same process + file boundary as one-shot.
-- The C kernel-only column times the unproved C .so through ctypes on already-decoded buffers. It is **not** a verified-executable timing. It shows that most of the file-I/O time is process and I/O overhead. At 1M rows the five-col kernel-only median (5.76 ms, min 5.01 ms) was noisy; the earlier measurement was 3.88 ms.
-- The box load average was 6-7 during these runs, so small differences are noise.
+- One-shot (C, proxy and PIE) = the shared timer above: fork/exec + file read + kernel + file write + host readback of the output file.
+- FIFO worker = two FIFO open/read/close round trips + run_batch, including reading the reply. This is a different boundary from one-shot file-I/O; compare descriptively only.
+- F-110: worker `ipc_s` is now `t1 - t0` (= `wall_s`). The structural RSO1 decode/validation runs after t1 and is reported separately (last column). It is a host-side Python validation cost, not part of the worker latency.
+- Like-for-like one-shot comparison at 1M in this run: PIE A is faster than C file-I/O on a + b (11.000 vs 15.275), a * b + c (15.265 vs 15.567) and CASE a>100 (12.272 vs 12.774), and slower on five-col (24.454 vs 23.453). PIE E is faster than C only on a + b (12.121 vs 15.275) and slower on the other three. At 100k the picture is mixed (A faster than C on 3/4, E on 1/4).
+- Run-to-run variance is large. An earlier symmetric-timer run of the same code on the same box (load about 2.3-4.1) gave, at 1M: a + b C 13.776, A one-shot 14.543, E one-shot 15.260; a * b + c C 19.019, A 19.824, E 19.371; CASE a>100 C 12.597, A 13.476, E 17.371; five-col C 23.090, A 24.048, E 28.320. So one-shot gaps of a few ms at 1M, including the a + b PIE-vs-C gap, are not stable across runs and should not be quoted as a speedup.
+- Verified SIMD Variant E trails verified scalar Variant A on most cells (in the symmetric rerun, E slower than A on 7/8 one-shot and 8/8 FIFO cells across both sizes).
 - No demo.py Spark toArrow vs unproved .so ratio appears in any table here or in benchmarks/phase3_verified_bench.py (F-090(d)).
+
+### Previous live table (before the F-109 fix; asymmetric timers, superseded)
+
+These numbers were measured when C file-I/O was charged for stale-output unlink and readback and the PIE one-shot was not (F-109). They are kept for history only. Box load average was 6-7.
+
+| rows | query | variant | cached one-shot PIE (subprocess only) | cached FIFO --worker PIE | C file-I/O (incl. unlink + readback) |
+|---|---|---|---|---|---|
+| 100k | a + b | A | 1.715 | 0.982 | 1.888 |
+| 100k | a + b | E | 1.873 | 1.220 | 1.888 |
+| 100k | a * b + c | A | 2.101 | 1.732 | 2.359 |
+| 100k | a * b + c | E | 2.793 | 2.083 | 2.359 |
+| 100k | CASE a>100 | A | 1.850 | 1.118 | 2.001 |
+| 100k | CASE a>100 | E | 1.942 | 1.450 | 2.001 |
+| 100k | five-col CASE | A | 2.159 | 2.109 | 3.225 |
+| 100k | five-col CASE | E | 2.482 | 2.911 | 3.225 |
+| 1M | a + b | A | 12.740 | 9.323 | 15.260 |
+| 1M | a + b | E | 12.977 | 11.311 | 15.260 |
+| 1M | a * b + c | A | 18.937 | 17.516 | 13.714 |
+| 1M | a * b + c | E | 24.290 | 19.961 | 13.714 |
+| 1M | CASE a>100 | A | 19.363 | 11.037 | 13.800 |
+| 1M | CASE a>100 | E | 17.067 | 13.540 | 13.800 |
+| 1M | five-col CASE | A | 26.513 | 29.173 | 28.143 |
+| 1M | five-col CASE | E | 29.982 | 34.440 | 28.143 |
 
 ### Real verdict-PIE objdump -dC --no-show-raw-insn of kernel::run_batch
 
@@ -259,7 +299,7 @@ In the real verdict PIE, run_batch contains no packed arithmetic. Each primitive
 
 Around each call, the 8-lane tiles are zero-initialized on the stack and filled and written back with scalar movs (stack tile gather/scatter). For a + b E this gives 164 stack operands, against 87 for scalar A.
 
-Result: verified SIMD Variant E trails verified scalar Variant A in FIFO --worker mode on 8/8 query/size comparisons, and in one-shot mode on 7/8 (1M CASE a>100 is the exception: E 17.067 ms vs A 19.363 ms).
+Result (pre-F-109 table): verified SIMD Variant E trails verified scalar Variant A in FIFO --worker mode on 8/8 query/size comparisons, and in one-shot mode on 7/8 (1M CASE a>100 is the exception: E 17.067 ms vs A 19.363 ms).
 
 Two proof-preserving attempts to cut tile zero-init failed rattle verdict -O3:
 - Declaring input tiles without "= [0; 8]" failed with "this variable may not have been assigned".

@@ -289,3 +289,163 @@ class F090OutputCheckNegativeControls(unittest.TestCase):
         self._check(payload, 10, overflow_reply)
         with self.assertRaises(OutputMismatch):
             self._check(payload, 0, overflow_reply)
+
+
+class F109SharedOneshotTimerTests(unittest.TestCase):
+    """F-109 / EXT-13: C, proxy and PIE one-shot share one timer with identical boundaries."""
+
+    DELAY_S = 0.030
+
+    @classmethod
+    def setUpClass(cls):
+        from rattle_spark.phase3 import PHASE3_QUERIES, compile_c_fileio, rsk1_for, reference_result
+
+        cls._tmp = tempfile.TemporaryDirectory(prefix="f109-")
+        root = Path(cls._tmp.name)
+        cls.query = PHASE3_QUERIES[0]
+        cls.payload = rsk1_for(cls.query, 20_000)
+        overflow, values = reference_result(cls.query, cls.payload)
+        assert not overflow
+        cls.good = F090OutputCheckNegativeControls._encode(values)
+        cls.c_binary, _s, _log = compile_c_fileio(cls.query, root / "c")
+        # Stand-in for the one-shot PIE file boundary: same CLI `<bin> in out`,
+        # copies a fixed correct RSO1 to argv[2]. (Timing-boundary test only.)
+        cls.pie_binary = cls._script(root / "pie_like", f"cp {root / 'good.rso1'} \"$2\"\n")
+        (root / "good.rso1").write_bytes(cls.good)
+        cls.root = root
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    @staticmethod
+    def _script(path: Path, body: str) -> Path:
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        return path
+
+    def _time_all(self, repeats=7):
+        from rattle_spark.phase3 import time_c_fileio, time_proxy_oneshot, time_pie_oneshot
+        from rattle_spark.verified_exec import VerifiedPie
+
+        pie = VerifiedPie(
+            binary=self.pie_binary,
+            verdict_path=self.pie_binary.parent / "kernel.verdict",
+            verdict_text="rattle verdict -O3 (timing stand-in)",
+            sha256="",
+            file_type="shell script stand-in",
+        )
+        c = time_c_fileio(self.c_binary, self.payload, self.root / "tc", repeats=repeats, warmups=2)
+        proxy = time_proxy_oneshot(self.pie_binary, self.payload, self.root / "tp", repeats=repeats, warmups=2)
+        p = time_pie_oneshot(pie, self.payload, self.root / "tpie", tag="E", repeats=repeats, warmups=2)
+        return c, proxy, p
+
+    def test_all_oneshot_paths_call_the_shared_timer(self):
+        from unittest import mock
+        import rattle_spark.phase3 as phase3
+
+        real = phase3.run_fileio_oneshot
+        calls = []
+
+        def spy(binary, src, dst, payload):
+            calls.append(Path(binary))
+            return real(binary, src, dst, payload)
+
+        with mock.patch.object(phase3, "run_fileio_oneshot", side_effect=spy):
+            self._time_all(repeats=2)
+        self.assertIn(self.c_binary, calls)
+        self.assertGreaterEqual(calls.count(self.pie_binary), 2)  # proxy + PIE
+
+    def test_injected_readback_delay_moves_c_proxy_and_pie_equally(self):
+        import statistics
+        from unittest import mock
+
+        base = [statistics.median(s) for s in self._time_all()]
+        real_read = Path.read_bytes
+        delay = self.DELAY_S
+
+        def slow_read(path):
+            data = real_read(path)
+            if path.suffix == ".rso1":
+                import time as _t
+
+                _t.sleep(delay)
+            return data
+
+        with mock.patch.object(Path, "read_bytes", slow_read):
+            delayed = [statistics.median(s) for s in self._time_all()]
+        shifts = [d - b for d, b in zip(delayed, base)]
+        for name, shift in zip(("C", "proxy", "PIE"), shifts):
+            # Readback is inside the timed region for every engine.
+            self.assertGreaterEqual(shift, 0.8 * delay, f"{name} shift {shift:.4f}s")
+        # ...and it moves every engine by the same amount (within 25% of the delay).
+        self.assertLessEqual(max(shifts) - min(shifts), 0.25 * delay, shifts)
+
+    def test_injected_stale_unlink_delay_is_outside_timing_for_all(self):
+        import statistics
+        from unittest import mock
+
+        base = [statistics.median(s) for s in self._time_all()]
+        real_unlink = Path.unlink
+        delay = self.DELAY_S
+
+        def slow_unlink(path, *a, **k):
+            if path.suffix == ".rso1":
+                import time as _t
+
+                _t.sleep(delay)
+            return real_unlink(path, *a, **k)
+
+        with mock.patch.object(Path, "unlink", slow_unlink):
+            delayed = [statistics.median(s) for s in self._time_all()]
+        for name, b, d in zip(("C", "proxy", "PIE"), base, delayed):
+            self.assertLess(d - b, 0.5 * delay, f"{name}: unlink leaked into timing ({b:.4f}->{d:.4f})")
+
+    def test_bad_stale_and_corrupt_outputs_still_fail_through_shared_timer(self):
+        from rattle_spark.phase3 import OutputChecker, OutputMismatch, time_c_fileio, time_pie_oneshot
+        from rattle_spark.verified_exec import VerifiedPie
+
+        root = self.root
+        good_path = root / "good.rso1"
+        cases = {
+            "header_only": (f"printf 'RSO1\\000\\000\\000\\000\\000\\000\\000\\000' > \"$2\"\n", 0),
+            "truncated": (f"head -c 20 {good_path} > \"$2\"\n", 0),
+            "no_output_stale_left": ("exit 0\n", 0),
+            "exit3": (f"cp {good_path} \"$2\"\nexit 3\n", 0),
+        }
+        for name, (body, _code) in cases.items():
+            for engine in ("c", "pie"):
+                with self.subTest(case=name, engine=engine):
+                    binary = self._script(root / f"bad_{name}_{engine}", body)
+                    work = root / f"bad_{name}_{engine}_work"
+                    work.mkdir(exist_ok=True)
+                    # Leave a stale, correct, same-size output from an earlier run.
+                    prefix = "c" if engine == "c" else "oneshot"
+                    (work / f"{prefix}_out.rso1").write_bytes(self.good)
+                    checker = OutputChecker(self.query, prefer_spark=False)
+                    with self.assertRaises(OutputMismatch):
+                        if engine == "c":
+                            time_c_fileio(binary, self.payload, work, repeats=1, warmups=0, checker=checker)
+                        else:
+                            pie = VerifiedPie(binary, root / "kernel.verdict", "rattle verdict", "", "script")
+                            time_pie_oneshot(pie, self.payload, work, tag="E", repeats=1, warmups=0, checker=checker)
+        # Control: the good stand-in passes through the same path.
+        checker = OutputChecker(self.query, prefer_spark=False)
+        time_c_fileio(self.pie_binary, self.payload, root / "good_ctl", repeats=1, warmups=0, checker=checker)
+
+
+class F110WorkerTimesTests(unittest.TestCase):
+    def test_ipc_equals_wall_and_decode_is_reported_separately(self):
+        from rattle_spark.verified_exec import WorkerTimes
+
+        t = WorkerTimes(wall_s=0.010, encode_s=0.0, ipc_s=0.010, decode_s=0.002)
+        self.assertEqual(t.ipc_s, t.wall_s)
+        self.assertAlmostEqual(t.ipc_plus_encode_s, 0.012)
+
+    def test_run_batch_sets_ipc_to_t1_minus_t0(self):
+        import inspect
+        from rattle_spark import verified_exec
+
+        src = inspect.getsource(verified_exec.VerifiedWorker.run_batch)
+        self.assertIn("ipc_s=t1 - t0", src)
+        self.assertNotRegex(src, r"ipc_s=.*- decode_s")
