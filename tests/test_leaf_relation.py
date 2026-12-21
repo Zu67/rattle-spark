@@ -607,7 +607,7 @@ class EngineFallbackTests(unittest.TestCase):
         qe.optimizedPlan.return_value = plan
         qe.analyzed.return_value = plan
         frame.columns = ["result"]
-        frame.collect.return_value = [{"result": 3}]
+        frame.collect.return_value = [(3,)]
         spark.sql.return_value = frame
         return spark
 

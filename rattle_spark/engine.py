@@ -149,7 +149,9 @@ def _spark_fallback(spark: Any, sql: str, reason: str) -> Execution:
     df = spark.sql(sql)
     collected = df.collect()
     columns = df.columns
-    rows = [tuple(row[name] for name in columns) for row in collected]
+    # Position, not name: duplicate aliases (SELECT 1 AS x, 10 AS x) make
+    # row[name] return the first match for every same-named column (F-067).
+    rows = [tuple(row) for row in collected]
     return Execution(
         backend="spark",
         rows=rows,
