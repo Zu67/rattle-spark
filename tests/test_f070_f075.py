@@ -1,0 +1,358 @@
+"""Regression tests for unseen-SQL generalization findings F-069–F-075."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from rattle_spark.codegen import generate_library, generate_program
+from rattle_spark.compile import compile_project, contract_bundle, run_theorem
+from rattle_spark.evaluate import eval_project
+from rattle_spark.helpers import op_count
+from rattle_spark.idents import col_ident
+from rattle_spark.simd_lowering import (
+    can_lower_project,
+    mutate_tile8_zero_valid,
+    uses_simd,
+)
+from rattle_spark.specs import generate_specs
+from rattle_spark.superopt import theorem_failure_kind
+from rattle_spark.types import INT32_MAX, INT32_MIN, DataType, OverflowError_, OverflowMode
+from rattle_spark.variants import SIMD_VARIANT
+from tests.kernels import (
+    ADVERSARIAL_COL_NAMES,
+    adversarial_column_names,
+    case_nested_arith_nolit,
+    compound_plus_literal,
+    deep_compound_20,
+    ge_then_nested_arith,
+    le_ge_bool_compound,
+    literal_plus_compound,
+    n_col_sum,
+)
+from tests.test_g1_simd_lowering import (
+    _expect,
+    _objdump_symbols,
+    _opt,
+    _run_compiled,
+    _simd_source,
+)
+
+RATTLE = bool(
+    os.environ.get("RATTLE_HOME")
+    or os.environ.get("RATTLE_PROOF_EXECROOT")
+    or os.environ.get("RATTLE_ROOT")
+    or (Path.home() / ".rattle" / "bin" / "rattle-run").is_file()
+)
+
+EDGE_NROWS = (0, 1, 7, 8, 9)
+
+
+def _simd_proofs(pre) -> str:
+    return contract_bundle(_opt(pre), spec_project=pre, variant=SIMD_VARIANT)[2]
+
+
+def _tile_unfolding(proofs: str) -> str:
+    tile = proofs.split("pub eval_tile8-returns", 1)[1]
+    return tile.split("\n", 2)[1]
+
+
+class F069ObjdumpTests(unittest.TestCase):
+    def test_adjacent_matching_symbols_are_both_kept(self):
+        dump = (
+            "0000000000001000 <kernel::eval_tile8>:\n"
+            "  1000: ret\n"
+            "0000000000001100 <kernel::run_batch>:\n"
+            "  1100: callq kernel::eval_tile8\n"
+            "  1104: ret\n"
+            "0000000000001200 <rattle_simd_lib::v_add_i32_checked>:\n"
+            "  1200: vpaddd %ymm0, %ymm1, %ymm2\n"
+        )
+        with mock.patch(
+            "tests.test_g1_simd_lowering._objdump_text", return_value=dump
+        ):
+            text = _objdump_symbols(Path("/dev/null"), ("eval_tile8", "run_batch"))
+        self.assertIn("<kernel::eval_tile8>:", text)
+        self.assertIn("<kernel::run_batch>:", text)
+        self.assertNotIn("v_add_i32_checked", text)
+        self.assertNotIn("vpaddd", text)
+
+
+class F070IdentManglingTests(unittest.TestCase):
+    def test_col_ident_is_index_stable(self):
+        self.assertEqual(col_ident(0), "in_0")
+        self.assertEqual(col_ident(7), "in_7")
+        with self.assertRaises(ValueError):
+            col_ident(-1)
+
+    def test_adversarial_sql_names_are_mangled_everywhere(self):
+        pre = adversarial_column_names()
+        src = generate_program(_opt(pre), spec_project=pre, variant=SIMD_VARIANT)
+        lib = generate_library(_opt(pre))
+        specs = generate_specs(pre, impl_project=_opt(pre))
+        proofs = _simd_proofs(pre)
+        for index, name in enumerate(ADVERSARIAL_COL_NAMES):
+            ident = col_ident(index)
+            self.assertIn(f"{ident}_null: bool", src)
+            self.assertIn(f"{ident}_valid", src)
+            self.assertIn(f"{ident}_null", specs)
+            self.assertIn(f"{ident}_val", specs)
+            self.assertIn(f"pub {ident}_valid:", lib)
+            self.assertNotIn(f"{name}_null: bool", src)
+            self.assertNotIn(f"{name}_valid: u8", src)
+            if name != "out":
+                self.assertNotIn(f"pub {name}_valid:", lib)
+                self.assertNotIn(f"pub {name}_values:", lib)
+        self.assertIn("agrees result in_0_null", specs)
+        self.assertNotIn("agrees result chunk_null", specs)
+        self.assertIn("in_0_valid", proofs)
+        self.assertTrue(can_lower_project(pre))
+        self.assertTrue(uses_simd(pre, SIMD_VARIANT))
+
+    def test_sql_field_names_stay_on_the_project(self):
+        pre = adversarial_column_names()
+        self.assertEqual(
+            [field.name for field in pre.inputs], list(ADVERSARIAL_COL_NAMES)
+        )
+
+
+class F071LiteralCompoundTests(unittest.TestCase):
+    def test_checked_arith_proof_names_lit8(self):
+        for pre in (compound_plus_literal(), literal_plus_compound()):
+            proofs = _simd_proofs(pre)
+            tile = proofs.split("pub eval_tile8-returns", 1)[1]
+            self.assertIn("lit8 _ k hk", tile, pre.canonical()[:80])
+
+    def test_reference_eval_matches_plus_one(self):
+        pre = compound_plus_literal()
+        self.assertEqual(eval_project(pre, [(1, 2)]), [[4]])
+        self.assertEqual(eval_project(pre, [(None, 2)]), [[None]])
+        with self.assertRaises(OverflowError_):
+            eval_project(pre, [(INT32_MAX, 0)])
+
+
+class F072CompareTileTests(unittest.TestCase):
+    def test_ge_le_use_two_step_eq_post(self):
+        ge = _simd_proofs(ge_then_nested_arith())
+        le = _simd_proofs(le_ge_bool_compound())
+        self.assertIn("v_cmp_eq_post", _tile_unfolding(ge))
+        self.assertIn("v_cmp_eq_post", _tile_unfolding(le))
+        self.assertIn("unfold v_cmp_eq_post", ge)
+        self.assertIn("v_cmp_gt_post", ge)
+        self.assertIn("v_cmp_lt_post", le)
+
+    def test_ge_reference_eval(self):
+        pre = ge_then_nested_arith()
+        self.assertEqual(eval_project(pre, [(5, 3, 1)]), [[10]])
+        self.assertEqual(eval_project(pre, [(2, 3, 1)]), [[4]])
+        self.assertEqual(eval_project(pre, [(None, 3, 1)]), [[None]])
+
+
+class F073CaseNestedArithTests(unittest.TestCase):
+    def test_legacy_case_unfolds_over_instead_of_bare_o(self):
+        pre = case_nested_arith_nolit(OverflowMode.LEGACY, dtype=DataType.INT64)
+        proofs = _simd_proofs(pre)
+        tile = proofs.split("pub eval_tile8-returns", 1)[1]
+        self.assertRegex(tile, r"unfold e\d+_over")
+        self.assertNotIn("λ o. grind_qf only (o)", tile)
+
+    def test_ansi_nolit_uses_child_val_apps(self):
+        pre = case_nested_arith_nolit()
+        proofs = _simd_proofs(pre)
+        tile = proofs.split("pub eval_tile8-returns", 1)[1]
+        self.assertIn("n", tile)
+        self.assertIn("_val", tile)
+        self.assertEqual(eval_project(pre, [(5, 3, 1)]), [[7]])
+        self.assertEqual(eval_project(pre, [(1, 3, 1)]), [[3]])
+
+
+class F074WellFormedTreeTests(unittest.TestCase):
+    def test_eight_and_ten_column_well_formed_is_balanced(self):
+        for n in (8, 10):
+            specs = generate_specs(n_col_sum(n))
+            line = next(
+                row for row in specs.splitlines() if row.startswith("well_formed bytes =")
+            )
+            self.assertIn(") && (", line, line)
+            self.assertIn("header_ok bytes", line)
+            self.assertIn(f"c{n - 1}_ok bytes", line)
+            self.assertTrue(can_lower_project(n_col_sum(n)))
+
+    def test_eight_column_reference_eval(self):
+        pre = n_col_sum(8)
+        row = tuple(range(8))
+        self.assertEqual(eval_project(pre, [row]), [[sum(row)]])
+        null_row = (None,) + tuple(range(1, 8))
+        self.assertEqual(eval_project(pre, [null_row]), [[None]])
+
+
+class F075DeepCompoundTests(unittest.TestCase):
+    def test_twenty_plus_ops_and_no_bare_grind_in_bit_not8(self):
+        pre = deep_compound_20()
+        self.assertGreaterEqual(op_count(pre.outputs[0][1]), 20)
+        self.assertTrue(can_lower_project(pre))
+        proofs = _simd_proofs(pre)
+        unfold = _tile_unfolding(proofs)
+        self.assertIn("v_cmp_eq_post", unfold)
+        self.assertNotRegex(proofs, r"bit_not8_law [^\n]*\(grind\)")
+        self.assertIn("lt256_255", proofs)
+
+    def test_reference_eval_nested_case(self):
+        pre = deep_compound_20()
+        self.assertEqual(eval_project(pre, [(5, 1, 2, 3)]), [[2]])
+        self.assertEqual(eval_project(pre, [(1, 5, 1, 0)]), [[15]])
+
+
+@unittest.skipUnless(RATTLE, "Rattle toolchain is required for Variant E theorems")
+class UnseenSqlTheoremTests(unittest.TestCase):
+    def _theorem(self, pre):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, log, seconds = run_theorem(
+                _opt(pre),
+                work=Path(tmp),
+                spec_project=pre,
+                variant=SIMD_VARIANT,
+            )
+        self.assertTrue(ok, log[-2500:])
+        self.assertGreater(seconds, 0.0)
+
+    def test_f071_compound_plus_literal(self):
+        self._theorem(compound_plus_literal())
+        self._theorem(literal_plus_compound())
+
+    def test_f072_ge_and_le(self):
+        self._theorem(ge_then_nested_arith())
+        self._theorem(le_ge_bool_compound())
+
+    def test_f073_case_nested_arith(self):
+        self._theorem(case_nested_arith_nolit())
+        self._theorem(case_nested_arith_nolit(OverflowMode.LEGACY, DataType.INT32))
+        self._theorem(case_nested_arith_nolit(OverflowMode.LEGACY, DataType.INT64))
+
+    def test_f074_eight_and_ten_columns(self):
+        self._theorem(n_col_sum(8))
+        self._theorem(n_col_sum(10))
+
+    def test_f075_twenty_op_compound(self):
+        self._theorem(deep_compound_20())
+        self._theorem(deep_compound_20(OverflowMode.LEGACY))
+
+    def test_f070_adversarial_names(self):
+        self._theorem(adversarial_column_names())
+
+    def test_eval_tile8_only_mutation_is_proof_failure(self):
+        pre = compound_plus_literal()
+        source = _simd_source(pre)
+        mutated = mutate_tile8_zero_valid(source)
+        self.assertNotEqual(mutated, source)
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, log, seconds = run_theorem(
+                _opt(pre),
+                source_text=mutated,
+                work=Path(tmp),
+                spec_project=pre,
+                variant=SIMD_VARIANT,
+            )
+        self.assertFalse(ok, log[-2000:])
+        self.assertEqual(theorem_failure_kind(ok, log, seconds), "proof")
+
+
+@unittest.skipUnless(RATTLE, "Rattle toolchain is required for `rattle verdict -O3`")
+class UnseenSqlVerdictTests(unittest.TestCase):
+    CASES = (
+        ("F-071-right-lit", compound_plus_literal()),
+        ("F-071-left-lit", literal_plus_compound()),
+        ("F-072-ge", ge_then_nested_arith()),
+        ("F-072-le-ge-bool", le_ge_bool_compound()),
+        ("F-073-ansi-nolit", case_nested_arith_nolit()),
+        ("F-073-legacy-i32", case_nested_arith_nolit(OverflowMode.LEGACY)),
+        ("F-074-8col", n_col_sum(8)),
+        ("F-074-10col", n_col_sum(10)),
+        ("F-075-20op", deep_compound_20()),
+        ("F-070-idents", adversarial_column_names()),
+    )
+
+    def test_verdict_o3_table(self):
+        for tag, pre in self.CASES:
+            compiled = compile_project(
+                _opt(pre), proved=True, spec_project=pre, variant=SIMD_VARIANT
+            )
+            self.assertTrue(compiled.proved, f"{tag}: {compiled.log[-2000:]}")
+            marker = compiled.binary.parent / "kernel.verdict"
+            self.assertTrue(marker.is_file(), tag)
+            self.assertIn("rattle verdict -O3", marker.read_text(), tag)
+            dump = _objdump_symbols(compiled.binary, ("eval_tile8", "run_batch"))
+            self.assertIn("run_batch", dump, tag)
+
+
+@unittest.skipUnless(RATTLE, "Rattle toolchain is required for kernel execution")
+class UnseenSqlRuntimeTests(unittest.TestCase):
+    def _parity(self, pre, row_builder):
+        compiled = compile_project(
+            _opt(pre), proved=True, spec_project=pre, variant=SIMD_VARIANT
+        )
+        self.assertTrue(compiled.proved, compiled.log[-2000:])
+        for nrows in EDGE_NROWS:
+            rows = [row_builder(i) for i in range(nrows)]
+            status, _dtype, values = _run_compiled(
+                compiled, _opt(pre).inputs, rows, poison=True
+            )
+            expect_status, expect_vals = _expect(pre, rows)
+            self.assertEqual(status, expect_status, nrows)
+            if status == 0:
+                self.assertEqual(values, expect_vals, nrows)
+
+    def test_f071_edge_rows(self):
+        self._parity(
+            compound_plus_literal(),
+            lambda i: (None if i % 3 == 0 else i - 4, None if i % 5 == 0 else i + 1),
+        )
+
+    def test_f073_edge_rows(self):
+        self._parity(
+            case_nested_arith_nolit(),
+            lambda i: (
+                None if i % 3 == 0 else i - 2,
+                None if i % 5 == 0 else i + 3,
+                None if i % 7 == 0 else 1,
+            ),
+        )
+
+    def test_f074_eight_col_edge_rows(self):
+        self._parity(
+            n_col_sum(8),
+            lambda i: tuple(None if (i + j) % 11 == 0 else (i + j) % 50 for j in range(8)),
+        )
+
+    def test_f075_deep_edge_rows(self):
+        self._parity(
+            deep_compound_20(),
+            lambda i: (
+                None if i % 3 == 0 else i - 1,
+                None if i % 5 == 0 else i + 2,
+                None if i % 7 == 0 else i,
+                None if i % 4 == 0 else 3 - i,
+            ),
+        )
+
+    def test_boundary_overflows(self):
+        pre = compound_plus_literal()
+        compiled = compile_project(
+            _opt(pre), proved=True, spec_project=pre, variant=SIMD_VARIANT
+        )
+        status, _, _ = _run_compiled(
+            compiled, _opt(pre).inputs, [(INT32_MAX, 0)], poison=False
+        )
+        self.assertEqual(status, 1)
+        status, _, values = _run_compiled(
+            compiled, _opt(pre).inputs, [(INT32_MIN + 5, -1)], poison=False
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(values, [INT32_MIN + 5])
+
+
+if __name__ == "__main__":
+    unittest.main()

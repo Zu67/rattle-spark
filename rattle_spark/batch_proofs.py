@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rattle_spark.idents import col_ident
 from rattle_spark.ir import Project
 from rattle_spark.simd_lowering import _e0_val_of_null_lemma
 from rattle_spark.types import DataType
@@ -394,7 +395,7 @@ def _place_lemmas(project: Project) -> str:
         return ""
     lines = []
     for index, field in enumerate(fields):
-        name = field.name
+        name = col_ident(index)
         if index == 0:
             lines.append(
                 f"  let {name}_place : known.{name}_vals.result ≡ c{index}_vals known.args.bytes.now =\n"
@@ -403,7 +404,7 @@ def _place_lemmas(project: Project) -> str:
                 f"    grind only (known.{name}_valid.is) in"
             )
         else:
-            prev = fields[index - 1].name
+            prev = col_ident(index - 1)
             lines.append(
                 f"  let {name}_place : known.{name}_vals.result ≡ c{index}_vals known.args.bytes.now =\n"
                 f"    grind only (counted, known.{prev}_end.is, known.{prev}_vals.is, known.{name}_valid.is, known.{name}_vals.is, known.vlen.is, {prev}_place) in\n"
@@ -413,31 +414,32 @@ def _place_lemmas(project: Project) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _tile_load_ensures(field, lane: int) -> str:
+def _tile_load_ensures(field, ident: str, lane: int) -> str:
     load = LOAD_FOR[field.dtype]
     if lane == 0:
-        return f"known.{load}-{field.name}.ensures.value"
-    return f"known.{load}-{field.name}-{lane + 1}.ensures.value"
+        return f"known.{load}-{ident}.ensures.value"
+    return f"known.{load}-{ident}-{lane + 1}.ensures.value"
 
 
-def _tile_load_result(field, lane: int) -> str:
+def _tile_load_result(field, ident: str, lane: int) -> str:
     load = LOAD_FOR[field.dtype]
     if lane == 0:
-        return f"known.{load}-{field.name}.result"
-    return f"known.{load}-{field.name}-{lane + 1}.result"
+        return f"known.{load}-{ident}.result"
+    return f"known.{load}-{ident}-{lane + 1}.result"
 
 
 def _simd_load_hyps(project: Project) -> str:
     names: list[str] = []
-    for field in project.inputs:
-        names.extend(_tile_load_ensures(field, i) for i in range(8))
-        names.extend(_tile_load_result(field, i) for i in range(8))
-        names.append(f"known.read_byte-{field.name}_vmask.ensures.value")
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        names.extend(_tile_load_ensures(field, ident, i) for i in range(8))
+        names.extend(_tile_load_result(field, ident, i) for i in range(8))
+        names.append(f"known.read_byte-{ident}_vmask.ensures.value")
     return ", ".join(names)
 
 
-def _simd_built_tile(field) -> str:
-    loads = " ".join(_tile_load_result(field, lane) for lane in range(8))
+def _simd_built_tile(field, ident: str) -> str:
+    loads = " ".join(_tile_load_result(field, ident, lane) for lane in range(8))
     return f"set8 (replicate 8 (pos 0)) {loads}"
 
 
@@ -448,16 +450,16 @@ def _simd_load_eqs(project: Project, indent: str = "      ") -> str:
     for index, field in enumerate(project.inputs):
         if field.dtype is DataType.BOOL:
             continue
-        name = field.name
-        loads = [_tile_load_result(field, lane) for lane in range(8)]
+        name = col_ident(index)
+        loads = [_tile_load_result(field, name, lane) for lane in range(8)]
         load_args = " ".join(loads)
-        built = _simd_built_tile(field)
+        built = _simd_built_tile(field, name)
         lines.append(
             f"{pad}let {name}_len8 : length (replicate 8 (pos 0)) ≡ 8 ="
             f" length-replicate 8 (pos 0) in"
         )
         for lane in range(8):
-            load_e = _tile_load_ensures(field, lane)
+            load_e = _tile_load_ensures(field, name, lane)
             load_r = loads[lane]
             lines.append(
                 f"{pad}let {name}_v{lane} : {load_r} ≡"
@@ -485,7 +487,7 @@ def _simd_null_at(
         f" chunk-rem known.loop-chunk.chunk {k} {hk} in",
     ]
     for index, field in enumerate(project.inputs):
-        name = field.name
+        name = col_ident(index)
         vmask = f"known.read_byte-{name}_vmask.result"
         read = f"known.read_byte-{name}_vmask.ensures.value"
         lines.append(
@@ -528,7 +530,7 @@ def _simd_lane_glue(
     if include_loads:
         lines.append(_simd_load_eqs(project).rstrip("\n"))
     for index, field in enumerate(project.inputs):
-        name = field.name
+        name = col_ident(index)
         vmask = f"known.read_byte-{name}_vmask.result"
         read = f"known.read_byte-{name}_vmask.ensures.value"
         lines.append(
@@ -555,7 +557,7 @@ def _simd_lane_glue(
                 f" {name}_place, counted, quot_k, rem_k, chunk_lt, nchunks_is, {hk}) in"
             )
         else:
-            built = _simd_built_tile(field)
+            built = _simd_built_tile(field, name)
             comps = " ".join(
                 f"({name}_set{lane} ∙ {name}_v{lane})" for lane in range(8)
             )
@@ -573,35 +575,38 @@ def _simd_lane_glue(
 
 def _simd_snap_hyps(project: Project) -> str:
     names: list[str] = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
         if field.dtype is DataType.BOOL:
             continue
-        names.extend(f"known.{field.name}_l{lane}.result" for lane in range(8))
+        ident = col_ident(index)
+        names.extend(f"known.{ident}_l{lane}.result" for lane in range(8))
     return ", ".join(names)
 
 
 def _simd_k_glue_eqs(project: Project) -> list[str]:
     """Equalities from `_simd_lane_glue` at variable `k`."""
     glue: list[str] = []
-    for field in project.inputs:
-        glue.append(f"{field.name}_null_k")
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        glue.append(f"{ident}_null_k")
         if field.dtype is DataType.BOOL:
-            glue.append(f"{field.name}_val_k")
+            glue.append(f"{ident}_val_k")
         else:
-            glue.append(f"{field.name}_pick")
+            glue.append(f"{ident}_pick")
     return glue
 
 
 def _simd_glue_hyps(project: Project) -> str:
     names: list[str] = []
-    for field in project.inputs:
-        names.append(f"{field.name}_null_k")
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        names.append(f"{ident}_null_k")
         if field.dtype is DataType.BOOL:
-            names.append(f"{field.name}_val_k")
+            names.append(f"{ident}_val_k")
         else:
-            names.append(f"{field.name}_pick")
-            names.extend(f"{field.name}_v{lane}" for lane in range(8))
-            names.extend(f"{field.name}_set{lane}" for lane in range(8))
+            names.append(f"{ident}_pick")
+            names.extend(f"{ident}_v{lane}" for lane in range(8))
+            names.extend(f"{ident}_set{lane}" for lane in range(8))
     names.append(_simd_load_hyps(project))
     return ", ".join(names)
 
@@ -924,24 +929,26 @@ simd_tile_to_row {" ".join(names)} hvn hget {" ".join(eq_names)} =
 
 def _simd_lane_tile_args(project: Project, lane: int | str) -> list[str]:
     args: list[str] = []
-    for field in project.inputs:
-        vmask = f"known.read_byte-{field.name}_vmask.result"
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        vmask = f"known.read_byte-{ident}_vmask.result"
         args.append(f"(not (tile_bit {vmask} {lane}))")
         if field.dtype is DataType.BOOL:
-            args.append(f"(tile_bit known.{field.name}_bits {lane})")
+            args.append(f"(tile_bit known.{ident}_bits {lane})")
         else:
-            args.append(f"(tile_lane ({_simd_built_tile(field)}) {lane})")
+            args.append(f"(tile_lane ({_simd_built_tile(field, ident)}) {lane})")
     return args
 
 
 def _simd_lane_glue_eqs(project: Project, lane: int | str) -> list[str]:
     glue: list[str] = []
-    for field in project.inputs:
-        glue.append(f"{field.name}_null_{lane}")
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        glue.append(f"{ident}_null_{lane}")
         if field.dtype is DataType.BOOL:
-            glue.append(f"{field.name}_val_{lane}")
+            glue.append(f"{ident}_val_{lane}")
         else:
-            glue.append(f"({field.name}_set{lane} ∙ {field.name}_v{lane})")
+            glue.append(f"({ident}_set{lane} ∙ {ident}_v{lane})")
     return glue
 
 
@@ -1014,20 +1021,21 @@ def _eval_facts(project: Project, loop: _Loop, extra: list[str], ok: bool = True
     if ok:
         names.append(f"{loop.in_ok}.is")
     if loop.dense:
-        for field in project.inputs:
-            names.append(f"{field.name}_live")
+        for index in range(len(project.inputs)):
+            names.append(f"{col_ident(index)}_live")
     else:
-        for field in project.inputs:
-            names.append(f"known.{field.name}_null{loop.null_suffix}.is")
+        for index in range(len(project.inputs)):
+            names.append(f"known.{col_ident(index)}_null{loop.null_suffix}.is")
     names.extend(_bit_facts(project, loop))
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
         names.append(
-            f"known.{LOAD_FOR[field.dtype]}-{field.name}_val{loop.load_suffix}.ensures.value"
+            f"known.{LOAD_FOR[field.dtype]}-{col_ident(index)}_val{loop.load_suffix}.ensures.value"
         )
     names.extend(extra)
-    for field in project.inputs:
-        names.append(f"{field.name}_place")
-        names.append(f"{field.name}_bits")
+    for index in range(len(project.inputs)):
+        ident = col_ident(index)
+        names.append(f"{ident}_place")
+        names.append(f"{ident}_bits")
     names.append("counted")
     return ",\n      ".join(names)
 
@@ -1269,13 +1277,14 @@ def _simd_unrolled_stores(project: Project, out: _Out) -> str:
             )
         row = f"(8 * known.loop-chunk.chunk + {lane})"
         payload_hyps = [f"out_get{lane}"] if out.bits is not None else [stored_arg]
-        for field in project.inputs:
-            payload_hyps.append(f"{field.name}_null_{lane}")
+        for index, field in enumerate(project.inputs):
+            ident = col_ident(index)
+            payload_hyps.append(f"{ident}_null_{lane}")
             if field.dtype is DataType.BOOL:
-                payload_hyps.append(f"{field.name}_val_{lane}")
+                payload_hyps.append(f"{ident}_val_{lane}")
             else:
-                payload_hyps.append(f"{field.name}_set{lane}")
-                payload_hyps.append(f"{field.name}_v{lane}")
+                payload_hyps.append(f"{ident}_set{lane}")
+                payload_hyps.append(f"{ident}_v{lane}")
         payload_part = ", ".join(payload_hyps)
         at = (
             f"13 + known.vlen.result + {row}"
@@ -1802,12 +1811,13 @@ def _simd_store_preserved(project: Project, out: _Out) -> str:
     """One SIMD lane store: values_upto steps; validity already written for the chunk."""
     glue = _simd_lane_glue(project, k="known.loop-i.i", hk="i_lt")
     payload_hyps = []
-    for field in project.inputs:
-        payload_hyps.append(f"{field.name}_null_k")
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        payload_hyps.append(f"{ident}_null_k")
         if field.dtype is DataType.BOOL:
-            payload_hyps.append(f"{field.name}_val_k")
+            payload_hyps.append(f"{ident}_val_k")
         else:
-            payload_hyps.extend(f"{field.name}_v{lane}" for lane in range(8))
+            payload_hyps.extend(f"{ident}_v{lane}" for lane in range(8))
     payload_part = ", ".join(payload_hyps) if payload_hyps else "refl"
     place = _place_lemmas(project)
     w = out.width
@@ -1946,7 +1956,7 @@ def _simd_overflow_return(project: Project) -> str:
     place = _place_lemmas(project)
     glue = _simd_lane_glue(project, include_loads=True)
     glue_hyps = _simd_glue_hyps(project)
-    place_hyps = ", ".join(f"{field.name}_place" for field in project.inputs)
+    place_hyps = ", ".join(f"{col_ident(i)}_place" for i in range(len(project.inputs)))
     col_unfold = " ".join(
         f"c{i}_null c{i}_val" for i in range(len(project.inputs))
     )
@@ -2208,19 +2218,21 @@ def _dense_live(project: Project, loop: _Loop) -> str:
         return ""
     lines = []
     read_facts = ", ".join(
-        f"known.read_byte-{field.name}_bits.ensures.value" for field in project.inputs
+        f"known.read_byte-{col_ident(i)}_bits.ensures.value"
+        for i in range(len(project.inputs))
     )
     if len(project.inputs) == 1:
         valid_hyps = "known.all_valid.is, known.if-all_valid.is"
     else:
-        first = project.inputs[0].name
+        first = col_ident(0)
         valid_hyps = f"known.if-all_valid.is, known.after-if-{first}_bits-eq255"
     for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         lines.append(
-            f"  let {field.name}_live : c{index}_null known.args.bytes.now {loop.row} ≡ false =\n"
+            f"  let {ident}_live : c{index}_null known.args.bytes.now {loop.row} ≡ false =\n"
             f"    grind only ({valid_hyps},\n"
             f"      {read_facts},\n"
-            f"      {field.name}_bits, {field.name}_place, counted, row_from_i, ones-bit, chunk-quot, chunk-rem,\n"
+            f"      {ident}_bits, {ident}_place, counted, row_from_i, ones-bit, chunk-quot, chunk-rem,\n"
             f"      {loop.test}, {loop.invariant}, nchunks_is, chunk_lt, row_lt) in"
         )
     return ("\n".join(lines) + "\n") if lines else ""
@@ -2510,21 +2522,22 @@ def _overflow_return(
     live = _dense_live(project, loop)
     over_rewrite = []
     over_args = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         if loop.dense:
             over_args.append("false")
-            over_rewrite.append(f"{field.name}_live")
+            over_rewrite.append(f"{ident}_live")
         else:
-            over_args.append(f"known.{field.name}_null{loop.null_suffix}.result")
-            over_rewrite.append(f"known.{field.name}_null{loop.null_suffix}.is")
+            over_args.append(f"known.{ident}_null{loop.null_suffix}.result")
+            over_rewrite.append(f"known.{ident}_null{loop.null_suffix}.is")
         over_args.append(
-            f"known.{LOAD_FOR[field.dtype]}-{field.name}_val{loop.load_suffix}.result"
+            f"known.{LOAD_FOR[field.dtype]}-{ident}_val{loop.load_suffix}.result"
         )
         over_rewrite.append(
-            f"known.{LOAD_FOR[field.dtype]}-{field.name}_val{loop.load_suffix}.ensures.value"
+            f"known.{LOAD_FOR[field.dtype]}-{ident}_val{loop.load_suffix}.ensures.value"
         )
-        over_rewrite.append(f"{field.name}_place")
-        over_rewrite.append(f"{field.name}_bits")
+        over_rewrite.append(f"{ident}_place")
+        over_rewrite.append(f"{ident}_bits")
     over_rewrite.extend(_bit_facts(project, loop))
     args = " ".join(over_args)
     rewrite = ",\n      ".join(over_rewrite)

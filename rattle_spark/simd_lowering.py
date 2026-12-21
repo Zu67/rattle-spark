@@ -42,6 +42,7 @@ from rattle_spark.ir import (
     can_overflow,
     walk,
 )
+from rattle_spark.idents import col_ident
 from rattle_spark.types import DataType, OverflowMode
 from rattle_spark.variants import DEFAULT_VARIANT, KernelVariant
 
@@ -382,26 +383,28 @@ def _tile_params(project: Project, out_mut: str | None) -> str:
     parts: list[str] = []
     if out_mut is not None:
         parts.append(f"out: &mut [{out_mut}; 8]")
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         if field.dtype is DataType.BOOL:
-            parts.append(f"{field.name}_bits: u8")
-            parts.append(f"{field.name}_valid: u8")
+            parts.append(f"{ident}_bits: u8")
+            parts.append(f"{ident}_valid: u8")
         else:
             ty = "i32" if field.dtype is DataType.INT32 else "i64"
-            parts.append(f"{field.name}: &[{ty}; 8]")
-            parts.append(f"{field.name}_valid: u8")
+            parts.append(f"{ident}: &[{ty}; 8]")
+            parts.append(f"{ident}_valid: u8")
     return ", ".join(parts)
 
 
 def _ensures_args(project: Project) -> str:
     parts: list[str] = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         if field.dtype is DataType.BOOL:
-            parts.append(f"{field.name}_bits")
-            parts.append(f"{field.name}_valid")
+            parts.append(f"{ident}_bits")
+            parts.append(f"{ident}_valid")
         else:
-            parts.append(f"{field.name}.now")
-            parts.append(f"{field.name}_valid")
+            parts.append(f"{ident}.now")
+            parts.append(f"{ident}_valid")
     return " ".join(parts)
 
 
@@ -442,15 +445,16 @@ eval_tile8_post {names} =
 
 
 def _e0_row_binders(project: Project) -> tuple[str, str]:
-    """`e0_*` binders (`a_null a_val ...`), not the tile `List ℤ` binders."""
+    """`e0_*` binders (`in_0_null in_0_val ...`), not the tile `List ℤ` binders."""
     typed: list[str] = []
     names: list[str] = []
-    for field in project.inputs:
-        names.append(f"{field.name}_null")
-        typed.append(f"({field.name}_null : Bool)")
-        names.append(f"{field.name}_val")
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        names.append(f"{ident}_null")
+        typed.append(f"({ident}_null : Bool)")
+        names.append(f"{ident}_val")
         val_ty = "Bool" if field.dtype is DataType.BOOL else "ℤ"
-        typed.append(f"({field.name}_val : {val_ty})")
+        typed.append(f"({ident}_val : {val_ty})")
     return " ".join(typed), " ".join(names)
 
 
@@ -491,12 +495,13 @@ e0_val_of_null {names} h = grind only (h)
 def _spec_binders(project: Project) -> tuple[str, str]:
     names: list[str] = []
     types: list[str] = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         if field.dtype is DataType.BOOL:
-            names += [f"{field.name}_bits", f"{field.name}_valid"]
+            names += [f"{ident}_bits", f"{ident}_valid"]
             types += ["ℕ", "ℕ"]
         else:
-            names += [field.name, f"{field.name}_valid"]
+            names += [ident, f"{ident}_valid"]
             types += ["List ℤ", "ℕ"]
     if not names:
         return "", "⊤"
@@ -505,13 +510,14 @@ def _spec_binders(project: Project) -> tuple[str, str]:
 
 def _lane_e0_args(project: Project) -> str:
     parts: list[str] = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         if field.dtype is DataType.BOOL:
-            parts.append(f"(not (tile_bit {field.name}_valid k))")
-            parts.append(f"(tile_bit {field.name}_bits k)")
+            parts.append(f"(not (tile_bit {ident}_valid k))")
+            parts.append(f"(tile_bit {ident}_bits k)")
         else:
-            parts.append(f"(not (tile_bit {field.name}_valid k))")
-            parts.append(f"(tile_lane {field.name} k)")
+            parts.append(f"(not (tile_bit {ident}_valid k))")
+            parts.append(f"(tile_lane {ident} k)")
     return " ".join(parts)
 
 
@@ -564,13 +570,14 @@ def _call_terms(calls: list[SimdCall]) -> tuple[list[str], list[str], list[str]]
 
 def _known_lane_args(project: Project) -> str:
     parts: list[str] = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         if field.dtype is DataType.BOOL:
-            parts.append(f"(not (tile_bit known.args.{field.name}_valid k))")
-            parts.append(f"(tile_bit known.args.{field.name}_bits k)")
+            parts.append(f"(not (tile_bit known.args.{ident}_valid k))")
+            parts.append(f"(tile_bit known.args.{ident}_bits k)")
         else:
-            parts.append(f"(not (tile_bit known.args.{field.name}_valid k))")
-            parts.append(f"(tile_lane known.args.{field.name}.now k)")
+            parts.append(f"(not (tile_bit known.args.{ident}_valid k))")
+            parts.append(f"(tile_lane known.args.{ident}.now k)")
     return " ".join(parts)
 
 
@@ -589,11 +596,12 @@ def _crate_nat(
     if "." in raw and re.match(r"s\d+_", raw.split(".", 1)[0]):
         base, proj = raw.rsplit(".", 1)
         return f"{_crate_nat(base, project, calls, results)}.{proj}"
-    for field in project.inputs:
-        if raw == f"{field.name}_valid":
-            return f"known.args.{field.name}_valid"
-        if raw == f"{field.name}_bits":
-            return f"known.args.{field.name}_bits"
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        if raw == f"{ident}_valid":
+            return f"known.args.{ident}_valid"
+        if raw == f"{ident}_bits":
+            return f"known.args.{ident}_bits"
     for call, result_term in zip(calls, results):
         if call.result == raw:
             return result_term
@@ -609,9 +617,10 @@ def _step_vals_crate(
     name = step.tile.vals
     if not name:
         return "known.args.out.new"
-    for field in project.inputs:
-        if name == field.name:
-            return f"known.args.{field.name}.now"
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        if name == ident:
+            return f"known.args.{ident}.now"
     for i in reversed(step.call_idxs):
         if out_news[i]:
             return out_news[i]
@@ -628,6 +637,68 @@ def _is_leaf_node(idx: int | str) -> bool:
         if _node_idx(st.ident) == want:
             return isinstance(st.expr, (Column, Literal, CastNull))
     return True
+
+
+def _split_antt_args(text: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    cur: list[str] = []
+    for ch in text:
+        if ch == "(":
+            depth += 1
+            cur.append(ch)
+        elif ch == ")":
+            depth -= 1
+            cur.append(ch)
+        elif ch == " " and depth == 0:
+            if cur:
+                parts.append("".join(cur))
+                cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        parts.append("".join(cur))
+    return parts
+
+
+def _strip_antt_parens(term: str) -> str:
+    t = term.strip()
+    while len(t) >= 2 and t[0] == "(" and t[-1] == ")":
+        inner = t[1:-1].strip()
+        if inner.count("(") != inner.count(")"):
+            break
+        t = inner
+    return t
+
+
+def _lt256_prf(term: str) -> str:
+    """Explicit `x < 256` witness. Never a bare `(grind)` (F-075)."""
+    t = _strip_antt_parens(term)
+    if t in ("255", "255u8"):
+        return "lt256_255"
+    if t in ("0", "0u8"):
+        return "lt256_0"
+    known = re.fullmatch(r"known\.([A-Za-z0-9_./-]+)\.result", t)
+    if known:
+        return f"known.{known.group(1)}.range"
+    if t.startswith("bit_and "):
+        args = _split_antt_args(t[len("bit_and "):])
+        if len(args) >= 2:
+            left, right = args[0], args[1]
+            return f"(bit_and_lt256 {left} {right} {_lt256_prf(left)})"
+    if t.startswith("bit_or "):
+        args = _split_antt_args(t[len("bit_or "):])
+        if len(args) >= 2:
+            left, right = args[0], args[1]
+            return f"(bit_or_lt256 {left} {right} {_lt256_prf(left)} {_lt256_prf(right)})"
+    if t.startswith("255 - "):
+        inner = t[len("255 - "):].strip()
+        return f"(sub255_lt256 {inner} {_lt256_prf(inner)})"
+    if t.startswith("known.args."):
+        return f"{t}.range"
+    if t.startswith("known."):
+        return f"{t}.range"
+    return "lt256_255"
 
 
 def _node_hyps(
@@ -680,8 +751,8 @@ def _node_hyps(
             parts.append(f"n{cidx}_valid")
     if isinstance(step.expr, CaseWhen):
         parts.append("bit_not8_law")
-    if isinstance(step.expr, Compare) and kind == "val":
-        parts.append("lit8")
+    if isinstance(step.expr, (Compare, Arith)) and kind == "val":
+        parts.append("lit8 _ k hk")
     seen: set[str] = set()
     ordered: list[str] = []
     for part in parts:
@@ -784,8 +855,62 @@ def _arith_ovf_tactic(
         f"((not {ln} && not {rn} && test_bit {active_t} k) && not (fits_i{bits} {sum_tm})) =\n"
         f"        grind only (hk, h{hid}.2 k hk{extra}, "
         f"n{lidx}_val, n{lidx}_valid, n{ridx}_val, n{ridx}_valid, "
-        f"test_bit-bit_and _ _ k, lit8) in\n"
+        f"test_bit-bit_and _ _ k, lit8 _ k hk) in\n"
         f"      {lemma} {ovf_t} {active_t} k hk {ln} {rn} {sum_tm} raw_is"
+    )
+
+
+def _quiet_ovf_tactic(step: NodeStep, args: str) -> str:
+    """LEGACY / wrapping: tile overflow is 0. Unfold opaque `e*_over` (F-073)."""
+    unfold = _unfold_local([f"{step.ident}_over"])
+    children = step.child_idents
+    if not children:
+        return f"{unfold}inr (zero-test_bit k, inr (λ o. o))"
+    if len(children) == 1:
+        cidx = _node_idx(children[0])
+        return (
+            f"{unfold}elim n{cidx}_ovf [\n"
+            f"      inl hit ↦ absurd (grind_qf only (hit.0, zero-test_bit k))\n"
+            f"    | inr miss ↦ inr (zero-test_bit k, miss.1)\n"
+            f"    ]"
+        )
+    lidx, ridx = _node_idx(children[0]), _node_idx(children[1])
+    # Arith: L ⊎ ((¬ln) × (R ⊎ ((¬rn) × extra))); extra is ⊥ in LEGACY.
+    # Compare: L ⊎ ((¬ln) × R).
+    nested_right = isinstance(step.expr, Arith)
+    deny_inner = (
+        "elim rest.1 [\n"
+        "                inl rch ↦ grind_qf only (nright, rch)\n"
+        "              | inr op ↦ absurd op.1\n"
+        "              ]"
+        if nested_right
+        else "grind_qf only (nright, rest.1)"
+    )
+    return (
+        f"{unfold}inr (zero-test_bit k, inr (λ o.\n"
+        f"        elim n{lidx}_ovf [\n"
+        f"          inl lhit ↦ absurd (grind_qf only (lhit.0, zero-test_bit k))\n"
+        f"        | inr lmiss ↦\n"
+        f"          let nleft : ¬ ({children[0]}_over {args}) =\n"
+        f"            elim lmiss.1 [\n"
+        f"              inl na ↦ absurd (grind_qf only (na, zero-test_bit k))\n"
+        f"            | inr n ↦ n\n"
+        f"            ] in\n"
+        f"          elim o [\n"
+        f"            inl lo ↦ grind_qf only (nleft, lo)\n"
+        f"          | inr rest ↦\n"
+        f"            elim n{ridx}_ovf [\n"
+        f"              inl rhit ↦ absurd (grind_qf only (rhit.0, zero-test_bit k))\n"
+        f"            | inr rmiss ↦\n"
+        f"              let nright : ¬ ({children[1]}_over {args}) =\n"
+        f"                elim rmiss.1 [\n"
+        f"                  inl na ↦ absurd (grind_qf only (na, zero-test_bit k))\n"
+        f"                | inr n ↦ n\n"
+        f"                ] in\n"
+        f"              {deny_inner}\n"
+        f"            ]\n"
+        f"          ]\n"
+        f"        ]))"
     )
 
 
@@ -964,7 +1089,7 @@ def _gated_right_ovf_tactic(
                 f"            let bits_off : (test_bit (255 - {left_valid}) k || test_bit {left_bits} k) ≡ false =\n"
                 f"              rw (sym (test_bit-bit_or (255 - {left_valid}) {left_bits} k)) inner_off in\n"
                 f"            let hvbit : test_bit {left_valid} k ≡ true =\n"
-                f"              grind_qf only (bits_off, bit_not8_law {left_valid} k (grind) hk) in\n"
+                f"              grind_qf only (bits_off, bit_not8_law {left_valid} k {_lt256_prf(left_valid)} hk) in\n"
                 f"            let hbit : test_bit {left_bits} k ≡ false =\n"
                 f"              grind_qf only (bits_off) in\n"
                 f"            grind_qf only ({l_valid_hv}, {l_val_app}, hvbit, hbit) in\n"
@@ -987,9 +1112,9 @@ def _gated_right_ovf_tactic(
                 f"            let bits_off : (test_bit (255 - {left_valid}) k || test_bit (255 - {left_bits}) k) ≡ false =\n"
                 f"              rw (sym (test_bit-bit_or (255 - {left_valid}) (255 - {left_bits}) k)) inner_off in\n"
                 f"            let hvbit : test_bit {left_valid} k ≡ true =\n"
-                f"              grind_qf only (bits_off, bit_not8_law {left_valid} k (grind) hk) in\n"
+                f"              grind_qf only (bits_off, bit_not8_law {left_valid} k {_lt256_prf(left_valid)} hk) in\n"
                 f"            let hbit : test_bit {left_bits} k ≡ true =\n"
-                f"              grind_qf only (bits_off, bit_not8_law {left_bits} k (grind) hk) in\n"
+                f"              grind_qf only (bits_off, bit_not8_law {left_bits} k {_lt256_prf(left_bits)} hk) in\n"
                 f"            grind_qf only ({l_valid_hv}, {l_val_app}, hvbit, hbit) in\n"
             )
         right_hit = "inr (nsk, rhit.2)"
@@ -1179,7 +1304,8 @@ def _gated_right_ovf_tactic(
                 f"                          rw known.{av_nm}.is av_bits in\n"
             )
             yes_hyps = (
-                f"raw_miss, h{raw_hid}.2 k hk, bit_at_eq _ k, av_on, tile_lane_z _ k"
+                f"raw_miss, h{raw_hid}.2 k hk, bit_at_eq _ k, av_on, "
+                f"tile_lane_z _ k, lit8 _ k hk"
             )
             govf_hids = [
                 i
@@ -1228,7 +1354,7 @@ def _gated_right_ovf_tactic(
             av_on_lets = ""
             yes_hyps = (
                 f"raw_miss, h{raw_hid}.2 k hk, bit_at_eq _ k, "
-                f"tile_lane, lane_z, {r_valid}, hv_op, nright, live_on, {live_is}{av_part}"
+                f"tile_lane, lane_z, lit8 _ k hk, {r_valid}, hv_op, nright, live_on, {live_is}{av_part}"
             )
         deny_op = (
             f"let hv_op : test_bit {right_valid} k ≡ true =\n"
@@ -1285,10 +1411,10 @@ def _gated_right_ovf_tactic(
             f"{hv_left_hit}"
             f"                  let lv_hit = {l_val} in\n"
             f"                  let rv_hit = {r_val} in\n"
-            f"                  let nfi : fits_i{bits} {sum_tm} ≡ false =\n"
-            f"                    rw (sym rv_hit) (rw (sym lv_hit) (\n"
-            f"                      grind only (raw_hit, h{raw_hid}.2 k hk, bit_at_eq _ k, "
-            f"tile_lane, lane_z, {r_valid}, hv_r, nright, live_on, {live_is}{av_part}))) in\n"
+            f"                                    let nfi : fits_i{bits} {sum_tm} ≡ false =\n"
+                    f"                    rw (sym rv_hit) (rw (sym lv_hit) (\n"
+                    f"                      grind only (raw_hit, h{raw_hid}.2 k hk, bit_at_eq _ k, "
+                    f"tile_lane, lane_z, lit8 _ k hk, {r_valid}, hv_r, nright, live_on, {live_is}{av_part}))) in\n"
             f"                  let nfits : ¬ Fits {bits} {sum_tm} =\n"
             f"                    fits{bits}_of_false {sum_tm} nfi in\n"
             f"                  (hrn, nfits))))\n"
@@ -1653,6 +1779,58 @@ def _arith_valid_tactic(step: NodeStep, args: str) -> str:
     )
 
 
+def _arith_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
+    """Nested arith value: apply child `n*_val`, close via SIMD post + `lit8` (F-071)."""
+    lidx, ridx = (_node_idx(c) for c in step.child_idents[:2])
+    left_valid, _ = _bool_tile_masks(lidx)
+    right_valid, _ = _bool_tile_masks(ridx)
+    ln = f"({step.child_idents[0]}_null {args})"
+    rn = f"({step.child_idents[1]}_null {args})"
+    l_valid = _n_valid_app(lidx, "nlefts")
+    r_valid = _n_valid_app(ridx, "nright")
+    l_val = _n_val_app(lidx, "nlefts", "hvL")
+    r_val = _n_val_app(ridx, "nright", "hvR")
+    live_lets = [name for name in step.lets if name.endswith("_live")]
+    live_nm = live_lets[-1] if live_lets else None
+    live_sym = f", sym known.{live_nm}.is" if live_nm else ""
+    post_hyps = []
+    unfold_posts: list[str] = []
+    for i in step.call_idxs:
+        post_hyps.extend(_post_projections(f"h{i}", calls[i].post, "val"))
+        if calls[i].post not in unfold_posts:
+            unfold_posts.append(calls[i].post)
+    post_part = ", ".join(post_hyps)
+    post_part = f", {post_part}" if post_part else ""
+    unfold = _unfold_local(unfold_posts)
+    return (
+        f"λ nover hvalid.\n"
+        f"        {unfold}"
+        f"unfold {step.ident}_over in\n"
+        f"        unfold {step.ident}_val in\n"
+        f"        unfold {step.ident}_null in\n"
+        f"        let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+        f"          λ h. nover (inl h) in\n"
+        f"        let live_and : (test_bit {left_valid} k && test_bit {right_valid} k) ≡ true =\n"
+        f"          rw (sym (test_bit-bit_and {left_valid} {right_valid} k){live_sym}) hvalid in\n"
+        f"        let hvL : test_bit {left_valid} k ≡ true =\n"
+        f"          grind_qf only (live_and) in\n"
+        f"        let hvR : test_bit {right_valid} k ≡ true =\n"
+        f"          grind_qf only (live_and) in\n"
+        f"        let nsk : {ln} ≡ false =\n"
+        f"          grind_qf only ({l_valid}, hvL) in\n"
+        f"        let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
+        f"          λ h. nover (inr (nsk, inl h)) in\n"
+        f"        let nrn : {rn} ≡ false =\n"
+        f"          grind_qf only ({r_valid}, hvR) in\n"
+        f"        let lv = {l_val} in\n"
+        f"        let rv = {r_val} in\n"
+        f"        unfold {step.ident}_val in\n"
+        f"        rw (sym (tile_lane_z _ k)) (grind_qf only (\n"
+        f"          lv, rv, nsk, nrn, hvL, hvR, lit8 _ k hk, tile_lane_z _ k,\n"
+        f"          wrapped_fits32, wrapped_fits64, zero_lane{post_part}))"
+    )
+
+
 def _cmp_hid(step: NodeStep, calls: list[SimdCall]) -> tuple[int, str]:
     want = {
         "lt": "v_cmp_lt_post",
@@ -1674,7 +1852,11 @@ def _compare_cv_name(step: NodeStep) -> str | None:
 
 
 def _compare_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
-    """Compare value: apply child `n*_val`, close via `v_cmp_*_post`."""
+    """Compare value: apply child `n*_val`, close via `v_cmp_*_post`.
+
+    `<=` / `>=` are `lt|eq` / `gt|eq`: rewrite `bit_or` first so grind does
+    not see both posts at once (F-072).
+    """
     lidx, ridx = (_node_idx(c) for c in step.child_idents[:2])
     hid, post = _cmp_hid(step, calls)
     left_valid, _ = _bool_tile_masks(lidx)
@@ -1692,13 +1874,55 @@ def _compare_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
             extra_posts.append(f"h{i}.1 k hk")
     extra = ", ".join(extra_posts)
     extra_part = f", {extra}" if extra else ""
-    bits_lets = [name for name in step.lets if name.endswith(("_cmp", "_lt", "_eq", "_gt"))]
-    bits_rw = ", ".join(
-        f"known.{name}.is, test_bit-bit_or _ _ k, test_bit-bit_and _ _ k"
-        for name in bits_lets
-        if not name.endswith(("_lt", "_eq", "_gt"))
+    or_lets = [name for name in step.lets if name.endswith("_cmp")]
+    part_lets = [
+        name
+        for name in step.lets
+        if name.endswith(("_lt", "_eq", "_gt"))
+    ]
+    or_rw = ", ".join(
+        f"known.{name}.is, test_bit-bit_or _ _ k"
+        for name in or_lets
     )
-    bits_part = f", {bits_rw}" if bits_rw else ""
+    part_rw = ", ".join(f"known.{name}.is" for name in part_lets)
+    bits_part = "".join(
+        p for p in (f", {or_rw}" if or_rw else "", f", {part_rw}" if part_rw else "")
+    )
+    cv_sym = f", sym known.{cv}.is" if cv else ""
+    close = (
+        f"h{hid}.1 k hk, lv, rv, nsk, nrn, hvL, hvR,\n"
+        f"          bit_at_eq _ k, tile_lane_z _ k, lit8 _ k hk{extra_part}{bits_part}"
+    )
+    composite = isinstance(step.expr, Compare) and step.expr.op in ("le", "ge")
+    if composite:
+        # Two-step: peel `bit_or` of lt/gt and eq, then apply each post.
+        return (
+            f"λ nover hvalid.\n"
+            f"        unfold {post} in\n"
+            f"        unfold v_cmp_eq_post in\n"
+            f"        unfold {step.ident}_over in\n"
+            f"        unfold {step.ident}_val in\n"
+            f"        unfold {step.ident}_null in\n"
+            f"        let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+            f"          λ h. nover (inl h) in\n"
+            f"        let cv_and : (test_bit {left_valid} k && test_bit {right_valid} k) ≡ true =\n"
+            f"          rw (sym (test_bit-bit_and {left_valid} {right_valid} k){cv_sym}) hvalid in\n"
+            f"        let hvL : test_bit {left_valid} k ≡ true =\n"
+            f"          grind_qf only (cv_and) in\n"
+            f"        let hvR : test_bit {right_valid} k ≡ true =\n"
+            f"          grind_qf only (cv_and) in\n"
+            f"        let nsk : {ln} ≡ false =\n"
+            f"          grind_qf only ({l_valid}, hvL) in\n"
+            f"        let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
+            f"          λ h. nover (inr (nsk, h)) in\n"
+            f"        let nrn : {rn} ≡ false =\n"
+            f"          grind_qf only ({r_valid}, hvR) in\n"
+            f"        let lv = {l_val} in\n"
+            f"        let rv = {r_val} in\n"
+            f"        unfold {step.ident}_val in\n"
+            f"        rw ({or_rw}) (\n"
+            f"          rw (sym (bit_at_eq _ k)) (grind_qf only ({close})))"
+        )
     return (
         f"λ nover hvalid.\n"
         f"        unfold {post} in\n"
@@ -1708,7 +1932,7 @@ def _compare_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
         f"        let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
         f"          λ h. nover (inl h) in\n"
         f"        let cv_and : (test_bit {left_valid} k && test_bit {right_valid} k) ≡ true =\n"
-        f"          rw (sym (test_bit-bit_and {left_valid} {right_valid} k){', sym ' + f'known.{cv}.is' if cv else ''}) hvalid in\n"
+        f"          rw (sym (test_bit-bit_and {left_valid} {right_valid} k){cv_sym}) hvalid in\n"
         f"        let hvL : test_bit {left_valid} k ≡ true =\n"
         f"          grind_qf only (cv_and) in\n"
         f"        let hvR : test_bit {right_valid} k ≡ true =\n"
@@ -1722,9 +1946,7 @@ def _compare_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
         f"        let lv = {l_val} in\n"
         f"        let rv = {r_val} in\n"
         f"        unfold {step.ident}_val in\n"
-        f"        rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
-        f"          h{hid}.1 k hk, lv, rv, nsk, nrn, hvL, hvR,\n"
-        f"          bit_at_eq _ k, tile_lane_z _ k, lit8 _ k hk{extra_part}{bits_part}))"
+        f"        rw (sym (bit_at_eq _ k)) (grind_qf only ({close}))"
     )
 
 
@@ -2946,10 +3168,10 @@ def generate_tile8_proof(
     only for the proofs-file import. It must not be copied onto this theorem's
     `unfolding` line or into per-node `grind only` — that re-opens every
     helper-root `eN_*` and recreates the eval_row expansion cliff.
-    `used_posts` is similarly recorded by lowering; each node already names
-    its own 1–2 `*_post` projections via `_node_hyps`.
+    `used_posts` is recorded by lowering and MUST appear on this theorem's
+    `unfolding` line (F-075: missing `v_cmp_eq_post` in compound queries).
     """
-    del used_posts, extra_unfold
+    del extra_unfold
     expr = project.outputs[0][1]
     calls = list(getattr(generate_eval_tile8, "last_calls", []))
     steps: list[NodeStep] = list(getattr(generate_eval_tile8, "last_steps", []))
@@ -2962,6 +3184,7 @@ def generate_tile8_proof(
     posts = " ".join(
         sorted(
             unfold_root
+            | set(used_posts or ())
             | {
                 "eval_tile8_post",
                 "tile_bit",
@@ -3039,9 +3262,7 @@ def generate_tile8_proof(
         elif isinstance(step.expr, (Not, IsNull, IsNotNull)):
             ovf_tactic = _unary_ovf_tactic(step, ovf_t)
         elif ovf_t == "0":
-            ovf_tactic = (
-                f"inr (zero-test_bit k, inr (λ o. grind_qf only (o)))"
-            )
+            ovf_tactic = _quiet_ovf_tactic(step, args)
         else:
             unfold_ovf = _unfold_local(ovf_posts + spec_over)
             ovf_tactic = f"{unfold_ovf}grind only ({ovf_hyps})"
@@ -3057,11 +3278,7 @@ def generate_tile8_proof(
             unfold_valid = ""
             val_tactic = _logic_val_tactic(step, calls, args)
             valid_tactic = _logic_valid_tactic(step, calls, args)
-        elif isinstance(step.expr, Compare) and not all(
-            _is_leaf_node(_node_idx(c)) for c in step.child_idents[:2]
-        ):
-            # Nested compare (`a < (b+1)`): apply child `n*_val` functions.
-            # Leaf-leaf CASE conditions (`a > 100`) still close by local grind.
+        elif isinstance(step.expr, Compare):
             unfold_val = ""
             unfold_valid = ""
             val_tactic = _compare_val_tactic(step, calls, args)
@@ -3071,14 +3288,12 @@ def generate_tile8_proof(
             unfold_valid = ""
             val_tactic = _not_val_tactic(step, calls, args)
             valid_tactic = _not_valid_tactic(step, calls, args)
-        elif (
-            isinstance(step.expr, Arith)
-            and step.child_idents
-            and not all(_is_leaf_node(_node_idx(c)) for c in step.child_idents[:2])
+        elif isinstance(step.expr, Arith) and step.child_idents and not all(
+            _is_leaf_node(_node_idx(c)) for c in step.child_idents[:2]
         ):
-            unfold_val = _unfold_local(val_posts + spec_val)
+            unfold_val = ""
             unfold_valid = ""
-            val_tactic = f"grind only ({val_hyps})"
+            val_tactic = _arith_val_tactic(step, calls, args)
             valid_tactic = _arith_valid_tactic(step, args)
         else:
             unfold_val = _unfold_local(val_posts + spec_val)
@@ -3202,7 +3417,22 @@ def generate_tile8_proof(
       inl hit ↦ inl ({int_hit})
     | inr miss ↦ inr ({close_unfold}grind only (miss, {close_hyps}))
     ]"""
-    return f"""bit_not8_law : (x k : ℕ) → x < 256 → k < 8 → test_bit (255 - x) k ≡ not (test_bit x k)
+    return f"""lt256_255 : 255 < 256
+lt256_255 = grind
+
+lt256_0 : 0 < 256
+lt256_0 = grind
+
+bit_and_lt256 : (x y : ℕ) → x < 256 → bit_and x y < 256
+bit_and_lt256 x y hx = grind
+
+bit_or_lt256 : (x y : ℕ) → x < 256 → y < 256 → bit_or x y < 256
+bit_or_lt256 x y hx hy = grind
+
+sub255_lt256 : (x : ℕ) → x < 256 → (255 - x) < 256
+sub255_lt256 x hx = grind
+
+bit_not8_law : (x k : ℕ) → x < 256 → k < 8 → test_bit (255 - x) k ≡ not (test_bit x k)
 bit_not8_law x k hx hk =
     rw (sym (bit_not_of_lt 8 x hx)) (simp (test_bit-bit_not) grind_qf)
 
@@ -3396,17 +3626,18 @@ def _emit(low: Lowering, node: TNode, gate: str) -> Tile:
 
 def _emit_column(low: Lowering, expr: Column) -> Tile:
     field = low.project.inputs[expr.index]
+    ident = col_ident(expr.index)
     if field.dtype is DataType.BOOL:
         return Tile(
             dtype=DataType.BOOL,
-            bits=f"{field.name}_bits",
-            valid=f"{field.name}_valid",
+            bits=f"{ident}_bits",
+            valid=f"{ident}_valid",
             ovf="0u8",
         )
     return Tile(
         dtype=field.dtype,
-        vals=field.name,
-        valid=f"{field.name}_valid",
+        vals=ident,
+        valid=f"{ident}_valid",
         ovf="0u8",
     )
 
@@ -3797,11 +4028,12 @@ def generate_simd_chunk_loop(project: Project, out_dtype: DataType) -> str:
 def _tile_lane_snapshots(project: Project) -> str:
     """Constant-index lane reads so proofs can name `tile_lane` of inputs."""
     lines: list[str] = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
         if field.dtype is DataType.BOOL:
             continue
+        ident = col_ident(index)
         for i in LANES:
-            lines.append(f"        let {field.name}_l{i} = {field.name}[{i}];")
+            lines.append(f"        let {ident}_l{i} = {ident}[{i}];")
     if not lines:
         return ""
     return "\n".join(lines) + "\n"
@@ -3818,10 +4050,11 @@ def _tile_out_snapshots(out_dtype: DataType) -> str:
 def _tile_overflow_mix(project: Project, out_dtype: DataType) -> str:
     """XOR snapshots on the overflow path so crate knowns keep the lanes."""
     parts: list[str] = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
         if field.dtype is DataType.BOOL:
             continue
-        parts.extend(f"{field.name}_l{i}" for i in LANES)
+        ident = col_ident(index)
+        parts.extend(f"{ident}_l{i}" for i in LANES)
     if out_dtype is not DataType.BOOL:
         parts.extend(f"out{i}" for i in LANES)
     if not parts:
@@ -3835,38 +4068,39 @@ def _tile_loads(project: Project) -> str:
     from rattle_spark.codegen import _load_call
 
     lines: list[str] = []
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         lines.append(
-            f"        prove! {{ {field.name}_valid + chunk < length bytes.now }};"
+            f"        prove! {{ {ident}_valid + chunk < length bytes.now }};"
         )
         lines.append(
-            f"        let {field.name}_vmask = read_byte(bytes, {field.name}_valid + chunk);"
+            f"        let {ident}_vmask = read_byte(bytes, {ident}_valid + chunk);"
         )
         if field.dtype is DataType.BOOL:
             bits_parts = []
             for i in LANES:
                 lines.append(
-                    f"        prove! {{ {field.name}_vals + chunk * 8 + {i} < length bytes.now }};"
+                    f"        prove! {{ {ident}_vals + chunk * 8 + {i} < length bytes.now }};"
                 )
                 lines.append(
-                    f"        let {field.name}_b{i} = load_bool(bytes, {field.name}_vals + chunk * 8 + {i});"
+                    f"        let {ident}_b{i} = load_bool(bytes, {ident}_vals + chunk * 8 + {i});"
                 )
                 bits_parts.append(
-                    f"(if {field.name}_b{i} {{ {1 << i}u8 }} else {{ 0u8 }})"
+                    f"(if {ident}_b{i} {{ {1 << i}u8 }} else {{ 0u8 }})"
                 )
             lines.append(
-                f"        let {field.name}_bits = " + " | ".join(bits_parts) + ";"
+                f"        let {ident}_bits = " + " | ".join(bits_parts) + ";"
             )
             continue
         ty = "i32" if field.dtype is DataType.INT32 else "i64"
         width = 4 if field.dtype is DataType.INT32 else 8
-        lines.append(f"        let mut {field.name}: [{ty}; 8] = [0; 8];")
+        lines.append(f"        let mut {ident}: [{ty}; 8] = [0; 8];")
         for i in LANES:
             lines.append(
-                f"        prove! {{ {field.name}_vals + (chunk * 8 + {i}) * {width} + {width} ≤ length bytes.now }};"
+                f"        prove! {{ {ident}_vals + (chunk * 8 + {i}) * {width} + {width} ≤ length bytes.now }};"
             )
-            load = _load_call(field.dtype, field.name, f"(chunk * 8 + {i})")
-            lines.append(f"        {field.name}[{i}] = {load};")
+            load = _load_call(field.dtype, ident, f"(chunk * 8 + {i})")
+            lines.append(f"        {ident}[{i}] = {load};")
     return "\n".join(lines)
 
 
@@ -3874,13 +4108,14 @@ def _tile_call_args(project: Project, out_dtype: DataType) -> str:
     parts: list[str] = []
     if out_dtype is not DataType.BOOL:
         parts.append("&mut out_vals")
-    for field in project.inputs:
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
         if field.dtype is DataType.BOOL:
-            parts.append(f"{field.name}_bits")
-            parts.append(f"{field.name}_vmask")
+            parts.append(f"{ident}_bits")
+            parts.append(f"{ident}_vmask")
         else:
-            parts.append(f"&{field.name}")
-            parts.append(f"{field.name}_vmask")
+            parts.append(f"&{ident}")
+            parts.append(f"{ident}_vmask")
     return ", ".join(parts)
 
 

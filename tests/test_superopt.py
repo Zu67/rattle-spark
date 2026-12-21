@@ -87,7 +87,7 @@ class SuperoptVariantTests(unittest.TestCase):
         self.assertNotIn("nchunks", baseline)
         self.assertIn("nchunks", chunked)
         self.assertIn("0xFFu8", chunked)
-        self.assertIn("let a_null = false;", chunked)
+        self.assertIn("let in_0_null = false;", chunked)
         self.assertIn("chunk * 8 + 0usize", hybrid)
         self.assertIn("checked_add", branchless)
 
@@ -117,8 +117,8 @@ class SuperoptVariantTests(unittest.TestCase):
         source = generate_program(optimize(pre).project, spec_project=pre)
         mutated = mutate_skip_null_check(source)
         self.assertNotEqual(source, mutated)
-        self.assertIn("let a_null = false;", mutated)
-        self.assertIn("let a_null = !bit_is_set", source)
+        self.assertIn("let in_0_null = false;", mutated)
+        self.assertIn("let in_0_null = !bit_is_set", source)
 
     def test_seeded_batches_are_deterministic(self):
         a1, b1 = periodic_columns(64)

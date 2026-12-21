@@ -35,6 +35,7 @@ from rattle_spark.boundary import (
     describe_artifact,
 )
 from rattle_spark.evaluate import eval_project
+from rattle_spark.idents import col_ident
 from rattle_spark.ir import Project
 from rattle_spark.types import DataType, OverflowError_, SqlValue
 
@@ -296,9 +297,10 @@ def _zero_offset_array(column: Any) -> Any:
 def make_batch_type(project: Project) -> type[ctypes.Structure]:
     out_dtype = project.outputs[0][1].dtype
     fields: list[tuple[str, Any]] = [("nrows", ctypes.c_uint32)]
-    for field in project.inputs:
-        fields.append((f"{field.name}_valid", ctypes.POINTER(ctypes.c_uint8)))
-        fields.append((f"{field.name}_values", ctypes.POINTER(_ctype(field.dtype))))
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        fields.append((f"{ident}_valid", ctypes.POINTER(ctypes.c_uint8)))
+        fields.append((f"{ident}_values", ctypes.POINTER(_ctype(field.dtype))))
     fields.append(("out_valid", ctypes.POINTER(ctypes.c_uint8)))
     fields.append(("out_values", ctypes.POINTER(_ctype(out_dtype))))
     return type("RattleBatch", (ctypes.Structure,), {"_fields_": fields})
@@ -476,11 +478,14 @@ class ArrowHarness:
         keep: list[Any] = [valid_bufs, value_bufs, out_valid, out_values]
         batch = self.batch_type()
         batch.nrows = nrows
-        for field, valid, values in zip(self.project.inputs, valid_bufs, value_bufs):
+        for index, (field, valid, values) in enumerate(
+            zip(self.project.inputs, valid_bufs, value_bufs)
+        ):
+            ident = col_ident(index)
             valid_arr = (ctypes.c_uint8 * max(len(valid), 1)).from_buffer(valid)
             keep.append(valid_arr)
-            setattr(batch, f"{field.name}_valid", ctypes.cast(valid_arr, ctypes.POINTER(ctypes.c_uint8)))
-            setattr(batch, f"{field.name}_values", ctypes.cast(values, ctypes.POINTER(_ctype(field.dtype))))
+            setattr(batch, f"{ident}_valid", ctypes.cast(valid_arr, ctypes.POINTER(ctypes.c_uint8)))
+            setattr(batch, f"{ident}_values", ctypes.cast(values, ctypes.POINTER(_ctype(field.dtype))))
         batch.out_valid = out_valid.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
         batch.out_values = out_values.ctypes.data_as(ctypes.POINTER(_ctype(self.out_dtype)))
         keep.append(batch)
@@ -530,11 +535,14 @@ class ArrowHarness:
         keep: list[Any] = [valid_bufs, value_bufs, out_valid, out_values]
         batch = self.batch_type()
         batch.nrows = nrows
-        for field, valid, values in zip(self.project.inputs, valid_bufs, value_bufs):
-            setattr(batch, f"{field.name}_valid", valid.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)))
+        for index, (field, valid, values) in enumerate(
+            zip(self.project.inputs, valid_bufs, value_bufs)
+        ):
+            ident = col_ident(index)
+            setattr(batch, f"{ident}_valid", valid.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)))
             setattr(
                 batch,
-                f"{field.name}_values",
+                f"{ident}_values",
                 values.ctypes.data_as(ctypes.POINTER(_ctype(field.dtype))),
             )
         batch.out_valid = out_valid.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
@@ -558,7 +566,8 @@ class ArrowHarness:
         keep_alive: list[Any] = []
         batch = self.batch_type()
         batch.nrows = nrows
-        for field in self.project.inputs:
+        for index, field in enumerate(self.project.inputs):
+            ident = col_ident(index)
             column = _zero_offset_array(table.column(field.name))
             keep_alive.append(column)
             expected = _expected_arrow_type(field.dtype)
@@ -586,8 +595,8 @@ class ArrowHarness:
                 _require_buffer(f"{field.name} values", data, nrows * itemsize, itemsize)
                 keep_alive.append(data)
                 value_ptr = ctypes.cast(data.address, ctypes.POINTER(_ctype(field.dtype)))
-            setattr(batch, f"{field.name}_valid", valid_ptr)
-            setattr(batch, f"{field.name}_values", value_ptr)
+            setattr(batch, f"{ident}_valid", valid_ptr)
+            setattr(batch, f"{ident}_values", value_ptr)
         out_valid, out_values = _allocate_output(self.out_dtype, nrows)
         keep_alive.extend([out_valid, out_values, batch])
         batch.out_valid = out_valid.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))

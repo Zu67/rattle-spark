@@ -42,6 +42,7 @@ from rattle_spark.simd_lowering import (
     generate_tile8_spec,
     uses_simd,
 )
+from rattle_spark.idents import col_ident
 from rattle_spark.types import DataType, OverflowMode
 from rattle_spark.variants import DEFAULT_VARIANT, KernelVariant
 
@@ -555,9 +556,10 @@ class _Params:
         self.fields = project.inputs
         names = []
         types = []
-        for field in project.inputs:
-            names.append(f"{field.name}_null")
-            names.append(f"{field.name}_val")
+        for index, field in enumerate(project.inputs):
+            ident = col_ident(index)
+            names.append(f"{ident}_null")
+            names.append(f"{ident}_val")
             types.append("Bool")
             types.append("Bool" if field.dtype is DataType.BOOL else "ℤ")
         self.names = " ".join(names)
@@ -583,9 +585,9 @@ class _Spec:
         val_ty = "Bool" if expr.dtype is DataType.BOOL else "ℤ"
 
         if isinstance(expr, Column):
-            field = self.params.fields[expr.index]
-            self._abbrev(f"{ident}_null", tys, "Bool", binders, f"{field.name}_null")
-            self._abbrev(f"{ident}_val", tys, val_ty, binders, f"{field.name}_val")
+            col = col_ident(expr.index)
+            self._abbrev(f"{ident}_null", tys, "Bool", binders, f"{col}_null")
+            self._abbrev(f"{ident}_val", tys, val_ty, binders, f"{col}_val")
             self._abbrev(f"{ident}_over", tys, "Type 0", binders, "⊥")
         elif isinstance(expr, Literal):
             self._abbrev(f"{ident}_null", tys, "Bool", binders, "true" if expr.value is None else "false")
@@ -832,11 +834,30 @@ class _Spec:
         # in size independent of IR depth (unfold `eval_tile8_post`, not `e0_*`).
         if name in ("e0_null", "e0_val", "e0_over"):
             return True
+        # F-075: nested `⊎` overflow types must not auto-unfold in SIMD
+        # `n*_ovf` annotations (AnTT 64-deep type-nesting cliff). eval_row
+        # still opens the 5-op cone via `unfolding_names`.
+        if name.endswith("_over"):
+            return True
         for index in self.plan.helper_indices:
             ident = self.plan.ident(index)
             if name in (f"{ident}_null", f"{ident}_val", f"{ident}_over"):
                 return True
         return False
+
+
+def _bool_and_tree(terms: list[str]) -> str:
+    """Balanced `&&` tree so AnTT type nesting stays O(log N) (F-074)."""
+    if not terms:
+        return "true"
+    if len(terms) == 1:
+        return terms[0]
+    mid = (len(terms) + 1) // 2
+    left = _bool_and_tree(terms[:mid])
+    right = _bool_and_tree(terms[mid:])
+    if len(terms) == 2:
+        return f"{left} && {right}"
+    return f"({left}) && ({right})"
 
 
 def _params(project: Project) -> _Params:
@@ -977,11 +998,20 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         f"row_val bytes row = {val_name} {args}",
         "",
         "abbrev pub header_ok : List ℕ → Bool",
-        "header_ok bytes = leb 12 (length bytes) && eqb (byte_at bytes 0) 82 && eqb (byte_at bytes 1) 83 && eqb (byte_at bytes 2) 75 && eqb (byte_at bytes 3) 49 && eqb (le32 bytes 8) "
-        + str(len(project.inputs)),
+        "header_ok bytes = "
+        + _bool_and_tree(
+            [
+                "leb 12 (length bytes)",
+                "eqb (byte_at bytes 0) 82",
+                "eqb (byte_at bytes 1) 83",
+                "eqb (byte_at bytes 2) 75",
+                "eqb (byte_at bytes 3) 49",
+                "eqb (le32 bytes 8) " + str(len(project.inputs)),
+            ]
+        ),
         "",
         "abbrev pub well_formed : List ℕ → Bool",
-        "well_formed bytes = header_ok bytes" + "".join(f" && {name}" for name in col_ok),
+        "well_formed bytes = " + _bool_and_tree(["header_ok bytes", *col_ok]),
         "",
         "abbrev pub some_overflow : List ℕ → Type 0",
         "some_overflow bytes = (row : ℕ) × (ltb row (nrows_of bytes) ≡ true) × row_over bytes row",

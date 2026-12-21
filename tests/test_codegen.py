@@ -117,16 +117,16 @@ class CodegenTests(unittest.TestCase):
         )
         source = generate_program(project)
         specs = generate_specs(project)
-        self.assertIn("ensures { specs.agrees result a_null a_val b_null b_val }", source)
+        self.assertIn("ensures { specs.agrees result in_0_null in_0_val in_1_null in_1_val }", source)
         self.assertIn("ensures { specs.batch_agrees result bytes.now }", source)
         self.assertIn("fn run_batch(bytes: &[u8])", source)
         self.assertIn("artifact: static-pie", source)
         self.assertNotIn("rattle_run_buffers", source)
         self.assertIn("unfoldable pub e0_null", specs)
         self.assertIn("unfoldable pub e0_over", specs)
-        self.assertIn("(e0_over a_null a_val b_null b_val) → (result ≡ Err 1)", specs)
-        self.assertIn("¬ e0_over a_null a_val b_null b_val", specs)
-        self.assertIn("result ≡ Ok (e0_null a_null a_val b_null b_val, e0_val a_null a_val b_null b_val)", specs)
+        self.assertIn("(e0_over in_0_null in_0_val in_1_null in_1_val) → (result ≡ Err 1)", specs)
+        self.assertIn("¬ e0_over in_0_null in_0_val in_1_null in_1_val", specs)
+        self.assertIn("result ≡ Ok (e0_null in_0_null in_0_val in_1_null in_1_val, e0_val in_0_null in_0_val in_1_null in_1_val)", specs)
         self.assertIn("batch_agrees result bytes =", specs)
         self.assertIn("(well_formed bytes ≡ false) → (result ≡ Err 4)", specs)
         self.assertNotIn("result ≤", specs)
@@ -155,7 +155,7 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("get_unchecked_mut", source)
         # NULL AND NULL is NULL, and NULL AND FALSE is FALSE.
         self.assertIn(
-            "cond (e2_null a_null a_val b_null b_val) true (cond (e2_val a_null a_val b_null b_val) (cond (e1_null a_null a_val b_null b_val) true false) false)",
+            "cond (e2_null in_0_null in_0_val in_1_null in_1_val) true (cond (e2_val in_0_null in_0_val in_1_null in_1_val) (cond (e1_null in_0_null in_0_val in_1_null in_1_val) true false) false)",
             specs,
         )
 
