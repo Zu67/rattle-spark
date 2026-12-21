@@ -130,7 +130,27 @@ class F071LiteralCompoundTests(unittest.TestCase):
         for pre in (compound_plus_literal(), literal_plus_compound()):
             proofs = _simd_proofs(pre)
             tile = proofs.split("pub eval_tile8-returns", 1)[1]
-            self.assertIn("lit8 _ k hk", tile, pre.canonical()[:80])
+            self.assertIn("lit8 (pos 1) k hk", tile, pre.canonical()[:80])
+            self.assertNotIn("lit8 _ k hk", tile, pre.canonical()[:80])
+
+    def test_val_grind_does_not_dump_both_widths(self):
+        for pre in (
+            compound_plus_literal(),
+            ge_then_nested_arith(),
+            n_col_sum(8),
+            deep_compound_20(),
+        ):
+            tile = _simd_proofs(pre).split("pub eval_tile8-returns", 1)[1]
+            self.assertNotIn(
+                "wrapped_fits32, wrapped_fits64", tile, pre.canonical()[:80]
+            )
+            self.assertNotIn("fits32_yes, fits64_yes", tile, pre.canonical()[:80])
+            self.assertNotIn(
+                "zero-test_bit, test_bit-bit_and _ _ k, wrapped_fits32",
+                tile,
+                pre.canonical()[:80],
+            )
+            self.assertNotIn("zero_lane, fits32_yes, fits64_yes", tile)
 
     def test_reference_eval_matches_plus_one(self):
         pre = compound_plus_literal()
@@ -149,6 +169,14 @@ class F072CompareTileTests(unittest.TestCase):
         self.assertIn("unfold v_cmp_eq_post", ge)
         self.assertIn("v_cmp_gt_post", ge)
         self.assertIn("v_cmp_lt_post", le)
+        # F-072: `bit_or` + both `v_cmp_*` posts live inside `grind_qf only`.
+        self.assertIn("test_bit-bit_or _ _ k", le)
+        self.assertRegex(
+            le,
+            r"grind_qf only \([\s\S]*?h\d+\.1 k hk[\s\S]*?test_bit-bit_or _ _ k",
+        )
+        self.assertIn("known.s", le)
+        self.assertIn("_cmp.is", le)
 
     def test_ge_reference_eval(self):
         pre = ge_then_nested_arith()
@@ -164,6 +192,8 @@ class F073CaseNestedArithTests(unittest.TestCase):
         tile = proofs.split("pub eval_tile8-returns", 1)[1]
         self.assertRegex(tile, r"unfold e\d+_over")
         self.assertNotIn("λ o. grind_qf only (o)", tile)
+        self.assertNotIn("absurd (grind_qf only (na, zero-test_bit k))", tile)
+        self.assertIn("o, na, zero-test_bit k", tile)
 
     def test_ansi_nolit_uses_child_val_apps(self):
         pre = case_nested_arith_nolit()
@@ -200,6 +230,21 @@ class F074WellFormedTreeTests(unittest.TestCase):
         self.assertIn("let c7_ok_prf : c7_ok known.args.bytes.now ≡ true", init)
         self.assertIn("and_true", init)
         self.assertNotRegex(init, r"let formed : well_formed[^\n]+ = grind in")
+        self.assertIn("known.if-len-lt12.is", init)
+        self.assertNotIn("known.if-bytes.len-lt12.is", init)
+        self.assertIn("known.if-ncols-ne8.is", init)
+        self.assertNotIn("known.if-ncols-ne-8.is", init)
+        self.assertIn("known.if-read_byte-ne82.is", init)
+        self.assertIn("known.if-read_byte-ne83.is", init)
+        self.assertIn("known.if-read_byte-ne75.is", init)
+        self.assertIn("known.if-read_byte-ne49.is", init)
+        self.assertIn("known.if-not-len.is", init)
+        self.assertNotIn("known.if-not-12usize", init)
+        self.assertIn("known.if-in_0_end-len.is", init)
+        self.assertNotIn("known.if-in_0_end-gt-bytes.len", init)
+        self.assertIn("known.if-read_byte-ne1.is", init)
+        self.assertIn("known.if-read_byte-ne1-2.is", init)
+        self.assertNotIn("known.if-read_byte-ne-1u8", init)
 
     def test_eight_column_reference_eval(self):
         pre = n_col_sum(8)
@@ -261,8 +306,22 @@ class F078BoolSimdGlueTests(unittest.TestCase):
                 r"tile_bit known\.in_\d+_bits \d",
                 pre.canonical()[:80],
             )
+            self.assertIn("load_bool-in_0_b0", proofs, pre.canonical()[:80])
+            self.assertIn("load_bool-in_0_b7", proofs, pre.canonical()[:80])
+            self.assertNotIn("known.load_bool-in_0.ensures", proofs)
+            self.assertNotIn("known.load_bool-in_0.result", proofs)
+            self.assertNotIn("known.args.in_0_valid.range", proofs)
+            self.assertNotIn("known.args.in_0_bits.range", proofs)
             self.assertTrue(can_lower_project(pre), pre.canonical()[:80])
             self.assertTrue(uses_simd(pre, SIMD_VARIANT), pre.canonical()[:80])
+
+    def test_bool_arg_range_is_ranges_args_not_dot_range(self):
+        for pre in (bool_and(), bool_or(), bool_and_gt_zero()):
+            proofs = _simd_proofs(pre)
+            self.assertIn(
+                "known.ranges.args.in_0_valid", proofs, pre.canonical()[:80]
+            )
+            self.assertNotIn("known.args.in_0_valid.range", proofs)
 
     def test_bool_reference_eval(self):
         self.assertEqual(eval_project(bool_and(), [(True, True)]), [[True]])
@@ -294,6 +353,18 @@ class F079IsNullSimdDepTests(unittest.TestCase):
             self.assertTrue(needs_simd_lib(src, proofs), pre.canonical()[:80])
             self.assertTrue(can_lower_project(pre), pre.canonical()[:80])
             self.assertTrue(uses_simd(pre, SIMD_VARIANT), pre.canonical()[:80])
+
+    def test_isnull_val_uses_bit_not8_not_wrapped_fits(self):
+        proofs = _simd_proofs(select_is_null())
+        tile = proofs.split("pub eval_tile8-returns", 1)[1]
+        self.assertIn("bit_not8_law", tile)
+        self.assertIn("_isnull.is", tile)
+        self.assertNotIn("wrapped_fits32", tile)
+        self.assertNotIn("wrapped_fits64", tile)
+        self.assertNotIn("fits32_yes", tile)
+        self.assertNotIn("zero_lane", tile)
+        self.assertIn("known.if-len-lt12.is", proofs)
+        self.assertNotIn("known.if-bytes.len-lt12.is", proofs)
 
     def test_isnull_reference_eval(self):
         self.assertEqual(eval_project(select_is_null(), [(None,)]), [[True]])

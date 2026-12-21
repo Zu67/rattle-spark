@@ -424,6 +424,8 @@ def _place_lemmas(project: Project) -> str:
 
 def _tile_load_ensures(field, ident: str, lane: int) -> str:
     load = LOAD_FOR[field.dtype]
+    if field.dtype is DataType.BOOL:
+        return f"known.{load}-{ident}_b{lane}.ensures.value"
     if lane == 0:
         return f"known.{load}-{ident}.ensures.value"
     return f"known.{load}-{ident}-{lane + 1}.ensures.value"
@@ -431,6 +433,8 @@ def _tile_load_ensures(field, ident: str, lane: int) -> str:
 
 def _tile_load_result(field, ident: str, lane: int) -> str:
     load = LOAD_FOR[field.dtype]
+    if field.dtype is DataType.BOOL:
+        return f"known.{load}-{ident}_b{lane}.result"
     if lane == 0:
         return f"known.{load}-{ident}.result"
     return f"known.{load}-{ident}-{lane + 1}.result"
@@ -1114,7 +1118,8 @@ def _and_true_lets(parts: list[tuple[str, str]], name: str, indent: str = "  ") 
 def _type_code_if_hyp(fields, index: int) -> str:
     code = TYPE_CODE_FOR[fields[index].dtype]
     prior = sum(1 for field in fields[:index] if TYPE_CODE_FOR[field.dtype] == code)
-    base = f"known.if-read_byte-ne-{code}u8"
+    # Crate drops the `u8` suffix and the hyphen after `ne`: `if-read_byte-ne1`.
+    base = f"known.if-read_byte-ne{code}"
     return base if prior == 0 else f"{base}-{prior + 1}"
 
 
@@ -1129,15 +1134,15 @@ def _col_ok_hyps(project: Project, index: int) -> str:
         "known.vlen.is",
         "counted",
         f"{rb}.ensures.value",
-        f"known.if-{ident}_end-gt-bytes.len.is",
+        f"known.if-{ident}_end-len.is",
         f"{_type_code_if_hyp(project.inputs, index)}.is",
     ]
     if index == 0:
-        hyps.append("known.if-not-12usize-lt-bytes.len.is")
+        hyps.append("known.if-not-len.is")
     else:
         prev = col_ident(index - 1)
         hyps.append(f"known.{prev}_end.is")
-        hyps.append(f"known.if-not-{prev}_end-lt-bytes.len.is")
+        hyps.append(f"known.if-not-{prev}_end-len.is")
     return ", ".join(hyps)
 
 
@@ -1146,16 +1151,20 @@ def _formed_init_lets(project: Project, indent: str = "  ") -> str:
     n = len(project.inputs)
     hdr_hyps = ", ".join(
         [
-            "known.if-bytes.len-lt12.is",
+            "known.if-len-lt12.is",
             "known.read_byte.ensures.value",
             "known.read_byte-2.ensures.value",
             "known.read_byte-3.ensures.value",
             "known.read_byte-4.ensures.value",
+            "known.if-read_byte-ne82.is",
+            "known.if-read_byte-ne83.is",
+            "known.if-read_byte-ne75.is",
+            "known.if-read_byte-ne49.is",
             "known.nrows.is",
             "known.read_u32.ensures.value",
             "known.ncols.is",
             "known.read_u32-2.ensures.value",
-            f"known.if-ncols-ne-{n}.is",
+            f"known.if-ncols-ne{n}.is",
         ]
     )
     lines = [
