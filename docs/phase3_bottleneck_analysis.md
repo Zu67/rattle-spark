@@ -197,3 +197,93 @@ Compare JSON fields:
 - `c_o3_native.fileio_median_s` — same RSK1/RSO1 contract, unverified C
 
 Do not copy `.so` medians into the verified columns.
+
+
+## Live box results: rattle verdict -O3 verified static-PIE (shared 8-core box)
+
+Environment: pinned Rattle 3237c1496, Python 3.12, live PySpark 4.0.1 (ANSI), medians of 5 repeats after 1 warmup. Every timed PIE is a rattle verdict -O3 static-PIE checked by require_verified_pie (a .so is refused). Only the persistent FIFO --worker and the one-shot file mode are timed. All numbers below come from the committed code (stream path removed), outputs /tmp/phase3-final-100k and /tmp/phase3-final-1m.
+
+**Output validation (F-090).** Outside the timed region, every C, one-shot and worker output (including warmups) is fully decoded and compared with live PySpark 4.0.1 ANSI, which is cross-checked against the Python ANSI evaluator. The comparison covers status, row count, type, validity and non-null values, plus 7/8/9-row tail batches. Each query/size recorded "live PySpark (ANSI) cross-checked with Python ANSI evaluator", with 42 checked outputs per query/size and tails 7/8/9 ok. Worker replies must be a complete RSO1 for the request (exact length, header, full decode). Exit 10 is accepted only when the reference also overflows. Negative controls are in tests/test_phase3_bench.py: header-only RSO1, stale same-size output, flipped validity bit, and unexpected nonzero exit including exit 10.
+
+### Timings (ms) with separate build phases (seconds)
+
+| rows | query | variant | cold theorem (s) | formal verdict (s) | cached one-shot PIE | cached FIFO --worker PIE | C -O3 -march=native file-I/O | C kernel-only, in-process (unproved .so, not a verified timing) |
+|---|---|---|---|---|---|---|---|---|
+| 100k | a + b | A | 3.491 | 3.115 | 1.715 | 0.982 | 1.888 | 0.1381 |
+| 100k | a + b | E | 5.229 | 3.635 | 1.873 | 1.220 | 1.888 | 0.1381 |
+| 100k | a * b + c | A | 3.013 | 2.892 | 2.101 | 1.732 | 2.359 | 0.1962 |
+| 100k | a * b + c | E | 6.661 | 3.418 | 2.793 | 2.083 | 2.359 | 0.1962 |
+| 100k | CASE a>100 | A | 3.560 | 3.457 | 1.850 | 1.118 | 2.001 | 0.2092 |
+| 100k | CASE a>100 | E | 5.078 | 3.362 | 1.942 | 1.450 | 2.001 | 0.2092 |
+| 100k | five-col CASE | A | 3.260 | 2.955 | 2.159 | 2.109 | 3.225 | 0.3811 |
+| 100k | five-col CASE | E | 10.006 | 3.478 | 2.482 | 2.911 | 3.225 | 0.3811 |
+| 1M | a + b | A | 3.090 | 3.877 | 12.740 | 9.323 | 15.260 | 1.0857 |
+| 1M | a + b | E | 5.705 | 3.183 | 12.977 | 11.311 | 15.260 | 1.0857 |
+| 1M | a * b + c | A | 3.372 | 4.947 | 18.937 | 17.516 | 13.714 | 2.0204 |
+| 1M | a * b + c | E | 6.543 | 3.490 | 24.290 | 19.961 | 13.714 | 2.0204 |
+| 1M | CASE a>100 | A | 4.139 | 4.773 | 19.363 | 11.037 | 13.800 | 2.1754 |
+| 1M | CASE a>100 | E | 6.199 | 4.606 | 17.067 | 13.540 | 13.800 | 2.1754 |
+| 1M | five-col CASE | A | 3.844 | 3.845 | 26.513 | 29.173 | 28.143 | 5.7618 |
+| 1M | five-col CASE | E | 11.222 | 4.294 | 29.982 | 34.440 | 28.143 | 5.7618 |
+
+Boundary notes:
+- One-shot = fork/exec + file read + run_batch + file write.
+- FIFO worker = two FIFO open/read/close round trips + run_batch.
+- C file-I/O = the same process + file boundary as one-shot.
+- The C kernel-only column times the unproved C .so through ctypes on already-decoded buffers. It is **not** a verified-executable timing. It shows that most of the file-I/O time is process and I/O overhead. At 1M rows the five-col kernel-only median (5.76 ms, min 5.01 ms) was noisy; the earlier measurement was 3.88 ms.
+- The box load average was 6-7 during these runs, so small differences are noise.
+- No demo.py Spark toArrow vs unproved .so ratio appears in any table here or in benchmarks/phase3_verified_bench.py (F-090(d)).
+
+### Real verdict-PIE objdump -dC --no-show-raw-insn of kernel::run_batch
+
+| query | variant | run_batch present | instructions (excl. trailing int3 padding) | calls | rattle_simd_lib calls | stack operands ((%rsp)/(%rbp)) |
+|---|---|---|---|---|---|---|
+| a + b | A | yes | 445 | 9 | 0 | 87 |
+| a + b | E | yes | 551 | 10 | 2 (v_add_i32_checked, v_select_i32) | 164 |
+| a * b + c | A | yes | 343 | 9 | 0 | 80 |
+| a * b + c | E | yes | 550 | 11 | 3 | 228 |
+| CASE a>100 | A | yes | 314 | 9 | 0 | 60 |
+| CASE a>100 | E | yes | 554 | 14 | 6 | 243 |
+| five-col CASE | A | yes | 485 | 9 | 0 | 135 |
+| five-col CASE | E | yes | 852 | 16 | 8 | 395 |
+
+The int3 bytes after run_batch are alignment padding, not traps. Variant A's calls are allocator/zero-fill/resize calls only.
+
+## Structural and negative findings
+
+### 1. asm fn is not inlined by Rattle 3237c1496
+
+compiler/proving/prover/src/link/stubs.rt says: "Puts a stub in the place of each asm fn's reference. The stub calls the machine code, which has an id of its own and no MIR."
+
+In the real verdict PIE, run_batch contains no packed arithmetic. Each primitive is "call rattle_simd_lib::v_*", and the stub does "jmp rattle_simd_lib::v_*::asm-code". For example, v_add_i32_checked::asm-code is vmovups, vmovups, vpaddd, vmovups, overflow check, vzeroupper, ret. Each call is preceded by vzeroupper.
+
+Around each call, the 8-lane tiles are zero-initialized on the stack and filled and written back with scalar movs (stack tile gather/scatter). For a + b E this gives 164 stack operands, against 87 for scalar A.
+
+Result: verified SIMD Variant E trails verified scalar Variant A in FIFO --worker mode on 8/8 query/size comparisons, and in one-shot mode on 7/8 (1M CASE a>100 is the exception: E 17.067 ms vs A 19.363 ms).
+
+Two proof-preserving attempts to cut tile zero-init failed rattle verdict -O3:
+- Declaring input tiles without "= [0; 8]" failed with "this variable may not have been assigned".
+- Building tiles as array literals failed with "record ... has no field load_i32-in_0", because the proof labels changed.
+
+Inlining the primitives would need a Rattle compiler change.
+
+### 2. Zero-copy mmap is rejected by the theorem prover
+
+Declaring an unused "unsafe extern" C mmap prototype passed rattle verdict -O3. Calling it from main failed the theorem step: "a proved function uses kernel::mmap, which is foreign and unsafe". Rattle's standard library has no mmap. A plain extern "C" block is also rejected ("must be unsafe"). So a zero-copy /dev/shm boundary is not available under verdict.
+
+### 3. Length-prefixed stdin/stdout --stream worker: proved, correct, slower, removed
+
+A --stream mode (8-byte little-endian length prefix on stdin/stdout, reusable input buffer, no per-batch open/close) passed rattle verdict -O3. Its outputs matched the one-shot output byte-for-byte and passed the F-090 checks. It was slower than the persistent FIFO --worker on every query, variant and size measured (prototype build, medians in ms):
+
+| rows | query | A FIFO | A stream | E FIFO | E stream |
+|---|---|---|---|---|---|
+| 100k | a + b | 0.876 | 1.305 | 1.037 | 1.298 |
+| 100k | a * b + c | 1.260 | 1.583 | 1.884 | 2.074 |
+| 100k | CASE a>100 | 0.846 | 1.204 | 1.297 | 1.513 |
+| 100k | five-col CASE | 2.124 | 2.472 | 2.285 | 2.956 |
+| 1M | a + b | 9.626 | 13.678 | 11.246 | 13.947 |
+| 1M | a * b + c | 17.324 | 17.898 | 18.682 | 19.744 |
+| 1M | CASE a>100 | 11.086 | 13.007 | 13.727 | 19.578 |
+| 1M | five-col CASE | 25.323 | 33.092 | 28.658 | 28.875 |
+
+It was removed from codegen, the host harness and the benchmark. It is kept here only as a documented negative result. The persistent FIFO --worker remains the verified execution boundary.

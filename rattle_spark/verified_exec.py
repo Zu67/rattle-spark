@@ -142,6 +142,9 @@ def run_oneshot(
     try:
         src = root / "in.rsk1"
         dst = root / "out.rso1"
+        # F-090: never let an earlier run's output stand in for this one.
+        if dst.exists():
+            dst.unlink()
         src.write_bytes(payload)
         started = time.perf_counter()
         proc = subprocess.run(
@@ -247,11 +250,18 @@ class VerifiedWorker:
         t1 = time.perf_counter()
         encoded = b"".join(chunks)
         decode_started = time.perf_counter()
-        if len(encoded) < 4 or encoded[:4] != b"RSO1":
+        # F-090: a reply is accepted only if it is a complete, well-formed RSO1
+        # for this request (exact length, header, full decode). A header-only
+        # or truncated reply is rejected here; semantic equality against the
+        # independent reference is checked by the harness outside timing.
+        try:
+            validate_rso1_reply(payload, encoded)
+        except ReplyValidationError as exc:
             raise RuntimeError(
-                f"verified worker returned non-RSO1 ({len(encoded)} bytes, "
-                f"head={encoded[:16]!r}, worker_alive={self.proc.poll() is None})"
-            )
+                f"verified worker returned an invalid RSO1 reply: {exc} "
+                f"({len(encoded)} bytes, head={encoded[:16]!r}, "
+                f"worker_alive={self.proc.poll() is None})"
+            ) from exc
         decode_s = time.perf_counter() - decode_started
         return encoded, WorkerTimes(
             wall_s=t1 - t0,
@@ -284,3 +294,51 @@ class VerifiedWorker:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+class ReplyValidationError(ValueError):
+    """A worker/one-shot reply is not a complete RSO1 batch for its request."""
+
+
+_WIDTH = {1: 4, 2: 8, 3: 1}
+
+
+def request_nrows(payload: bytes) -> int:
+    if len(payload) < 12 or payload[:4] != b"RSK1":
+        raise ReplyValidationError("request is not RSK1")
+    return int.from_bytes(payload[4:8], "little")
+
+
+def validate_rso1_reply(request: bytes, reply: bytes) -> dict:
+    """Structurally validate a complete RSO1 reply for the request.
+
+    Checks magic, status, and the exact byte length implied by the request
+    row count and the output type, then fully decodes validity + values.
+    """
+    nrows = request_nrows(request)
+    if len(reply) < 12 or reply[:4] != b"RSO1":
+        raise ReplyValidationError(f"missing RSO1 header ({len(reply)} bytes)")
+    status = int.from_bytes(reply[4:8], "little")
+    out_rows = int.from_bytes(reply[8:12], "little")
+    if status == 1:
+        if len(reply) != 12 or out_rows != 0:
+            raise ReplyValidationError("malformed overflow reply")
+        return {"status": 1, "nrows": 0, "overflow": True}
+    if status != 0:
+        raise ReplyValidationError(f"unknown RSO1 status {status}")
+    if out_rows != nrows:
+        raise ReplyValidationError(f"row count {out_rows} != request {nrows}")
+    if len(reply) < 13:
+        raise ReplyValidationError("truncated RSO1: no output type byte")
+    width = _WIDTH.get(reply[12])
+    if width is None:
+        raise ReplyValidationError(f"unknown output type {reply[12]}")
+    vlen = (nrows + 7) // 8
+    expected = 13 + vlen + nrows * width
+    if len(reply) != expected:
+        raise ReplyValidationError(f"RSO1 length {len(reply)} != expected {expected}")
+    from rattle_spark.codec import decode_output
+
+    decode_output(reply)  # full decode; raises on malformed bodies
+    return {"status": 0, "nrows": nrows, "overflow": False}
+

@@ -106,16 +106,22 @@ class CodegenOptsTests(unittest.TestCase):
 
 class HarnessModeTests(unittest.TestCase):
     def test_default_mode_requires_verified_pie(self):
+        # Hide Rattle explicitly so this holds on live-Rattle boxes too:
+        # default mode must refuse rather than fall back to an unproved path.
+        from unittest import mock
+
         mode = interpret_args(False, False)
         self.assertTrue(mode.require_verified_pie)
-        with self.assertRaises(UnprovedArtifactError):
-            prove_or_refuse(
-                optimize(add_project()).project,
-                add_project(),
-                SIMD_VARIANT,
-                Path("/tmp/rattle-phase3-no-rattle"),
-                mode,
-            )
+        with mock.patch("rattle_spark.phase3.rattle_available", return_value=False):
+            with self.assertRaises(UnprovedArtifactError) as ctx:
+                prove_or_refuse(
+                    optimize(add_project()).project,
+                    add_project(),
+                    SIMD_VARIANT,
+                    Path("/tmp/rattle-phase3-no-rattle"),
+                    mode,
+                )
+        self.assertIn("rattle verdict -O3", str(ctx.exception))
 
     def test_skip_rattle_does_not_claim_verified(self):
         mode = interpret_args(True, False)
@@ -185,3 +191,101 @@ class WorkerProtocolScriptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class F090OutputCheckNegativeControls(unittest.TestCase):
+    """Each corrupted reply must fail its own comparison (F-090)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from rattle_spark.codec import encode_input
+        from rattle_spark.phase3 import PHASE3_QUERIES, query_project, reference_result, synthetic_columns
+
+        cls.query = PHASE3_QUERIES[0]
+        cols = synthetic_columns(cls.query, 64)
+        project = query_project(cls.query)
+        cls.payload = encode_input(project.inputs, cols)
+        cls.other_cols = [list(c) for c in cols]
+        # A different payload of the same size: change one non-null value.
+        for c in cls.other_cols:
+            for i, v in enumerate(c):
+                if v is not None:
+                    c[i] = v + 1
+                    break
+        cls.other_payload = encode_input(project.inputs, cls.other_cols)
+        overflow, values = reference_result(cls.query, cls.payload)
+        assert not overflow
+        cls.good = cls._encode(values)
+        _o, other_values = reference_result(cls.query, cls.other_payload)
+        cls.stale = cls._encode(other_values)
+        assert len(cls.good) == len(cls.stale) and cls.good != cls.stale
+
+    @staticmethod
+    def _encode(values):
+        nrows = len(values)
+        vlen = (nrows + 7) // 8
+        valid = bytearray(vlen)
+        raw = bytearray()
+        for i, v in enumerate(values):
+            if v is not None:
+                valid[i // 8] |= 1 << (i % 8)
+            raw += int(0 if v is None else v).to_bytes(4, "little", signed=True)
+        return b"RSO1" + (0).to_bytes(4, "little") + nrows.to_bytes(4, "little") + bytes([1]) + bytes(valid) + bytes(raw)
+
+    def _check(self, payload, code, out):
+        from rattle_spark.phase3 import check_against_reference
+
+        check_against_reference(self.query, "test", payload, code, out)
+
+    def test_good_output_passes(self):
+        self._check(self.payload, 0, self.good)
+
+    def test_header_only_rso1_is_rejected(self):
+        from rattle_spark.phase3 import OutputMismatch
+        from rattle_spark.verified_exec import ReplyValidationError, validate_rso1_reply
+
+        header_only = b"RSO1" + (0).to_bytes(8, "little")
+        with self.assertRaises(ReplyValidationError):
+            validate_rso1_reply(self.payload, header_only)
+        with self.assertRaises(OutputMismatch):
+            self._check(self.payload, 0, header_only)
+        # Only its own comparison fails: the good output still passes.
+        self._check(self.payload, 0, self.good)
+
+    def test_stale_same_size_output_is_rejected(self):
+        from rattle_spark.phase3 import OutputMismatch
+
+        with self.assertRaises(OutputMismatch):
+            self._check(self.payload, 0, self.stale)
+        self._check(self.other_payload, 0, self.stale)
+
+    def test_flipped_validity_bit_is_rejected(self):
+        from rattle_spark.phase3 import OutputMismatch
+
+        bad = bytearray(self.good)
+        bad[13] ^= 0b0000_0010  # flip validity of row 1 (row 0 is NULL in this fixture)
+        with self.assertRaises(OutputMismatch):
+            self._check(self.payload, 0, bytes(bad))
+        self._check(self.payload, 0, self.good)
+
+    def test_unexpected_nonzero_exit_is_rejected(self):
+        from rattle_spark.phase3 import OutputMismatch
+
+        with self.assertRaises(OutputMismatch):
+            self._check(self.payload, 10, self.good)  # exit 10 on non-overflowing input
+        with self.assertRaises(OutputMismatch):
+            self._check(self.payload, 3, self.good)
+        self._check(self.payload, 0, self.good)
+
+    def test_overflow_exit_10_accepted_only_when_reference_overflows(self):
+        from rattle_spark.codec import encode_input
+        from rattle_spark.phase3 import OutputMismatch, query_project, reference_result
+
+        project = query_project(self.query)
+        cols = [[2**31 - 1] * 9, [1] * 9]
+        payload = encode_input(project.inputs, cols)
+        self.assertTrue(reference_result(self.query, payload)[0])
+        overflow_reply = b"RSO1" + (1).to_bytes(4, "little") + (0).to_bytes(4, "little")
+        self._check(payload, 10, overflow_reply)
+        with self.assertRaises(OutputMismatch):
+            self._check(payload, 0, overflow_reply)

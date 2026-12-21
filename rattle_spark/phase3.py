@@ -376,6 +376,28 @@ def interpret_args(skip_rattle: bool, verify_mode: bool) -> BenchMode:
     return BenchMode(skip_rattle=skip_rattle, verify_mode=verify_mode)
 
 
+def verdict_phase_seconds(verdict_text: str | None) -> tuple[float | None, float | None]:
+    """Split kernel.verdict into (theorem_seconds, verdict_seconds).
+
+    compile_project reports the combined proved build wall time in both
+    compile_seconds and verify_seconds. The verdict marker written after
+    rattle theorem + rattle verdict -O3 records the two phases separately,
+    so cold compile/theorem and formal verdict are not lumped.
+    """
+    theorem = verdict = None
+    for line in (verdict_text or "").splitlines():
+        key, _, value = line.partition("=")
+        try:
+            parsed = float(value.strip())
+        except ValueError:
+            continue
+        if key.strip() == "theorem_seconds":
+            theorem = parsed
+        elif key.strip() == "verdict_seconds":
+            verdict = parsed
+    return theorem, verdict
+
+
 def prove_or_refuse(
     project: Project,
     spec: Project,
@@ -435,32 +457,247 @@ def prove_or_refuse(
     }
 
 
-def time_c_fileio(binary: Path, payload: bytes, work: Path, *, repeats: int, warmups: int) -> list[float]:
+def _run_fileio_checked(binary: Path, src: Path, dst: Path, payload: bytes, checker, label: str) -> None:
+    # Remove any earlier output so a stale same-size file cannot pass as this run's.
+    if dst.exists():
+        dst.unlink()
+    proc = subprocess.run([str(binary), str(src), str(dst)], capture_output=True)
+    out = dst.read_bytes() if dst.is_file() else b""
+    if checker is not None:
+        checker.record(label, payload, proc.returncode, out)
+
+
+class OutputMismatch(AssertionError):
+    # An engine output disagrees with the independent reference (F-090).
+    pass
+
+
+def reference_result(query: "Query", payload: bytes) -> tuple[bool, list]:
+    # Independent Spark ANSI semantics reference (Python evaluator, no JVM).
+    # Returns (overflow, values); values are per-row results (None for NULL).
+    from rattle_spark.codec import decode_input
+    from rattle_spark.evaluate import eval_project
+    from rattle_spark.types import OverflowError_
+
+    _nrows, columns = decode_input(payload)
+    rows = list(zip(*[values for _dtype, values in columns])) if columns else []
+    project = query_project(query)
+    try:
+        out = eval_project(project, rows)
+    except OverflowError_:
+        return True, []
+    return False, [row[0] for row in out]
+
+
+def check_against_reference(
+    query: "Query",
+    label: str,
+    payload: bytes,
+    exit_code: int,
+    output: bytes,
+    reference: tuple[bool, list] | None = None,
+) -> None:
+    # Decode one output fully and diff it against the independent reference.
+    # Exit code 10 (ANSI overflow) is accepted only when the reference also
+    # overflows; any other nonzero exit, or exit 10 on non-overflowing input,
+    # is rejected.
+    from rattle_spark.codec import decode_output
+    from rattle_spark.verified_exec import ReplyValidationError, validate_rso1_reply
+
+    ref_overflow, ref_values = reference if reference is not None else reference_result(query, payload)
+    if ref_overflow:
+        if exit_code != 10:
+            raise OutputMismatch(f"{label}: reference overflows but exit code is {exit_code}")
+    elif exit_code != 0:
+        raise OutputMismatch(f"{label}: unexpected exit code {exit_code} on non-overflowing input")
+    try:
+        shape = validate_rso1_reply(payload, output)
+    except ReplyValidationError as exc:
+        raise OutputMismatch(f"{label}: invalid RSO1 output: {exc}") from exc
+    if bool(shape["overflow"]) != bool(ref_overflow):
+        raise OutputMismatch(
+            f"{label}: output overflow={shape['overflow']} but reference overflow={ref_overflow}"
+        )
+    if ref_overflow:
+        return
+    _status, dtype, values = decode_output(output)
+    expected_dtype = query_project(query).outputs[0][1].dtype
+    if dtype is not expected_dtype:
+        raise OutputMismatch(f"{label}: output type {dtype} != expected {expected_dtype}")
+    if len(values) != len(ref_values):
+        raise OutputMismatch(f"{label}: {len(values)} rows != reference {len(ref_values)}")
+    for i, (got, want) in enumerate(zip(values, ref_values)):
+        if (got is None) != (want is None):
+            raise OutputMismatch(f"{label}: row {i} validity {got!r} != reference {want!r}")
+        if got is not None and got != want:
+            raise OutputMismatch(f"{label}: row {i} value {got!r} != reference {want!r}")
+
+
+_SPARK_REF: dict[str, Any] = {"session": None, "failed": None}
+
+
+def _spark_session():
+    if _SPARK_REF["failed"] is not None:
+        raise RuntimeError(_SPARK_REF["failed"])
+    existing = _SPARK_REF["session"]
+    if existing is not None:
+        try:
+            alive = existing.sparkContext._jsc is not None and not existing.sparkContext._jsc.sc().isStopped()
+        except Exception:
+            alive = False
+        if not alive:
+            # Another harness step (PySpark timing) stopped the shared session.
+            _SPARK_REF["session"] = None
+    if _SPARK_REF["session"] is None:
+        try:
+            from rattle_spark.demo import make_spark
+
+            _SPARK_REF["session"] = make_spark("rattle-spark-phase3-reference")
+        except Exception as exc:
+            _SPARK_REF["failed"] = f"PySpark unavailable: {exc}"
+            raise
+    return _SPARK_REF["session"]
+
+
+def spark_reference_result(query: "Query", payload: bytes) -> tuple[bool, list]:
+    # Live PySpark (ANSI enabled) independent reference, row order preserved by an id column.
+    import pyarrow as pa
+
+    from rattle_spark.codec import decode_input
+
+    spark = _spark_session()
+    _n, columns = decode_input(payload)
+    nrows = len(columns[0][1]) if columns else 0
+    arrays = {"__rid": pa.array(list(range(nrows)), type=pa.int64())}
+    for name, dtype, (_d, values) in zip(query.columns, query.dtypes, columns):
+        pa_type = pa.int64() if dtype is DataType.INT64 else pa.int32()
+        arrays[name] = pa.array(values, type=pa_type)
+    view = "phase3_ref_t"
+    spark.createDataFrame(pa.table(arrays)).createOrReplaceTempView(view)
+    sql = query.spark_sql
+    if " FROM " in sql.upper():
+        inner = sql
+        # replace the table name in FROM with the view
+        head, _sep, _tail = sql.rpartition(" FROM ")
+        inner = head + " FROM " + view
+    else:
+        inner = sql
+    try:
+        rows = spark.sql(
+            f"SELECT __rid, q.out FROM (SELECT __rid, ({_projection_expr(query)}) AS out FROM {view}) q ORDER BY __rid"
+        ).collect()
+    except Exception as exc:
+        text = str(exc)
+        if "OVERFLOW" in text.upper() or "ARITHMETIC" in text.upper():
+            return True, []
+        raise
+    return False, [r[1] for r in rows]
+
+
+def _projection_expr(query: "Query") -> str:
+    sql = query.sql.strip()
+    body = sql[len("SELECT"):] if sql.upper().startswith("SELECT") else sql
+    idx = body.upper().rfind(" AS OUT FROM ")
+    if idx >= 0:
+        return body[:idx].strip()
+    idx = body.upper().find(" FROM ")
+    return body[:idx].strip() if idx >= 0 else body.strip()
+
+
+class OutputChecker:
+    # Caches the reference per payload and counts every checked output.
+
+    def __init__(self, query: "Query", prefer_spark: bool = True) -> None:
+        self.query = query
+        self.prefer_spark = prefer_spark
+        self.reference_name = "python-ansi-evaluator (exact Spark ANSI semantics)"
+        self.reference_note: str | None = None
+        self._refs: dict[bytes, tuple[bool, list]] = {}
+        self.counts: dict[str, int] = {}
+        self._pending: list[tuple[str, bytes, int, bytes]] = []
+
+    def reference(self, payload: bytes) -> tuple[bool, list]:
+        ref = self._refs.get(payload)
+        if ref is None:
+            py_ref = reference_result(self.query, payload)
+            ref = py_ref
+            if self.prefer_spark:
+                try:
+                    spark_ref = spark_reference_result(self.query, payload)
+                    if spark_ref[0] != py_ref[0] or list(spark_ref[1]) != list(py_ref[1]):
+                        raise OutputMismatch(
+                            f"{self.query.name}: live PySpark reference disagrees with Python ANSI evaluator"
+                        )
+                    ref = spark_ref
+                    self.reference_name = "live PySpark (ANSI) cross-checked with Python ANSI evaluator"
+                except OutputMismatch:
+                    raise
+                except Exception as exc:
+                    self.reference_note = f"PySpark reference unavailable, used Python ANSI evaluator: {exc}"
+            self._refs[payload] = ref
+        return ref
+
+    def record(self, label: str, payload: bytes, exit_code: int, output: bytes) -> None:
+        # Keep the output now; compare after the timed region (F-090).
+        self._pending.append((label, payload, exit_code, bytes(output)))
+
+    def verify_recorded(self) -> None:
+        pending, self._pending = self._pending, []
+        for label, payload, exit_code, output in pending:
+            self.check(label, payload, exit_code, output)
+
+    def check(self, label: str, payload: bytes, exit_code: int, output: bytes) -> None:
+        check_against_reference(self.query, label, payload, exit_code, output, self.reference(payload))
+        self.counts[label] = self.counts.get(label, 0) + 1
+
+
+def tail_payloads(query: "Query") -> dict[int, bytes]:
+    cols = synthetic_columns(query, 9)
+    project = query_project(query)
+    return {n: encode_input(project.inputs, [c[:n] for c in cols]) for n in (7, 8, 9)}
+
+
+def check_tail_batches(query: "Query", pie, work: Path, tag: str, checker: "OutputChecker") -> dict[str, Any]:
+    # Run 7/8/9-row batches through verified one-shot and worker paths and check them.
+    work.mkdir(parents=True, exist_ok=True)
+    results: dict[str, Any] = {}
+    with VerifiedWorker.start(pie, work) as worker:
+        for n, payload in tail_payloads(query).items():
+            code, out, _elapsed = run_oneshot(pie, payload, work=work)
+            checker.check(f"pie_{tag}_oneshot_tail{n}", payload, code, out)
+            encoded, _times = worker.run_batch(payload)
+            checker.check(f"pie_{tag}_worker_tail{n}", payload, 0, encoded)
+            results[str(n)] = "ok"
+    return results
+
+
+
+def time_c_fileio(binary: Path, payload: bytes, work: Path, *, repeats: int, warmups: int, checker=None) -> list[float]:
     src = work / "c_in.rsk1"
     dst = work / "c_out.rso1"
     src.write_bytes(payload)
 
     def once() -> None:
-        proc = subprocess.run([str(binary), str(src), str(dst)], capture_output=True)
-        if proc.returncode not in (0, 10):
-            raise RuntimeError(f"C fileio failed: {proc.returncode} {proc.stderr!r}")
+        _run_fileio_checked(binary, src, dst, payload, checker, "c_fileio")
 
-    return timed_repeats(once, repeats=repeats, warmups=warmups)
+    samples = timed_repeats(once, repeats=repeats, warmups=warmups)
+    if checker is not None:
+        checker.verify_recorded()
+    return samples
 
 
-def time_proxy_oneshot(binary: Path, payload: bytes, work: Path, *, repeats: int, warmups: int) -> list[float]:
+def time_proxy_oneshot(binary: Path, payload: bytes, work: Path, *, repeats: int, warmups: int, checker=None) -> list[float]:
     src = work / "proxy_in.rsk1"
     dst = work / "proxy_out.rso1"
     src.write_bytes(payload)
 
     def once() -> None:
-        proc = subprocess.run([str(binary), str(src), str(dst)], capture_output=True)
-        if proc.returncode not in (0, 10):
-            raise RuntimeError(
-                f"llvm-o3-proxy failed: {proc.returncode} stderr={proc.stderr!r}"
-            )
+        _run_fileio_checked(binary, src, dst, payload, checker, "llvm_proxy")
 
-    return timed_repeats(once, repeats=repeats, warmups=warmups)
+    samples = timed_repeats(once, repeats=repeats, warmups=warmups)
+    if checker is not None:
+        checker.verify_recorded()
+    return samples
 
 
 def analyze_query(
@@ -490,7 +727,10 @@ def analyze_query(
     c_dump, c_counts = disassemble_c(c_obj)
     c_fileio, c_fileio_s, _c_fileio_log = compile_c_fileio(query, work / "cfile")
     c_so, c_so_s = compile_c_so(query, work / "cso")
-    c_times = time_c_fileio(c_fileio, payload, work / "cfile", repeats=repeats, warmups=warmups)
+    checker = OutputChecker(query)
+    c_times = time_c_fileio(
+        c_fileio, payload, work / "cfile", repeats=repeats, warmups=warmups, checker=checker
+    )
 
     result["c_o3_native"] = {
         "label": "clang-O3-march=native",
@@ -532,6 +772,7 @@ def analyze_query(
                         work / key,
                         repeats=repeats,
                         warmups=warmups,
+                        checker=checker,
                     )
                 except Exception as exc:  # proxy may fail at runtime; still keep disasm
                     proxy_err = str(exc)
@@ -568,6 +809,7 @@ def analyze_query(
                 "status": info["status"],
                 "label": info["label"],
                 "proved": info["proved"],
+                "build_wall_seconds": info.get("compile_seconds"),
                 "compile_seconds": info.get("compile_seconds"),
                 "verify_seconds": info.get("verify_seconds"),
                 "sha256": info.get("sha256"),
@@ -578,15 +820,30 @@ def analyze_query(
             if pie is not None:
                 oneshot = []
                 worker_wall = []
+                (work / f"worker_{tag}").mkdir(parents=True, exist_ok=True)
+                (work / f"oneshot_{tag}").mkdir(parents=True, exist_ok=True)
                 with VerifiedWorker.start(pie, work / f"worker_{tag}") as worker:
                     for _ in range(warmups):
-                        worker.run_batch(payload)
-                        run_oneshot(pie, payload, work=work / f"oneshot_{tag}")
+                        w_encoded, _w_times = worker.run_batch(payload)
+                        checker.record(f"pie_{tag}_worker_warmup", payload, 0, w_encoded)
+                        o_code, o_out, _o_elapsed = run_oneshot(pie, payload, work=work / f"oneshot_{tag}")
+                        checker.record(f"pie_{tag}_oneshot_warmup", payload, o_code, o_out)
                     for _ in range(repeats):
-                        _encoded, times = worker.run_batch(payload)
+                        encoded, times = worker.run_batch(payload)
                         worker_wall.append(times.wall_s)
-                        _code, _out, elapsed = run_oneshot(pie, payload, work=work / f"oneshot_{tag}")
+                        checker.record(f"pie_{tag}_worker", payload, 0, encoded)
+                        code, out, elapsed = run_oneshot(pie, payload, work=work / f"oneshot_{tag}")
                         oneshot.append(elapsed)
+                        checker.record(f"pie_{tag}_oneshot", payload, code, out)
+                checker.verify_recorded()
+                # F-090: 7/8/9-row tail batches (scalar tail after the 8-row tiles).
+                tail_checks = check_tail_batches(query, pie, work / f"tails_{tag}", tag, checker)
+                entry["output_checks"] = {
+                    "reference": checker.reference_name,
+                    "reference_note": checker.reference_note,
+                    "checked": dict(checker.counts),
+                    "tail_batches": tail_checks,
+                }
                 entry["cached_execution"] = {
                     "oneshot_fork_exec_median_s": median(oneshot),
                     "oneshot_samples_s": oneshot,
@@ -599,7 +856,16 @@ def analyze_query(
                     ),
                 }
                 entry["end_to_end_oneshot_median_s"] = median(oneshot)
+                checker.verify_recorded()
+                entry["output_checks"]["checked"] = dict(checker.counts)
                 entry["verdict_excerpt"] = (info.get("verdict") or "")[:500]
+            theorem_s, verdict_s = verdict_phase_seconds(info.get("verdict"))
+            if info.get("proved") and theorem_s is not None and verdict_s is not None:
+                # Cold rattle theorem (compile + proof) vs formal rattle verdict -O3.
+                entry["compile_seconds"] = theorem_s
+                entry["verify_seconds"] = verdict_s
+                entry["theorem_seconds"] = theorem_s
+                entry["verdict_seconds"] = verdict_s
             verified[tag] = entry
     result["verified_pie"] = verified
     optional = {}
