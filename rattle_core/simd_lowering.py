@@ -329,6 +329,7 @@ def generate_eval_tile8(
         )
         header_args = _tile_params(project, out_mut=None)
         header = (
+            "#[inline(always)]\n"
             "#[total]\n"
             "#[never_panics]\n"
             f"fn eval_tile8({header_args}) -> {ret_ty}"
@@ -346,6 +347,7 @@ def generate_eval_tile8(
         ret_ty = "(u8, u8)"
         header_args = _tile_params(project, out_mut=ty)
         header = (
+            "#[inline(always)]\n"
             "#[total]\n"
             "#[never_panics]\n"
             f"fn eval_tile8({header_args}) -> {ret_ty}"

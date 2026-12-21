@@ -44,7 +44,11 @@
 The Milestone 1 execution architecture is a standalone static-PIE Rattle
 program that owns `main`, reads a batch file, and writes a result file.
 Spark, the JVM, Arrow conversion, and the Python driver stay outside the
-Rattle proof boundary.
+Rattle proof boundary. Phase 3 prep adds an unconfined `main --worker`
+loop over two FIFOs so a live `rattle verdict -O3` process can serve many
+batches without per-batch `fork/exec`. `run_batch` stays the proved kernel;
+the worker I/O is the same class of unconfined `main` as the one-shot
+`std::fs::read` / `std::fs::write` path. See `docs/phase3_bottleneck_analysis.md`.
 
 A proved build first calls the Rattle CLI directly when an existing Bazel
 execroot already holds the library theorems and checked logic. If that
