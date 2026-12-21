@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -12,11 +13,14 @@ from typing import Any, Optional
 
 from rattle_spark.cache import KernelCache
 from rattle_spark.codec import decode_output, encode_arrow_table
+from rattle_spark.codegen import coerce_variant
 from rattle_spark.compile import CompileResult, compile_project
 from rattle_spark.extract import Extracted, Unsupported, extract_sql
 from rattle_spark.optimize import optimize
+from rattle_spark.simd_lowering import can_lower_project, effective_variant, uses_simd
 from rattle_spark.toolchain import libraries_ready
 from rattle_spark.types import DataType, Field, OverflowMode, SqlValue
+from rattle_spark.variants import KernelVariant
 
 
 @dataclass
@@ -34,6 +38,11 @@ class Execution:
     execute_seconds: float = 0.0
     plan: str = ""
     canonical_ir: str = ""
+    variant: str = ""
+    binary_path: str = ""
+    binary_sha256: str = ""
+    conversion_seconds: float = 0.0
+    total_seconds: float = 0.0
 
 
 def overflow_mode(spark: Any) -> OverflowMode:
@@ -80,34 +89,73 @@ def explain_sql(spark: Any, sql: str) -> dict:
     }
 
 
+def _file_sha256(path: Any) -> str:
+    if isinstance(path, (str, Path)):
+        candidate = Path(path)
+        if candidate.is_file():
+            return hashlib.sha256(candidate.read_bytes()).hexdigest()
+    return ""
+
+
 def execute_sql(
     spark: Any,
     sql: str,
     cache: KernelCache | None = None,
     proved: bool = False,
     force_fallback: bool = False,
+    variant: KernelVariant | str | None = None,
 ) -> Execution:
+    requested_variant = coerce_variant(variant)
+    strict_simd = requested_variant.simd
+
     if force_fallback or not libraries_ready():
         reason = "forced fallback" if force_fallback else "Rattle toolchain is not ready"
+        if strict_simd:
+            raise RuntimeError(
+                f"variant='E' explicitly requested; refusing silent fallback ({reason})"
+            )
         return _spark_fallback(spark, sql, reason)
 
     mode = overflow_mode(spark)
     try:
         extracted = extract_sql(spark, sql, mode)
         if len(extracted.project.outputs) != 1:
-            return _spark_fallback(spark, sql, "Milestone 1 executes one output column")
+            reason = "Milestone 1 executes one output column"
+            if strict_simd:
+                raise RuntimeError(
+                    f"variant='E' explicitly requested; refusing silent fallback ({reason})"
+                )
+            return _spark_fallback(spark, sql, reason)
         # Specs come from the pre-optimization IR. The kernel body is optimized.
         # Optimizer exceptions (including a runaway rewrite) must not crash
         # the Spark job: fall back the same way extraction failures do.
         optimized = optimize(extracted.project)
     except Unsupported as exc:
+        if strict_simd:
+            raise RuntimeError(
+                f"variant='E' explicitly requested; refusing silent fallback: {exc.reason}"
+            ) from exc
         return _spark_fallback(spark, sql, exc.reason)
     except Exception as exc:
         from rattle_spark.check import ExtractionMismatch
 
         if isinstance(exc, ExtractionMismatch):
             raise
+        if strict_simd:
+            raise RuntimeError(
+                f"variant='E' explicitly requested; refusing silent fallback: extraction failed: {exc}"
+            ) from exc
         return _spark_fallback(spark, sql, f"extraction failed: {exc}")
+
+    if strict_simd and (
+        not can_lower_project(optimized.project)
+        or not uses_simd(optimized.project, requested_variant)
+    ):
+        raise RuntimeError(
+            "variant='E' (SIMD) was explicitly requested, but this query cannot be lowered "
+            "to SIMD tiles (refusing silent fallback to scalar Variant A): "
+            f"{optimized.project.canonical()}"
+        )
 
     cache = cache or KernelCache()
     compiled = compile_project(
@@ -115,7 +163,29 @@ def execute_sql(
         cache=cache,
         proved=proved,
         spec_project=extracted.project,
+        variant=requested_variant,
     )
+    actual_variant = effective_variant(optimized.project, requested_variant)
+    generated_source = compiled.source.read_text()
+
+    if strict_simd:
+        if (
+            not actual_variant.simd
+            or "rattle_simd_lib::" not in generated_source
+            or "// simd-lowering: fallback" in generated_source
+        ):
+            raise RuntimeError(
+                "variant='E' explicitly requested, but compiled kernel did not emit SIMD lowering "
+                f"(effective variant={actual_variant.value})"
+            )
+        if proved and not compiled.proved:
+            raise RuntimeError(
+                f"proved variant='E' compilation failed (verdict={compiled.verdict!r}): "
+                f"{compiled.log[-2000:]}"
+            )
+
+    total_started = time.perf_counter()
+    conv_started = time.perf_counter()
     try:
         payload, input_fields = _load_inputs(spark, extracted)
     except Exception as exc:
@@ -123,10 +193,18 @@ def execute_sql(
 
         if isinstance(exc, ExtractionMismatch):
             raise
+        if strict_simd:
+            raise RuntimeError(
+                f"variant='E' explicitly requested; refusing silent fallback: input loading failed: {exc}"
+            ) from exc
         return _spark_fallback(spark, sql, f"input loading failed: {exc}")
+    conversion_elapsed = time.perf_counter() - conv_started
+
     started = time.perf_counter()
     values = _run_kernel(compiled, payload)
     elapsed = time.perf_counter() - started
+    total_elapsed = time.perf_counter() - total_started
+
     out_name = optimized.project.outputs[0][0]
     rows = [(value,) for value in values]
     return Execution(
@@ -137,11 +215,16 @@ def execute_sql(
         cache_hit=compiled.cache_hit,
         proved=compiled.proved,
         verdict=compiled.verdict,
-        generated_source=compiled.source.read_text(),
+        generated_source=generated_source,
         compile_seconds=compiled.compile_seconds,
         execute_seconds=elapsed,
         plan=extracted.plan,
         canonical_ir=optimized.project.canonical(),
+        variant=actual_variant.value,
+        binary_path=str(compiled.binary),
+        binary_sha256=_file_sha256(compiled.binary),
+        conversion_seconds=conversion_elapsed,
+        total_seconds=total_elapsed,
     )
 
 
@@ -157,6 +240,7 @@ def _spark_fallback(spark: Any, sql: str, reason: str) -> Execution:
         rows=rows,
         columns=columns,
         fallback_reason=reason,
+        variant="spark",
     )
 
 
