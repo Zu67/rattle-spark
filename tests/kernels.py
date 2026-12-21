@@ -556,6 +556,20 @@ def ext05_left_null_right_add_overflow(
     )
 
 
+def ext06_row_id_minus_growth_plus_one(
+    overflow: OverflowMode = OverflowMode.ANSI,
+) -> Project:
+    """`row_id - (growth + 1)` — EXT-06: names containing `row` stay intact."""
+    row_id, growth = col("row_id", 0), col("growth", 1)
+    right = Arith(DataType.INT32, True, "add", growth, lit(1), overflow)
+    expr = Arith(DataType.INT32, True, "sub", row_id, right, overflow)
+    return Project(
+        (Field("row_id", DataType.INT32, True), Field("growth", DataType.INT32, True)),
+        (("result", expr),),
+        overflow,
+    )
+
+
 def ext05_left_null_right_cmp_overflow(
     overflow: OverflowMode = OverflowMode.ANSI,
 ) -> Project:

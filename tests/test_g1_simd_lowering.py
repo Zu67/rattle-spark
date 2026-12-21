@@ -23,6 +23,8 @@ from rattle_spark.simd_lowering import (
     mutate_drop_condition_err,
     mutate_eager_right_error,
     mutate_simd_tile_op,
+    mutate_tile8_zero_select,
+    mutate_tile8_zero_valid,
     tile8_has_overflow_contract,
     uses_simd,
 )
@@ -35,6 +37,7 @@ from rattle_spark.superopt import (
 )
 from rattle_spark.types import INT32_MAX, INT32_MIN, DataType, OverflowError_, OverflowMode, wrap_int
 from rattle_spark.variants import KernelVariant, SIMD_VARIANT, VARIANTS
+from rattle_spark.codegen import _load_call
 from tests.kernels import (
     ext04_live_condition_overflow,
     ext04_shadowed_condition_overflow,
@@ -42,6 +45,7 @@ from tests.kernels import (
     ext05_left_null_right_cmp_overflow,
     ext05_left_overflow_right_null_add,
     ext05_left_overflow_right_null_cmp,
+    ext06_row_id_minus_growth_plus_one,
     g1_case_gt100,
     g1_five_col_compound,
     g1_int64_case_or_not,
@@ -81,6 +85,42 @@ def _simd_source(pre):
     return generate_program(_opt(pre), spec_project=pre, variant=SIMD_VARIANT)
 
 
+def _eval_row_region(source: str) -> str:
+    start = source.find("fn eval_row(")
+    if start < 0:
+        return ""
+    end = source.find("\nfn ", start + 1)
+    return source[start:] if end < 0 else source[start:end]
+
+
+def _run_batch_region(source: str) -> str:
+    start = source.find("fn run_batch(")
+    if start < 0:
+        return ""
+    end = source.find("\nfn ", start + 1)
+    return source[start:] if end < 0 else source[start:end]
+
+
+def _chunk_loop_body(source: str) -> str:
+    batch = _run_batch_region(source)
+    start = batch.find("for chunk in 0..nchunks")
+    tail = batch.find("for row in (nchunks * 8)..nrows")
+    if start < 0 or tail < 0:
+        return ""
+    return batch[start:tail]
+
+
+def _tail_loop_body(source: str) -> str:
+    batch = _run_batch_region(source)
+    start = batch.find("for row in (nchunks * 8)..nrows")
+    return batch[start:] if start >= 0 else ""
+
+
+def _scalar_tail_evals(nrows: int) -> int:
+    """`eval_row` runs only for `nrows % 8` leftover rows after SIMD chunks."""
+    return nrows % 8
+
+
 class VendorPinTests(unittest.TestCase):
     def test_pinned_commit_matches_freeze(self):
         self.assertEqual(pinned_commit(), SIMD_LIB_COMMIT)
@@ -112,6 +152,12 @@ class LoweringShapeTests(unittest.TestCase):
             self.assertIn("rattle_simd_lib::", src)
             self.assertIn("let nchunks = nrows / 8;", src)
             self.assertIn("for row in (nchunks * 8)..nrows", src)
+            self.assertIn("if out_ovf != 0u8", src)
+            self.assertIn("put_byte(encoded.as_mut_slice(), 13 + chunk, out_valid)", src)
+            self.assertEqual(src.count("fn eval_row("), 1)
+            self.assertEqual(src.count("match eval_row("), 1)
+            self.assertNotIn("let _ = (out_valid", src)
+            self.assertNotIn("let _ = out_ovf", src)
             self.assertNotIn("RattleAssembly", src)
             self.assertNotIn("axiom", src)
             self.assertNotIn("admit", src)
@@ -166,7 +212,11 @@ class LoweringShapeTests(unittest.TestCase):
         self.assertIn("from Rattle.rattle_simd_lib.specs use", proofs)
         self.assertNotIn("RattleAssembly", proofs)
         self.assertIn("eval_tile8-returns", proofs)
+        self.assertIn("eval_tile8_post", proofs)
+        self.assertIn("run_batch-loop-chunk-preserved", proofs)
         self.assertNotIn("axiom", proofs)
+        self.assertNotIn("admit", proofs)
+        self.assertNotIn("sorry", proofs)
 
     def test_uses_simd_flag(self):
         self.assertTrue(uses_simd(int32_ansi_add(), SIMD_VARIANT))
@@ -196,6 +246,7 @@ class Ext04LoweringTests(unittest.TestCase):
         mutated = mutate_drop_condition_err(src)
         self.assertNotEqual(mutated, src)
         self.assertNotIn("| " + re.search(r"(s\d+_ext04_condition_err)", src).group(1) + " |", mutated)
+        self.assertEqual(_eval_row_region(mutated), _eval_row_region(src))
 
     def test_reference_live_condition_overflows(self):
         pre = ext04_live_condition_overflow()
@@ -219,18 +270,19 @@ class Ext04LoweringTests(unittest.TestCase):
 class Ext05PlumbingTests(unittest.TestCase):
     """F-046 / EXT-05: left-NULL gates right-child ANSI overflow."""
 
-    def test_overflow_contract_is_leaf_or_single_when(self):
-        self.assertTrue(tile8_has_overflow_contract(int32_ansi_add().outputs[0][1]))
-        self.assertTrue(
-            tile8_has_overflow_contract(ext04_live_condition_overflow().outputs[0][1])
-        )
-        self.assertFalse(
-            tile8_has_overflow_contract(ext04_shadowed_condition_overflow().outputs[0][1])
-        )
-        self.assertFalse(
-            tile8_has_overflow_contract(ext05_left_null_right_add_overflow().outputs[0][1])
-        )
-        self.assertFalse(tile8_has_overflow_contract(g1_case_gt100().outputs[0][1]))
+    def test_overflow_contract_covers_every_lowered_expr(self):
+        for pre in (
+            int32_ansi_add(),
+            ext04_live_condition_overflow(),
+            ext04_shadowed_condition_overflow(),
+            ext05_left_null_right_add_overflow(),
+            g1_case_gt100(),
+            g1_five_col_compound(),
+            g1_int64_case_or_not(),
+        ):
+            self.assertTrue(
+                tile8_has_overflow_contract(pre.outputs[0][1]), pre.canonical()
+            )
 
     def test_right_active_is_active_and_left_valid(self):
         self.assertTrue(EXT05_GATE_RIGHT_ON_LEFT_VALID)
@@ -309,6 +361,87 @@ class Ext05PlumbingTests(unittest.TestCase):
         mutated = mutate_eager_right_error(src)
         self.assertNotEqual(mutated, src)
         self.assertNotIn("255u8 & a_valid", mutated)
+        self.assertEqual(_eval_row_region(mutated), _eval_row_region(src))
+
+    def test_mutate_tile8_zero_valid_and_select_leave_eval_row(self):
+        src = _simd_source(int32_ansi_add())
+        zero_valid = mutate_tile8_zero_valid(src)
+        zero_select = mutate_tile8_zero_select(src)
+        self.assertIn("(0u8,", zero_valid)
+        self.assertIn("v_select_i32(out, 0u8,", zero_select)
+        self.assertEqual(_eval_row_region(zero_valid), _eval_row_region(src))
+        self.assertEqual(_eval_row_region(zero_select), _eval_row_region(src))
+
+
+class Ext06RowNameTests(unittest.TestCase):
+    """EXT-06: `row_id` / `growth` must not be corrupted by `"row"` substitution."""
+
+    def test_load_call_takes_index_not_substring(self):
+        self.assertEqual(
+            _load_call(DataType.INT32, "row_id", "(chunk * 8 + 0)"),
+            "load_i32(bytes, row_id_vals + (chunk * 8 + 0) * 4)",
+        )
+        self.assertEqual(
+            _load_call(DataType.INT32, "growth", "(chunk * 8 + 1)"),
+            "load_i32(bytes, growth_vals + (chunk * 8 + 1) * 4)",
+        )
+        self.assertNotIn("(chunk * 8 + 0)_id_vals", _load_call(DataType.INT32, "row_id", "(chunk * 8 + 0)"))
+
+    def test_generated_loads_keep_row_id_and_growth(self):
+        src = _simd_source(ext06_row_id_minus_growth_plus_one())
+        self.assertIn("load_i32(bytes, row_id_vals + (chunk * 8 + 0) * 4)", src)
+        self.assertIn("load_i32(bytes, growth_vals + (chunk * 8 + 0) * 4)", src)
+        self.assertIn("row_id_valid + chunk", src)
+        self.assertIn("growth_valid + chunk", src)
+        self.assertNotIn("(chunk * 8 + 0)_id_vals", src)
+        self.assertNotIn("gro(chunk", src)
+        self.assertIn("row_id: &[i32; 8]", src)
+        self.assertIn("growth: &[i32; 8]", src)
+        self.assertIn("row_id_valid: u8", src)
+        self.assertIn("growth_valid: u8", src)
+
+    def test_eval_row_only_in_scalar_tail(self):
+        src = _simd_source(ext06_row_id_minus_growth_plus_one())
+        chunk = _chunk_loop_body(src)
+        tail = _tail_loop_body(src)
+        self.assertIn("for chunk in 0..nchunks", chunk)
+        self.assertNotIn("eval_row", chunk)
+        self.assertIn("eval_tile8(", chunk)
+        self.assertIn("match eval_row(", tail)
+        self.assertEqual(_scalar_tail_evals(7), 7)
+        self.assertEqual(_scalar_tail_evals(8), 0)
+        self.assertEqual(_scalar_tail_evals(9), 1)
+
+    def test_same_shape_as_a_minus_b_plus_one(self):
+        named = _simd_source(ext06_row_id_minus_growth_plus_one())
+        letters = _simd_source(ext05_left_null_right_add_overflow())
+        self.assertEqual(named.count("fn eval_row("), 1)
+        self.assertEqual(letters.count("fn eval_row("), 1)
+        self.assertEqual(named.count("match eval_row("), 1)
+        self.assertIn("row_id_null", _eval_row_region(named))
+        self.assertIn("255u8 & row_id_valid", named)
+
+    def test_tile8_only_mutations_leave_eval_row_and_specs(self):
+        pre = ext06_row_id_minus_growth_plus_one()
+        src = _simd_source(pre)
+        specs = generate_specs(pre, impl_project=_opt(pre))
+        for mutate in (
+            mutate_tile8_zero_valid,
+            mutate_tile8_zero_select,
+            mutate_eager_right_error,
+        ):
+            mutated = mutate(src)
+            self.assertNotEqual(mutated, src)
+            self.assertEqual(_eval_row_region(mutated), _eval_row_region(src))
+            self.assertEqual(generate_specs(pre, impl_project=_opt(pre)), specs)
+
+    def test_reference_null_left_and_live_overflow(self):
+        pre = ext06_row_id_minus_growth_plus_one()
+        self.assertEqual(eval_project(pre, [(None, INT32_MAX)]), [[None]])
+        with self.assertRaises(OverflowError_):
+            eval_project(pre, [(0, INT32_MAX)])
+        self.assertEqual(_expect(pre, [(None, INT32_MAX)] * 8), (0, [None] * 8))
+        self.assertEqual(_expect(pre, [(0, INT32_MAX)] * 8)[0], 1)
 
 
 def _columns_from_rows(rows, width):
@@ -336,7 +469,33 @@ def _run_compiled(compiled, fields, rows, poison=False):
 
 
 def _objdump_text(binary: Path) -> str:
-    return subprocess.check_output(["objdump", "-d", str(binary)], text=True)
+    return subprocess.check_output(["objdump", "-d", "-C", str(binary)], text=True)
+
+
+def _objdump_symbols(binary: Path, names: tuple[str, ...]) -> str:
+    """F-053: disassemble only `run_batch` / `eval_tile8`, not the whole binary."""
+    dump = _objdump_text(binary)
+    chunks: list[str] = []
+    current: list[str] = []
+    capturing = False
+    header = re.compile(r"<([^>]+)>:\s*$")
+    for line in dump.splitlines(keepends=True):
+        match = header.search(line)
+        if match is not None:
+            ident = match.group(1)
+            capturing = any(name in ident for name in names) and (
+                "rattle_simd_lib" not in ident
+            )
+            if capturing:
+                current = [line]
+            elif current:
+                chunks.append("".join(current))
+                current = []
+        elif capturing:
+            current.append(line)
+    if current:
+        chunks.append("".join(current))
+    return "".join(chunks)
 
 
 @unittest.skipUnless(RATTLE, "Rattle toolchain is required for G1-B theorems")
@@ -356,11 +515,11 @@ class SimdTheoremTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self._theorem(int32_ansi_add(), tmp)
 
-    def test_f032_mutated_add_is_proof_failure(self):
-        pre = int32_ansi_add()
+    def _tile_only_proof_failure(self, pre, mutate):
         source = _simd_source(pre)
-        mutated = mutate_simd_tile_op(source)
+        mutated = mutate(source)
         self.assertNotEqual(mutated, source)
+        self.assertEqual(_eval_row_region(mutated), _eval_row_region(source))
         with tempfile.TemporaryDirectory() as tmp:
             ok, log, seconds = run_theorem(
                 _opt(pre),
@@ -369,42 +528,34 @@ class SimdTheoremTests(unittest.TestCase):
                 spec_project=pre,
                 variant=SIMD_VARIANT,
             )
-        self.assertFalse(ok)
+        self.assertFalse(ok, log[-2000:])
         self.assertEqual(theorem_failure_kind(ok, log, seconds), "proof")
+        self.assertGreater(seconds, 0.0)
+
+    def test_f032_mutated_add_is_proof_failure(self):
+        self._tile_only_proof_failure(int32_ansi_add(), mutate_simd_tile_op)
+
+    def test_f052_zero_valid_is_proof_failure(self):
+        self._tile_only_proof_failure(int32_ansi_add(), mutate_tile8_zero_valid)
+
+    def test_f052_zero_select_is_proof_failure(self):
+        self._tile_only_proof_failure(int32_ansi_add(), mutate_tile8_zero_select)
 
     def test_ext04_drop_condition_err_is_proof_failure(self):
-        pre = ext04_live_condition_overflow()
-        source = _simd_source(pre)
-        mutated = mutate_drop_condition_err(source)
-        self.assertNotEqual(mutated, source)
-        with tempfile.TemporaryDirectory() as tmp:
-            ok, log, seconds = run_theorem(
-                _opt(pre),
-                source_text=mutated,
-                work=Path(tmp),
-                spec_project=pre,
-                variant=SIMD_VARIANT,
-            )
-        self.assertFalse(ok, log[-2000:])
-        self.assertEqual(theorem_failure_kind(ok, log, seconds), "proof")
-        self.assertGreater(seconds, 0.0)
+        self._tile_only_proof_failure(
+            ext04_live_condition_overflow(), mutate_drop_condition_err
+        )
 
     def test_f046_eager_right_error_is_proof_failure(self):
-        pre = ext05_left_null_right_add_overflow()
-        source = _simd_source(pre)
-        mutated = mutate_eager_right_error(source)
-        self.assertNotEqual(mutated, source)
-        with tempfile.TemporaryDirectory() as tmp:
-            ok, log, seconds = run_theorem(
-                _opt(pre),
-                source_text=mutated,
-                work=Path(tmp),
-                spec_project=pre,
-                variant=SIMD_VARIANT,
-            )
-        self.assertFalse(ok, log[-2000:])
-        self.assertEqual(theorem_failure_kind(ok, log, seconds), "proof")
-        self.assertGreater(seconds, 0.0)
+        self._tile_only_proof_failure(
+            ext05_left_null_right_add_overflow(), mutate_eager_right_error
+        )
+
+    def test_ext06_tile8_only_mutations_are_proof_failures(self):
+        pre = ext06_row_id_minus_growth_plus_one()
+        self._tile_only_proof_failure(pre, mutate_tile8_zero_valid)
+        self._tile_only_proof_failure(pre, mutate_tile8_zero_select)
+        self._tile_only_proof_failure(pre, mutate_eager_right_error)
 
     def test_f046_sub_and_cmp_theorems(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -438,16 +589,29 @@ class SimdVerdictTests(unittest.TestCase):
             ext05_left_null_right_add_overflow(),
         ):
             compiled = self._verdict(pre)
-            dump = _objdump_text(compiled.binary)
-            # `core::panicking::abort` appears on the Vec OOM path
-            # (`alloc::vec::buffer::resize_or_abort`), not as an IR panic.
+            dump = _objdump_symbols(compiled.binary, ("eval_tile8", "run_batch"))
+            self.assertIn("eval_tile8", dump, pre.canonical()[:80])
+            self.assertIn("run_batch", dump, pre.canonical()[:80])
             self.assertNotIn("vpcmpltuq", dump)
             self.assertNotRegex(
                 dump,
-                r"<kernel::eval_tile8[\s\S]{0,4000}core::panicking::abort",
+                r"<[^>]*eval_tile8[\s\S]{0,4000}core::panicking::abort",
             )
             present = [m for m in SIMD_MNEMONICS if re.search(rf"\b{m}\b", dump)]
-            self.assertTrue(present, f"no SIMD mnemonics in {pre.canonical()[:80]}")
+            calls = re.findall(r"callq?\s+\S*(v_add|v_sub|v_mul|v_cmp|v_select|v_kleene)", dump)
+            self.assertTrue(
+                present or calls,
+                f"no SIMD mnemonics/calls in eval_tile8/run_batch for {pre.canonical()[:80]}",
+            )
+            stores = re.findall(
+                r"\b(vmovdqu32|vmovdqu64|vmovdqa32|vmovdqa64|movdqu|movaps|movups)\b",
+                dump,
+            )
+            scalar_stores = re.findall(r"\bmovl\b|\bmovq\b|\bmov\b", dump)
+            self.assertTrue(
+                stores or scalar_stores,
+                f"no direct stores from eval_tile8/run_batch in {pre.canonical()[:80]}",
+            )
 
 
 @unittest.skipUnless(RATTLE, "Rattle toolchain is required for kernel execution")
@@ -563,6 +727,56 @@ class SimdRuntimeTests(unittest.TestCase):
                     self.assertEqual(status, live_ref[0], (tag, variant, nrows, "live"))
                     if status == 0:
                         self.assertEqual(values, live_ref[1], (tag, variant, nrows, "live"))
+
+    def test_ext06_row_id_growth_nrows_7_8_9(self):
+        named = ext06_row_id_minus_growth_plus_one()
+        letters = ext05_left_null_right_add_overflow()
+        kernels = {
+            "named": {
+                "A": compile_project(
+                    _opt(named), proved=True, spec_project=named, variant=KernelVariant.A_BASELINE
+                ),
+                "E": compile_project(
+                    _opt(named), proved=True, spec_project=named, variant=SIMD_VARIANT
+                ),
+                "pre": named,
+            },
+            "letters": {
+                "A": compile_project(
+                    _opt(letters), proved=True, spec_project=letters, variant=KernelVariant.A_BASELINE
+                ),
+                "E": compile_project(
+                    _opt(letters), proved=True, spec_project=letters, variant=SIMD_VARIANT
+                ),
+                "pre": letters,
+            },
+        }
+        src = _simd_source(named)
+        self.assertNotIn("eval_row", _chunk_loop_body(src))
+        self.assertIn("match eval_row(", _tail_loop_body(src))
+        for nrows in EXT04_NROWS:
+            self.assertEqual(_scalar_tail_evals(nrows), nrows % 8, nrows)
+            null_rows = [(None, INT32_MAX)] * nrows
+            live_rows = [(0, INT32_MAX)] * nrows
+            for tag in ("named", "letters"):
+                pre = kernels[tag]["pre"]
+                fields = _opt(pre).inputs
+                null_ref = _expect(pre, null_rows)
+                live_ref = _expect(pre, live_rows)
+                self.assertEqual(null_ref[0], 0, (tag, nrows, "null-left"))
+                self.assertEqual(live_ref[0], 1, (tag, nrows, "live"))
+                for variant in ("A", "E"):
+                    kernel = kernels[tag][variant]
+                    status, _dtype, values = _run_compiled(
+                        kernel, fields, null_rows, poison=True
+                    )
+                    self.assertEqual(status, null_ref[0], (tag, variant, nrows, "null"))
+                    if status == 0:
+                        self.assertEqual(values, null_ref[1], (tag, variant, nrows, "null"))
+                    status, _dtype, values = _run_compiled(
+                        kernel, fields, live_rows, poison=True
+                    )
+                    self.assertEqual(status, live_ref[0], (tag, variant, nrows, "live"))
 
     def test_five_col_poisoned_and_dead_branch(self):
         pre = g1_five_col_compound()

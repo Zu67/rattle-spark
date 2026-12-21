@@ -123,13 +123,9 @@ def loop_goal_imports(variant: KernelVariant) -> str:
             "run_batch-loop-chunk-preserved-goal",
         ]
         if variant.simd:
-            names[2:2] = [
-                "run_batch-loop-i-init-goal",
-                "run_batch-loop-i-preserved-goal",
-            ]
             names.extend(
                 [
-                    "run_batch-returns-in-Err-2-goal",
+                    "run_batch-returns-then-out_ovf-ne0-goal",
                 ]
             )
         else:
@@ -177,11 +173,11 @@ def generate_invariants_record(project: Project, variant: KernelVariant) -> str:
             raise NotImplementedError(
                 "KernelVariant.D_HYBRID (unrolled) batch proofs are not generated"
             )
-        inner = f"""  loop-i = λ now.
+        if not variant.simd:
+            inner = f"""  loop-i = λ now.
     (8 * now.chunk + now.i ≤ now.nrows)
 {buf("8 * now.chunk + now.i")}"""
-        fields.insert(1, inner)
-        if not variant.simd:
+            fields.insert(1, inner)
             sparse = inner.replace("loop-i =", f"{SPARSE_INNER} =")
             fields.insert(2, sparse)
     joined = ";\n".join(fields) + ";"
@@ -221,33 +217,6 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
     if variant.simd:
         parts.append(_chunk_lemmas())
         parts.append(_chunk_init(out.width))
-        inner = _Loop(
-            name="loop-i",
-            row="known.row.result",
-            encoded="known.loop-i.encoded",
-            test="known.loop-i-test.is",
-            ranges="known.ranges-loop-i.i",
-            invariant="known.loop-i.invariant",
-            dense=False,
-            quiet_idx=6,
-            in_ok="known.in-Ok",
-            eval_row="known.eval_row",
-            if_not="known.if-not-is_null",
-            if_not_way="way.if-not-is_null",
-            store_id=f"known.{out.store}",
-            at_store_requires=f"known.at-{out.store}-requires",
-            as_mut_in_ok="known.as_mut_slice-in-Ok",
-            borrow_as_mut_in_ok="known.borrow-as_mut_slice-in-Ok",
-            as_mut_then="way.as_mut_slice-then-not-is_null",
-            borrow_as_mut_then="way.borrow-as_mut_slice-then-not-is_null",
-            set_bit="way.set_bit",
-            chunk="known.loop-chunk.chunk",
-            i="known.loop-i.i",
-            processed="8 * known.loop-chunk.chunk + known.loop-i.i",
-            next_processed="8 * known.loop-chunk.chunk + ((known.loop-i.i + 1) % address_space known.target)",
-            bounds="row_lt, chunk_lt, nchunks_is, row_from_i",
-        )
-        n_cols = len(project.inputs)
         row_loop = _Loop(
             name="loop-row",
             row="known.loop-row.row",
@@ -257,42 +226,32 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
             invariant="known.loop-row.invariant",
             dense=False,
             quiet_idx=6,
-            in_ok="known.in-Ok-eval_row",
-            eval_row="known.eval_row-2",
-            if_not="known.if-not-is_null-in-Ok",
-            if_not_way="way.if-not-is_null-in-Ok",
-            load_suffix="-2",
-            bit_kind="simd_tail",
+            in_ok="known.in-Ok",
+            eval_row="known.eval_row",
+            if_not="known.if-not-is_null",
+            if_not_way="way.if-not-is_null",
+            load_suffix="",
+            bit_kind="flat",
             store_id=f"known.{out.store}-in-Ok",
             at_store_requires=f"known.at-{out.store}-in-Ok-requires",
-            as_mut_in_ok="known.as_mut_slice-in-Ok-2",
-            borrow_as_mut_in_ok="known.borrow-as_mut_slice-in-Ok-2",
-            as_mut_then="way.as_mut_slice-then-not-is_null-2",
-            borrow_as_mut_then="way.borrow-as_mut_slice-then-not-is_null-2",
-            set_bit="way.set_bit-then-not-is_null",
-            bit_start=n_cols,
+            as_mut_in_ok="known.as_mut_slice-in-Ok",
+            borrow_as_mut_in_ok="known.borrow-as_mut_slice-in-Ok",
+            as_mut_then="way.as_mut_slice-then-not-is_null",
+            borrow_as_mut_then="way.borrow-as_mut_slice-then-not-is_null",
+            set_bit="way.set_bit",
+            bit_start=0,
         )
-        parts.append(_inner_init("run_batch-loop-i-init", "run_batch-loop-i-init-goal"))
-        parts.append(_row_preserved(project, out, inner))
-        parts.append(_chunk_preserved(variant))
+        parts.append(_simd_chunk_preserved(project, out))
         parts.append(_tail_init())
         parts.append(_row_preserved(project, out, row_loop))
-        parts.append(
-            _overflow_return(
-                project,
-                inner,
-                "run_batch-returns-in-Err",
-                "known.overflow_bytes",
-                "known.in-Err",
-            )
-        )
+        parts.append(_simd_overflow_return(project))
         parts.append(
             _overflow_return(
                 project,
                 row_loop,
-                "run_batch-returns-in-Err-2",
+                "run_batch-returns-in-Err",
                 "known.overflow_bytes-in-Err",
-                "known.in-Err-eval_row",
+                "known.in-Err",
             )
         )
         parts.append(_returns(row_loop, out.width, chunked=True))
@@ -408,6 +367,12 @@ chunk-inside row n bound = grind
 pub suc-add : (n m : ℕ) → suc (n + m) ≡ n + suc m
 suc-add n m = grind
 
+pub add8-mul : (n : ℕ) → 8 * n + 8 ≡ 8 * suc n
+add8-mul n = grind
+
+pub suc-row : (chunk k : ℕ) → 8 * chunk + (k + 1) ≡ suc (8 * chunk + k)
+suc-row chunk k = grind
+
 pub ones-bit : (k : ℕ) → k < 8 → not (eqb (bit_and 255 (2 ^ k)) 0) ≡ true
 ones-bit zero bound = refl
 ones-bit (suc zero) bound = refl
@@ -445,6 +410,201 @@ def _place_lemmas(project: Project) -> str:
                 f"    grind only (known.{name}_valid.is, known.{prev}_end.is, known.{prev}_vals.is, known.vlen.is, {prev}_place, counted) in"
             )
     return "\n".join(lines) + "\n"
+
+
+def _tile_load_ensures(field, lane: int) -> str:
+    load = LOAD_FOR[field.dtype]
+    if lane == 0:
+        return f"known.{load}-{field.name}.ensures.value"
+    return f"known.{load}-{field.name}-{lane + 1}.ensures.value"
+
+
+def _tile_load_result(field, lane: int) -> str:
+    load = LOAD_FOR[field.dtype]
+    if lane == 0:
+        return f"known.{load}-{field.name}.result"
+    return f"known.{load}-{field.name}-{lane + 1}.result"
+
+
+def _simd_load_hyps(project: Project) -> str:
+    names: list[str] = []
+    for field in project.inputs:
+        names.extend(_tile_load_ensures(field, i) for i in range(8))
+        names.extend(_tile_load_result(field, i) for i in range(8))
+        names.append(f"known.read_byte-{field.name}_vmask.ensures.value")
+    return ", ".join(names)
+
+
+def _simd_built_tile(field) -> str:
+    loads = " ".join(_tile_load_result(field, lane) for lane in range(8))
+    return f"set8 (replicate 8 (pos 0)) {loads}"
+
+
+def _simd_load_eqs(project: Project, indent: str = "      ") -> str:
+    """Each loaded lane equals `cN_val`, and `set8` of those loads is the tile."""
+    lines: list[str] = []
+    pad = indent
+    for index, field in enumerate(project.inputs):
+        if field.dtype is DataType.BOOL:
+            continue
+        name = field.name
+        loads = [_tile_load_result(field, lane) for lane in range(8)]
+        load_args = " ".join(loads)
+        built = _simd_built_tile(field)
+        lines.append(
+            f"{pad}let {name}_len8 : length (replicate 8 (pos 0)) ≡ 8 ="
+            f" length-replicate 8 (pos 0) in"
+        )
+        for lane in range(8):
+            load_e = _tile_load_ensures(field, lane)
+            load_r = loads[lane]
+            lines.append(
+                f"{pad}let {name}_v{lane} : {load_r} ≡"
+                f" c{index}_val known.args.bytes.now (8 * known.loop-chunk.chunk + {lane}) =\n"
+                f"{pad}  grind only ({load_e}, {load_r},"
+                f" {name}_place, {name}_bits, counted, chunk_lt, nchunks_is) in"
+            )
+            lines.append(
+                f"{pad}let {name}_set{lane} : get_or ({built}) {lane} (pos 0) ≡ {load_r} ="
+                f" set8_{lane} (replicate 8 (pos 0)) {load_args} (pos 0) {name}_len8 in"
+            )
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _simd_null_at(
+    project: Project, k: str, hk: str, tag: str, indent: str = "  "
+) -> str:
+    """Null (and BOOL value) of each column at lane `k`."""
+    pad = indent
+    lines = [
+        f"{pad}let row_{tag} : ℕ = 8 * known.loop-chunk.chunk + {k} in",
+        f"{pad}let quot_{tag} : row_{tag} / 8 ≡ known.loop-chunk.chunk ="
+        f" chunk-quot known.loop-chunk.chunk {k} {hk} in",
+        f"{pad}let rem_{tag} : row_{tag} % 8 ≡ {k} ="
+        f" chunk-rem known.loop-chunk.chunk {k} {hk} in",
+    ]
+    for index, field in enumerate(project.inputs):
+        name = field.name
+        vmask = f"known.read_byte-{name}_vmask.result"
+        read = f"known.read_byte-{name}_vmask.ensures.value"
+        lines.append(
+            f"{pad}let {name}_mask_{tag} : {vmask} ≡ byte_at known.args.bytes.now"
+            f" (c{index}_valid known.args.bytes.now + known.loop-chunk.chunk) =\n"
+            f"{pad}  grind only ({read}, {name}_bits, {name}_place, counted, quot_{tag}) in"
+        )
+        lines.append(
+            f"{pad}let {name}_bit_{tag} : bit_set known.args.bytes.now"
+            f" (c{index}_valid known.args.bytes.now) row_{tag} ≡ test_bit {vmask} {k} =\n"
+            f"{pad}  grind only ({name}_mask_{tag}, quot_{tag}, rem_{tag}, bit_set_test {vmask} {k},"
+            f" bit_and-two-pow {k} {vmask}) in"
+        )
+        lines.append(
+            f"{pad}let {name}_null_{tag} : not (tile_bit {vmask} {k}) ≡"
+            f" c{index}_null known.args.bytes.now row_{tag} =\n"
+            f"{pad}  grind only ({name}_bit_{tag}) in"
+        )
+        if field.dtype is DataType.BOOL:
+            lines.append(
+                f"{pad}let {name}_val_{tag} : tile_bit known.{name}_bits {k} ≡"
+                f" c{index}_val known.args.bytes.now row_{tag} =\n"
+                f"{pad}  grind only ({name}_null_{tag}, {_simd_load_hyps(project)},"
+                f" {name}_place, counted, quot_{tag}, rem_{tag}, chunk_lt, nchunks_is, {hk}) in"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def _simd_lane_glue(
+    project: Project, k: str = "k", hk: str = "hk", include_loads: bool = True
+) -> str:
+    """Relate tile lane `k` to `cN_null` / `cN_val` at row `8 * chunk + k`."""
+    lines = [
+        f"      let row_k : ℕ = 8 * known.loop-chunk.chunk + {k} in",
+        f"      let quot_k : row_k / 8 ≡ known.loop-chunk.chunk ="
+        f" chunk-quot known.loop-chunk.chunk {k} {hk} in",
+        f"      let rem_k : row_k % 8 ≡ {k} ="
+        f" chunk-rem known.loop-chunk.chunk {k} {hk} in",
+    ]
+    if include_loads:
+        lines.append(_simd_load_eqs(project).rstrip("\n"))
+    for index, field in enumerate(project.inputs):
+        name = field.name
+        vmask = f"known.read_byte-{name}_vmask.result"
+        read = f"known.read_byte-{name}_vmask.ensures.value"
+        lines.append(
+            f"      let {name}_mask : {vmask} ≡ byte_at known.args.bytes.now"
+            f" (c{index}_valid known.args.bytes.now + known.loop-chunk.chunk) =\n"
+            f"        grind only ({read}, {name}_bits, {name}_place, counted, quot_k) in"
+        )
+        lines.append(
+            f"      let {name}_bit : bit_set known.args.bytes.now"
+            f" (c{index}_valid known.args.bytes.now) row_k ≡ test_bit {vmask} {k} =\n"
+            f"        grind only ({name}_mask, quot_k, rem_k, bit_set_test {vmask} {k},"
+            f" bit_and-two-pow {k} {vmask}) in"
+        )
+        lines.append(
+            f"      let {name}_null_k : not (tile_bit {vmask} {k}) ≡"
+            f" c{index}_null known.args.bytes.now row_k =\n"
+            f"        grind only ({name}_bit) in"
+        )
+        if field.dtype is DataType.BOOL:
+            lines.append(
+                f"      let {name}_val_k : tile_bit known.{name}_bits {k} ≡"
+                f" c{index}_val known.args.bytes.now row_k =\n"
+                f"        grind only ({name}_null_k, {_simd_load_hyps(project)},"
+                f" {name}_place, counted, quot_k, rem_k, chunk_lt, nchunks_is, {hk}) in"
+            )
+        else:
+            built = _simd_built_tile(field)
+            comps = " ".join(
+                f"({name}_set{lane} ∙ {name}_v{lane})" for lane in range(8)
+            )
+            p_ty = (
+                f"λ n. get_or ({built}) n (pos 0) ≡ "
+                f"c{index}_val known.args.bytes.now (8 * known.loop-chunk.chunk + n)"
+            )
+            lines.append(
+                f"      let {name}_pick : get_or ({built}) {k} (pos 0) ≡"
+                f" c{index}_val known.args.bytes.now row_k =\n"
+                f"        by_lane8 {{P = {p_ty}}} {comps} {k} {hk} in"
+            )
+    return "\n".join(line for line in lines if line) + "\n"
+
+
+def _simd_snap_hyps(project: Project) -> str:
+    names: list[str] = []
+    for field in project.inputs:
+        if field.dtype is DataType.BOOL:
+            continue
+        names.extend(f"known.{field.name}_l{lane}.result" for lane in range(8))
+    return ", ".join(names)
+
+
+def _simd_glue_hyps(project: Project) -> str:
+    names: list[str] = []
+    for field in project.inputs:
+        names.append(f"{field.name}_null_k")
+        if field.dtype is DataType.BOOL:
+            names.append(f"{field.name}_val_k")
+        else:
+            names.append(f"{field.name}_pick")
+            names.extend(f"{field.name}_v{lane}" for lane in range(8))
+            names.extend(f"{field.name}_set{lane}" for lane in range(8))
+    names.append(_simd_load_hyps(project))
+    return ", ".join(names)
+
+
+def _out_lane_value(out: _Out, lane: int) -> str:
+    if out.bits is None:
+        return f"known.out{lane}_bit.result"
+    if lane == 0:
+        return "known.element-out_vals.value"
+    return f"known.element-out_vals-{lane + 1}.value"
+
+
+def _out_lane_elem_is(lane: int) -> str:
+    if lane == 0:
+        return "known.element-out_vals.is"
+    return f"known.element-out_vals-{lane + 1}.is"
 
 
 def _bit_facts(project: Project, loop: _Loop) -> list[str]:
@@ -578,6 +738,822 @@ unfolding validity_upto values_upto stamp_header
   let formed : well_formed known.args.bytes.now ≡ true = grind in
   let quiet : no_overflow_before known.args.bytes.now ({processed}) = grind in
   (bound, buf_len, header, bits, values, formed, quiet)
+
+"""
+
+
+def _simd_put_step_lemma(out: _Out) -> str:
+    """One-lane store: header/validity stay, values_upto steps by one row."""
+    w = out.width
+    nbits = out.bits or 32
+    if out.bits is None:
+        val_ty = "Bool"
+        stored = "cond val (1 ∷ []) (0 ∷ [])"
+        at = "13 + vln + row"
+        drop_off = "vlen nrows + row"
+        put_call = f"{out.put} encoded ({at}) val"
+    else:
+        val_ty = "ℤ"
+        stored = f"little_endian {w} (unsigned {nbits} val)"
+        at = f"13 + vln + row * {w}"
+        drop_off = f"vlen nrows + row * {w}"
+        put_call = f"{out.put} encoded ({at}) val"
+    return f"""pub simd_put_step :
+  (encoded bytes : List ℕ) (nrows row vln : ℕ) (val : {val_ty}) →
+  (vln ≡ vlen nrows) →
+  (length encoded ≡ 13 + vlen nrows + nrows * {w}) →
+  (take 13 encoded ≡ header_bytes nrows) →
+  (drop (13 + vlen nrows) encoded ≡ values_upto bytes row ++ replicate ((nrows - row) * {w}) 0) →
+  (row < nrows) →
+  (row_bytes bytes row ≡ {stored}) →
+  ({at} + {w} ≤ length encoded) →
+  (length ({put_call}) ≡ 13 + vlen nrows + nrows * {w})
+  × (take 13 ({put_call}) ≡ header_bytes nrows)
+  × (take (vlen nrows) (drop 13 ({put_call})) ≡ take (vlen nrows) (drop 13 encoded))
+  × (drop (13 + vlen nrows) ({put_call}) ≡ values_upto bytes (suc row) ++ replicate ((nrows - suc row) * {w}) 0)
+unfolding {out.put} put_bytes row_bytes values_upto
+simd_put_step encoded bytes nrows row vln val hvln hlen hhdr hvals hrow hpay hroom =
+  let at : ℕ = {at} in
+  let written : List ℕ = {put_call} in
+  let stored_len : length ({stored}) ≡ {w} = grind in
+  let room_put : at + length ({stored}) ≤ length encoded = grind only (hroom, stored_len) in
+  let prefix : length (values_upto bytes row) ≡ row * {w} = values-length bytes row in
+  let wide : length (row_bytes bytes row) ≡ {w} = row-width bytes row in
+  let room_fill : (nrows - row) * {w} ≡ ((nrows - row - 1) * {w}) + {w} = grind only (hrow) in
+  let filled : drop (13 + vlen nrows) encoded ≡ values_upto bytes row ++ replicate (((nrows - row - 1) * {w}) + {w}) 0 =
+    grind only (hvals, room_fill) in
+  let stepped : put_bytes (drop (13 + vlen nrows) encoded) (row * {w}) (row_bytes bytes row)
+      ≡ values_upto bytes row ++ row_bytes bytes row ++ replicate ((nrows - row - 1) * {w}) 0 =
+    grind only (fill-step-w (drop (13 + vlen nrows) encoded) (values_upto bytes row) (row_bytes bytes row) ((nrows - row - 1) * {w}) {w} filled wide, prefix) in
+  let blen : length written ≡ 13 + vlen nrows + nrows * {w} =
+    grind only (hlen, stored_len, room_put, hvln, put-length encoded ({stored}) at room_put) in
+  let header : take 13 written ≡ header_bytes nrows =
+    grind only (hhdr, stored_len, hvln, take-put-after encoded ({stored}) 13 at (grind) (grind only (hlen, hrow, hvln))) in
+  let drop_room : 13 + ({drop_off}) + length ({stored}) ≤ length encoded =
+    grind only (room_put, hvln) in
+  let bits : take (vlen nrows) (drop 13 written) ≡ take (vlen nrows) (drop 13 encoded) =
+    grind only (
+      stored_len, blen, hlen, hrow, hvln,
+      drop-put-after encoded ({stored}) 13 ({drop_off}) drop_room,
+      take-put-after (drop 13 encoded) ({stored}) (vlen nrows) ({drop_off})
+        (grind) (grind only (hlen, hrow, stored_len, hvln))
+    ) in
+  let values : drop (13 + vlen nrows) written
+      ≡ values_upto bytes (suc row) ++ replicate ((nrows - suc row) * {w}) 0 =
+    grind only (
+      stepped, hpay, stored_len, hlen, hrow, wide, prefix, hvln,
+      drop-drop (vlen nrows) 13 written,
+      drop-drop (vlen nrows) 13 encoded,
+      drop-put-after encoded (row_bytes bytes row) 13 ({drop_off})
+        (grind only (hlen, hrow, wide, hpay, hvln)),
+      drop-put-after (drop 13 encoded) (row_bytes bytes row) (vlen nrows) (row * {w})
+        (grind only (hlen, hrow, wide, hpay, hvln))
+    ) in
+  (blen, header, bits, values)
+
+"""
+
+
+def _simd_unrolled_stores(project: Project, out: _Out) -> str:
+    """Eight constant-index lane stores after the chunk validity byte."""
+    w = out.width
+    nbits = out.bits or 32
+    blocks: list[str] = []
+    prev_enc = "known.borrow-as_mut_slice-2.new"
+    prev_bits, prev_header, prev_buf, prev_vals = "bits", "header", "buf_len", "values"
+    for lane in range(8):
+        slice_n = 3 + lane
+        store_id = out.store if lane == 0 else f"{out.store}-{lane + 1}"
+        at_req = (
+            f"known.at-{out.store}-requires"
+            if lane == 0
+            else f"known.at-{out.store}-{lane + 1}-requires"
+        )
+        stored_arg = _out_lane_value(out, lane)
+        if out.bits is None:
+            stored_term = f"cond {stored_arg} (1 ∷ []) (0 ∷ [])"
+            out_get = ""
+        else:
+            stored_term = f"little_endian {w} (unsigned {nbits} {stored_arg})"
+            out_get = (
+                f"  let out_get{lane} : tile_lane known.borrow-eval_tile8.new {lane} ≡ {stored_arg} =\n"
+                f"    get_or_of_some known.borrow-eval_tile8.new {lane} {stored_arg} (pos 0) {_out_lane_elem_is(lane)} in\n"
+            )
+        row = f"(8 * known.loop-chunk.chunk + {lane})"
+        payload_hyps = [f"out_get{lane}"] if out.bits is not None else [stored_arg]
+        for field in project.inputs:
+            payload_hyps.append(f"{field.name}_null_{lane}")
+            if field.dtype is DataType.BOOL:
+                payload_hyps.append(f"{field.name}_val_{lane}")
+            else:
+                payload_hyps.append(f"{field.name}_set{lane}")
+                payload_hyps.append(f"{field.name}_v{lane}")
+        payload_part = ", ".join(payload_hyps)
+        null_lets = _simd_null_at(project, k=str(lane), hk="omega", tag=str(lane))
+        at = f"13 + known.vlen.result + {row} * {w}"
+        blocks.append(
+            f"""{null_lets}{out_get}  let store_old{lane} : known.as_mut_slice-{slice_n}.result.old ≡ {prev_enc} =
+    known.as_mut_slice-{slice_n}.ensures.before in
+  let stored{lane} : known.borrow-{slice_n}.new ≡ {out.put} known.as_mut_slice-{slice_n}.result.old ({at}) {stored_arg} =
+    grind only (known.{store_id}.ensures.value) in
+  let slice_new{lane} : known.as_mut_slice-{slice_n}.result.new ≡ known.borrow-{slice_n}.new =
+    grind only (known.end-value-{slice_n}) in
+  let vec_new{lane} : known.borrow-as_mut_slice-{slice_n}.new ≡ known.as_mut_slice-{slice_n}.result.new =
+    known.as_mut_slice-{slice_n}.ensures.after in
+  let final{lane} : known.borrow-as_mut_slice-{slice_n}.new ≡ {out.put} {prev_enc} ({at}) {stored_arg} =
+    grind only (vec_new{lane}, slice_new{lane}, stored{lane}, store_old{lane}) in
+  let old_len{lane} : length {prev_enc} ≡ 13 + vlen known.nrows.result + known.nrows.result * {w} =
+    grind only ({prev_buf}, vlen_is) in
+  let row_lt{lane} : {row} < known.nrows.result =
+    grind only (chunk_lt, nchunks_is, mul8-lt known.loop-chunk.chunk {lane} known.nrows.result) in
+  let room{lane} : {at} + {w} ≤ length {prev_enc} =
+    grind only (old_len{lane}, vlen_is, row_lt{lane}, {at_req}) in
+  let post{lane} = known.eval_tile8-out_valid.ensures.value {lane} omega in
+  let payload{lane} : row_bytes known.args.bytes.now {row} ≡ {stored_term} =
+    elim post{lane} [
+      inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit {lane}))
+    | inr miss ↦ grind only (miss.2, miss.3, {payload_part}, {stored_arg}, known.borrow-eval_tile8.new, counted, chunk_lt, nchunks_is)
+    ] in
+  let step{lane} = simd_put_step {prev_enc} known.args.bytes.now known.nrows.result {row} known.vlen.result {stored_arg}
+    vlen_is old_len{lane} {prev_header} {prev_vals} row_lt{lane} payload{lane} room{lane} in
+  let next_idx{lane} : 8 * known.loop-chunk.chunk + {lane + 1} ≡ suc {row} =
+    suc-row known.loop-chunk.chunk {lane} in
+  let buf_len{lane} : length known.borrow-as_mut_slice-{slice_n}.new ≡ 13 + vlen known.nrows.result + known.nrows.result * {w} =
+    ap (λ xs. length xs) final{lane} ∙ step{lane}.0 in
+  let header{lane} : take 13 known.borrow-as_mut_slice-{slice_n}.new ≡ header_bytes known.nrows.result =
+    ap (λ xs. take 13 xs) final{lane} ∙ step{lane}.1 in
+  let bits{lane} : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-{slice_n}.new)
+      ≡ validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk + 8) =
+    ap (λ xs. take (vlen known.nrows.result) (drop 13 xs)) final{lane} ∙ step{lane}.2 ∙ {prev_bits} in
+  let values{lane} : drop (13 + vlen known.nrows.result) known.borrow-as_mut_slice-{slice_n}.new
+      ≡ values_upto known.args.bytes.now (8 * known.loop-chunk.chunk + {lane + 1})
+        ++ replicate ((known.nrows.result - (8 * known.loop-chunk.chunk + {lane + 1})) * {w}) 0 =
+    ap (λ xs. drop (13 + vlen known.nrows.result) xs) final{lane} ∙ step{lane}.3 ∙
+      sym (ap (λ m. values_upto known.args.bytes.now m ++ replicate ((known.nrows.result - m) * {w}) 0) next_idx{lane}) in
+"""
+        )
+        prev_enc = f"known.borrow-as_mut_slice-{slice_n}.new"
+        prev_bits, prev_header, prev_buf, prev_vals = (
+            f"bits{lane}",
+            f"header{lane}",
+            f"buf_len{lane}",
+            f"values{lane}",
+        )
+    return "".join(blocks) + """  let buf_len8 = buf_len7 in
+  let header8 = header7 in
+  let bits8 = bits7 in
+  let values8 = values7 in
+"""
+
+
+def _simd_chunk_preserved(project: Project, out: _Out) -> str:
+    """One SIMD chunk: `put_byte` validity plus eight constant-index lane stores."""
+    glue = _simd_lane_glue(project, include_loads=False)
+    glue_hyps = _simd_glue_hyps(project)
+    place = _place_lemmas(project)
+    load_eqs = _simd_load_eqs(project, indent="  ")
+    width = out.width
+    store_steps = _simd_unrolled_stores(project, out)
+    put_step = _simd_put_step_lemma(out)
+    return f"""pub fill-step-w :
+    (out prefix chunk : List ℕ) (rest w : ℕ) →
+    (out ≡ prefix ++ replicate (rest + w) 0) →
+    (length chunk ≡ w) →
+    put_bytes out (length prefix) chunk ≡ prefix ++ chunk ++ replicate rest 0
+unfolding put_bytes
+fill-step-w out prefix chunk rest w filled wide =
+  let front : take (length prefix) out ≡ prefix =
+    grind only (filled, take_left prefix (replicate (rest + w) 0)) in
+  let tail : drop (length prefix) out ≡ replicate (rest + w) 0 =
+    grind only (filled, drop_left prefix (replicate (rest + w) 0)) in
+  let zero : ℕ = 0 in
+  let after : drop (length prefix + w) out ≡ replicate rest zero =
+    grind only (tail, drop-drop w (length prefix) out, drop-replicate w (rest + w) zero) in
+  grind only (front, after, wide)
+
+{put_step}by_lane8 : {{P : ℕ → Type 0}}
+    → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7
+    → (k : ℕ) → k < 8 → P k
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 zero _ = p0
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc zero) _ = p1
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc zero)) _ = p2
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc zero))) _ = p3
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc zero)))) _ = p4
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc zero))))) _ = p5
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc zero)))))) _ = p6
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = p7
+by_lane8 _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) hk = grind_qf only (hk)
+
+get_or_of_some : (l : List ℤ) → (i : ℕ) → (x d : ℤ)
+    → (get_elem? l i ≡ some x) → get_or l i d ≡ x
+get_or_of_some [] i x d h = grind only (h)
+get_or_of_some (a ∷ xs) zero x d h = grind only (h)
+get_or_of_some (a ∷ xs) (suc i) x d h = get_or_of_some xs i x d h
+
+abbrev set8 : List ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → List ℤ
+set8 l v0 v1 v2 v3 v4 v5 v6 v7 =
+    set (set (set (set (set (set (set (set l 0 v0) 1 v1) 2 v2) 3 v3) 4 v4) 5 v5) 6 v6) 7 v7
+
+set8_0 : (l : List ℤ) → (v0 v1 v2 v3 v4 v5 v6 v7 d : ℤ) → (length l ≡ 8)
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 0 d ≡ v0
+set8_0 l v0 v1 v2 v3 v4 v5 v6 v7 d hl = grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+set8_1 : (l : List ℤ) → (v0 v1 v2 v3 v4 v5 v6 v7 d : ℤ) → (length l ≡ 8)
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 1 d ≡ v1
+set8_1 l v0 v1 v2 v3 v4 v5 v6 v7 d hl = grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+set8_2 : (l : List ℤ) → (v0 v1 v2 v3 v4 v5 v6 v7 d : ℤ) → (length l ≡ 8)
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 2 d ≡ v2
+set8_2 l v0 v1 v2 v3 v4 v5 v6 v7 d hl = grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+set8_3 : (l : List ℤ) → (v0 v1 v2 v3 v4 v5 v6 v7 d : ℤ) → (length l ≡ 8)
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 3 d ≡ v3
+set8_3 l v0 v1 v2 v3 v4 v5 v6 v7 d hl = grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+set8_4 : (l : List ℤ) → (v0 v1 v2 v3 v4 v5 v6 v7 d : ℤ) → (length l ≡ 8)
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 4 d ≡ v4
+set8_4 l v0 v1 v2 v3 v4 v5 v6 v7 d hl = grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+set8_5 : (l : List ℤ) → (v0 v1 v2 v3 v4 v5 v6 v7 d : ℤ) → (length l ≡ 8)
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 5 d ≡ v5
+set8_5 l v0 v1 v2 v3 v4 v5 v6 v7 d hl = grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+set8_6 : (l : List ℤ) → (v0 v1 v2 v3 v4 v5 v6 v7 d : ℤ) → (length l ≡ 8)
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 6 d ≡ v6
+set8_6 l v0 v1 v2 v3 v4 v5 v6 v7 d hl = grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+set8_7 : (l : List ℤ) → (v0 v1 v2 v3 v4 v5 v6 v7 d : ℤ) → (length l ≡ 8)
+    → get_or (set8 l v0 v1 v2 v3 v4 v5 v6 v7) 7 d ≡ v7
+set8_7 l v0 v1 v2 v3 v4 v5 v6 v7 d hl = grind only (get_or-set-ne, get_or-set_same, length-set, hl)
+
+pub bit_set_test : (x k : ℕ) → not (eqb (bit_and x (2 ^ k)) 0) ≡ test_bit x k
+bit_set_test x k = grind only (bit_and-two-pow k x)
+
+pub get_or-with_bit-ne : (xs : List ℕ) (row i : ℕ) → i ≢ row / 8 →
+  get_or (with_bit xs row) i 0 ≡ get_or xs i 0
+unfolding with_bit
+get_or-with_bit-ne xs row i h =
+  get_or-set-ne xs (row / 8) i (bit_or (get_or xs (row / 8) 0) (2 ^ (row % 8))) 0 (λ e. h (sym e))
+
+pub get_or-replicate-zero : (n i : ℕ) → get_or (replicate n zero) i zero ≡ zero
+unfolding replicate
+get_or-replicate-zero zero i = refl
+get_or-replicate-zero (suc n) zero = refl
+get_or-replicate-zero (suc n) (suc i) = get_or-replicate-zero n i
+
+pub validity_fresh : (bytes : List ℕ) (n i : ℕ) → n ≤ 8 * i → get_or (validity_upto bytes n) i 0 ≡ 0
+unfolding validity_upto with_bit
+validity_fresh bytes zero i h =
+  get_or-replicate-zero (vlen (nrows_of bytes)) i
+validity_fresh bytes (suc n) i h =
+  let prev : get_or (validity_upto bytes n) i 0 ≡ 0 =
+    validity_fresh bytes n i (grind only (h)) in
+  grind only (prev, h, get_or-set-ne, get_or-with_bit-ne)
+
+pub take_drop_set13 : (xs : List ℕ) (chunk m vlen : ℕ) →
+  chunk < vlen → take vlen (drop 13 (set xs (13 + chunk) m)) ≡ set (take vlen (drop 13 xs)) chunk m
+take_drop_set13 xs chunk m vlen inside = grind only (drop-set-add, take-set)
+
+pub with_bit-chunk-get : (xs : List ℕ) (chunk k : ℕ) → k < 8 → chunk < length xs →
+  get_or (with_bit xs (8 * chunk + k)) chunk 0 ≡ bit_or (get_or xs chunk 0) (2 ^ k)
+unfolding with_bit
+with_bit-chunk-get xs chunk k hk inside =
+  grind only (chunk-quot chunk k hk, chunk-rem chunk k hk, get_or-set_same xs chunk (bit_or (get_or xs chunk 0) (2 ^ k)) 0 inside)
+
+pub with_bit-chunk-other : (xs : List ℕ) (chunk k i : ℕ) → k < 8 → i ≢ chunk →
+  get_or (with_bit xs (8 * chunk + k)) i 0 ≡ get_or xs i 0
+unfolding with_bit
+with_bit-chunk-other xs chunk k i hk diff =
+  grind only (chunk-quot chunk k hk, chunk-rem chunk k hk, get_or-set-ne, get_or-with_bit-ne, diff)
+
+pub validity_succ_chunk : (bytes : List ℕ) (chunk k : ℕ) → k < 8 →
+  chunk < vlen (nrows_of bytes) →
+  get_or (validity_upto bytes (suc (8 * chunk + k))) chunk 0
+    ≡ cond (row_null bytes (8 * chunk + k))
+        (get_or (validity_upto bytes (8 * chunk + k)) chunk 0)
+        (bit_or (get_or (validity_upto bytes (8 * chunk + k)) chunk 0) (2 ^ k))
+unfolding validity_upto
+validity_succ_chunk bytes chunk k hk inside =
+  let kept : length (validity_upto bytes (8 * chunk + k)) ≡ vlen (nrows_of bytes) =
+    bits-length bytes (8 * chunk + k) in
+  grind only (with_bit-chunk-get (validity_upto bytes (8 * chunk + k)) chunk k hk (grind only (inside, kept)), chunk-quot, chunk-rem)
+
+pub validity_succ_other : (bytes : List ℕ) (chunk k i : ℕ) → k < 8 → i ≢ chunk →
+  get_or (validity_upto bytes (suc (8 * chunk + k))) i 0
+    ≡ get_or (validity_upto bytes (8 * chunk + k)) i 0
+unfolding validity_upto
+validity_succ_other bytes chunk k i hk diff =
+  grind only (with_bit-chunk-other (validity_upto bytes (8 * chunk + k)) chunk k i hk diff, chunk-quot, chunk-rem)
+
+pub validity_tile_other : (bytes : List ℕ) (chunk i : ℕ) → i ≢ chunk →
+  get_or (validity_upto bytes (8 * chunk + 8)) i 0 ≡ get_or (validity_upto bytes (8 * chunk)) i 0
+validity_tile_other bytes chunk i off =
+  let n : ℕ = 8 * chunk in
+  let s0 : get_or (validity_upto bytes (suc (n + 0))) i 0 ≡ get_or (validity_upto bytes (n + 0)) i 0 =
+    validity_succ_other bytes chunk 0 i (grind) off in
+  let u0 : suc (n + 0) ≡ n + 1 = grind in
+  let t0 : get_or (validity_upto bytes (n + 1)) i 0 ≡ get_or (validity_upto bytes (n + 0)) i 0 =
+    sym (ap (λ m. get_or (validity_upto bytes m) i 0) u0) ∙ s0 in
+  let s1 : get_or (validity_upto bytes (suc (n + 1))) i 0 ≡ get_or (validity_upto bytes (n + 1)) i 0 =
+    validity_succ_other bytes chunk 1 i (grind) off in
+  let u1 : suc (n + 1) ≡ n + 2 = grind in
+  let t1 : get_or (validity_upto bytes (n + 2)) i 0 ≡ get_or (validity_upto bytes (n + 1)) i 0 =
+    sym (ap (λ m. get_or (validity_upto bytes m) i 0) u1) ∙ s1 in
+  let s2 : get_or (validity_upto bytes (suc (n + 2))) i 0 ≡ get_or (validity_upto bytes (n + 2)) i 0 =
+    validity_succ_other bytes chunk 2 i (grind) off in
+  let u2 : suc (n + 2) ≡ n + 3 = grind in
+  let t2 : get_or (validity_upto bytes (n + 3)) i 0 ≡ get_or (validity_upto bytes (n + 2)) i 0 =
+    sym (ap (λ m. get_or (validity_upto bytes m) i 0) u2) ∙ s2 in
+  let s3 : get_or (validity_upto bytes (suc (n + 3))) i 0 ≡ get_or (validity_upto bytes (n + 3)) i 0 =
+    validity_succ_other bytes chunk 3 i (grind) off in
+  let u3 : suc (n + 3) ≡ n + 4 = grind in
+  let t3 : get_or (validity_upto bytes (n + 4)) i 0 ≡ get_or (validity_upto bytes (n + 3)) i 0 =
+    sym (ap (λ m. get_or (validity_upto bytes m) i 0) u3) ∙ s3 in
+  let s4 : get_or (validity_upto bytes (suc (n + 4))) i 0 ≡ get_or (validity_upto bytes (n + 4)) i 0 =
+    validity_succ_other bytes chunk 4 i (grind) off in
+  let u4 : suc (n + 4) ≡ n + 5 = grind in
+  let t4 : get_or (validity_upto bytes (n + 5)) i 0 ≡ get_or (validity_upto bytes (n + 4)) i 0 =
+    sym (ap (λ m. get_or (validity_upto bytes m) i 0) u4) ∙ s4 in
+  let s5 : get_or (validity_upto bytes (suc (n + 5))) i 0 ≡ get_or (validity_upto bytes (n + 5)) i 0 =
+    validity_succ_other bytes chunk 5 i (grind) off in
+  let u5 : suc (n + 5) ≡ n + 6 = grind in
+  let t5 : get_or (validity_upto bytes (n + 6)) i 0 ≡ get_or (validity_upto bytes (n + 5)) i 0 =
+    sym (ap (λ m. get_or (validity_upto bytes m) i 0) u5) ∙ s5 in
+  let s6 : get_or (validity_upto bytes (suc (n + 6))) i 0 ≡ get_or (validity_upto bytes (n + 6)) i 0 =
+    validity_succ_other bytes chunk 6 i (grind) off in
+  let u6 : suc (n + 6) ≡ n + 7 = grind in
+  let t6 : get_or (validity_upto bytes (n + 7)) i 0 ≡ get_or (validity_upto bytes (n + 6)) i 0 =
+    sym (ap (λ m. get_or (validity_upto bytes m) i 0) u6) ∙ s6 in
+  let s7 : get_or (validity_upto bytes (suc (n + 7))) i 0 ≡ get_or (validity_upto bytes (n + 7)) i 0 =
+    validity_succ_other bytes chunk 7 i (grind) off in
+  let u7 : suc (n + 7) ≡ n + 8 = grind in
+  let t7 : get_or (validity_upto bytes (n + 8)) i 0 ≡ get_or (validity_upto bytes (n + 7)) i 0 =
+    sym (ap (λ m. get_or (validity_upto bytes m) i 0) u7) ∙ s7 in
+  let n0 : n + 0 ≡ n = grind in
+  t7 ∙ t6 ∙ t5 ∙ t4 ∙ t3 ∙ t2 ∙ t1 ∙ t0 ∙ ap (λ m. get_or (validity_upto bytes m) i 0) n0
+
+pub pow_lt_256 : (k : ℕ) → k < 8 → 2 ^ k < 256
+pow_lt_256 k hk = grind
+
+pub get_or-oob : (xs : List ℕ) (i : ℕ) → ¬ (i < length xs) → get_or xs i 0 ≡ 0
+get_or-oob [] i h = refl
+get_or-oob (x ∷ xs) zero h = absurd (h grind)
+get_or-oob (x ∷ xs) (suc i) h =
+  get_or-oob xs i (λ lt. h grind)
+
+pub get_or-set-oob : (xs : List ℕ) (j i v : ℕ) → ¬ (i < length xs) → get_or (set xs j v) i 0 ≡ 0
+unfolding set
+get_or-set-oob [] j i v h = refl
+get_or-set-oob (x ∷ xs) j zero v h = absurd (h grind)
+get_or-set-oob (x ∷ xs) zero (suc i) v h =
+  get_or-oob xs i (λ lt. h grind)
+get_or-set-oob (x ∷ xs) (suc j) (suc i) v h =
+  get_or-set-oob xs j i v (λ lt. h grind)
+
+pub get_or-with_bit-same : (xs : List ℕ) (row : ℕ) →
+  row / 8 < length xs →
+  get_or (with_bit xs row) (row / 8) 0 ≡ bit_or (get_or xs (row / 8) 0) (2 ^ (row % 8))
+unfolding with_bit
+get_or-with_bit-same xs row inside =
+  get_or-set_same xs (row / 8) (bit_or (get_or xs (row / 8) 0) (2 ^ (row % 8))) 0 inside
+
+pub validity_byte_lt : (bytes : List ℕ) (m i : ℕ) → get_or (validity_upto bytes m) i 0 < 256
+unfolding validity_upto with_bit
+validity_byte_lt bytes zero i =
+  grind only (get_or-replicate-zero (vlen (nrows_of bytes)) i)
+validity_byte_lt bytes (suc m) i =
+  let prev : get_or (validity_upto bytes m) i 0 < 256 =
+    validity_byte_lt bytes m i in
+  let kept : length (validity_upto bytes m) ≡ vlen (nrows_of bytes) =
+    bits-length bytes m in
+  let at_byte : (i ≡ m / 8) ⊎ (i ≢ m / 8) = grind in
+  let is_null : (row_null bytes m ≡ true) ⊎ (row_null bytes m ≡ false) = grind in
+  elim at_byte [
+    inl same ↦
+      elim is_null [
+        inl n ↦ grind only (prev, n)
+      | inr v ↦
+          let inside : (i < length (validity_upto bytes m)) ⊎ ¬ (i < length (validity_upto bytes m)) = grind in
+          elim inside [
+            inl fits ↦
+              let k8 : m % 8 < 8 = grind in
+              let grew : bit_or (get_or (validity_upto bytes m) i 0) (2 ^ (m % 8)) < 256 =
+                bit_or-lt-two-pow 8 (get_or (validity_upto bytes m) i 0) (2 ^ (m % 8)) prev (pow_lt_256 (m % 8) k8) in
+              grind only (prev, v, same, grew, get_or-with_bit-same, kept, fits, k8)
+            | inr miss ↦ grind only (prev, v, same, miss, kept, get_or-set-oob, get_or-oob)
+          ]
+      ]
+    | inr off ↦ grind only (prev, off, get_or-with_bit-ne)
+  ]
+
+pub validity_bit_upto :
+  (bytes : List ℕ) (chunk k j : ℕ) →
+  j < 8 → k ≤ 8 → chunk < vlen (nrows_of bytes) →
+  test_bit (get_or (validity_upto bytes (8 * chunk + k)) chunk 0) j ≡
+    cond (ltb j k) (cond (row_null bytes (8 * chunk + j)) false true) false
+unfolding validity_upto with_bit
+validity_bit_upto bytes chunk zero j hj hk inside =
+  let n0 : 8 * chunk + 0 ≡ 8 * chunk = grind in
+  let fresh : get_or (validity_upto bytes (8 * chunk)) chunk 0 ≡ 0 =
+    validity_fresh bytes (8 * chunk) chunk (grind) in
+  grind only (fresh, n0, zero-test_bit j, hj)
+validity_bit_upto bytes chunk (suc k) j hj hk inside =
+  let k8 : k < 8 = grind only (hk) in
+  let prev : test_bit (get_or (validity_upto bytes (8 * chunk + k)) chunk 0) j ≡
+      cond (ltb j k) (cond (row_null bytes (8 * chunk + j)) false true) false =
+    validity_bit_upto bytes chunk k j hj (grind only (hk)) inside in
+  let step : get_or (validity_upto bytes (suc (8 * chunk + k))) chunk 0
+      ≡ cond (row_null bytes (8 * chunk + k))
+          (get_or (validity_upto bytes (8 * chunk + k)) chunk 0)
+          (bit_or (get_or (validity_upto bytes (8 * chunk + k)) chunk 0) (2 ^ k)) =
+    validity_succ_chunk bytes chunk k k8 inside in
+  let lifted : suc (8 * chunk + k) ≡ 8 * chunk + suc k = suc-add (8 * chunk) k in
+  grind only (prev, step, lifted, hj, k8, test_bit-bit_or, test_bit-two-pow, zero-test_bit)
+
+pub validity_tile_get : (bytes : List ℕ) (chunk mask : ℕ) →
+  mask < 256 →
+  chunk < vlen (nrows_of bytes) →
+  ((k : ℕ) → k < 8 → test_bit mask k ≡ cond (row_null bytes (8 * chunk + k)) false true) →
+  get_or (validity_upto bytes (8 * chunk + 8)) chunk 0 ≡ mask
+validity_tile_get bytes chunk mask hmask inside bits =
+  let acc_lt : get_or (validity_upto bytes (8 * chunk + 8)) chunk 0 < 256 =
+    validity_byte_lt bytes (8 * chunk + 8) chunk in
+  let digits : (k : ℕ) → k < 8 →
+      test_bit (get_or (validity_upto bytes (8 * chunk + 8)) chunk 0) k ≡ test_bit mask k =
+    λ k hk.
+      let up : test_bit (get_or (validity_upto bytes (8 * chunk + 8)) chunk 0) k ≡
+          cond (ltb k 8) (cond (row_null bytes (8 * chunk + k)) false true) false =
+        validity_bit_upto bytes chunk 8 k hk (grind) inside in
+      grind only (up, bits k hk, hk) in
+  eq_of_test_bit-eq_of_lt 8 (get_or (validity_upto bytes (8 * chunk + 8)) chunk 0) mask acc_lt hmask digits
+
+pub run_batch-loop-chunk-preserved {{𝓁}} : run_batch-loop-chunk-preserved-goal {{𝓁}}
+unfolding validity_upto values_upto put_byte {out.put} row_bytes eval_tile8_post tile_bit tile_lane with_bit bit_set byte_at put_bytes replicate
+run_batch-loop-chunk-preserved known =
+  let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
+    grind only (known.nrows.is, known.read_u32.ensures.value) in
+{place}  let bound : 8 * known.loop-chunk.chunk + 0 ≤ known.nrows.result =
+    grind only (known.loop-chunk.invariant) in
+  let nchunks_is : known.nchunks.result ≡ known.nrows.result / 8 =
+    grind only (known.nchunks.is) in
+  let chunk_lt : known.loop-chunk.chunk < known.nchunks.result =
+    grind only (known.loop-chunk-test.is) in
+  let vlen_is : known.vlen.result ≡ vlen known.nrows.result =
+    grind only (known.vlen.is) in
+{load_eqs}
+  let slice_old : known.as_mut_slice-2.result.old ≡ known.loop-chunk.encoded =
+    known.as_mut_slice-2.ensures.before in
+  let written : known.borrow-2.new ≡ put_byte known.as_mut_slice-2.result.old (13 + known.loop-chunk.chunk) known.eval_tile8-out_valid.result.0 =
+    grind only (known.put_byte.ensures.value) in
+  let vec_new : known.borrow-as_mut_slice-2.new ≡ known.as_mut_slice-2.result.new =
+    known.as_mut_slice-2.ensures.after in
+  let slice_new : known.as_mut_slice-2.result.new ≡ known.borrow-2.new =
+    grind only (known.end-value-2) in
+  let final : known.borrow-as_mut_slice-2.new ≡ put_byte known.loop-chunk.encoded (13 + known.loop-chunk.chunk) known.eval_tile8-out_valid.result.0 =
+    grind only (vec_new, slice_new, written, slice_old) in
+  let old_len : length known.loop-chunk.encoded ≡ 13 + vlen known.nrows.result + known.nrows.result * {width} =
+    grind only (known.loop-chunk.invariant) in
+  let buf_len : length known.borrow-as_mut_slice-2.new ≡ 13 + vlen known.nrows.result + known.nrows.result * {width} =
+    grind only (final, old_len, length-set) in
+  let header : take 13 known.borrow-as_mut_slice-2.new ≡ header_bytes known.nrows.result =
+    grind only (final, known.loop-chunk.invariant, take-set_of_le, chunk_lt, nchunks_is, vlen_is) in
+  let values : drop (13 + vlen known.nrows.result) known.borrow-as_mut_slice-2.new
+      ≡ values_upto known.args.bytes.now (8 * known.loop-chunk.chunk + 0)
+        ++ replicate ((known.nrows.result - (8 * known.loop-chunk.chunk + 0)) * {width}) 0 =
+    grind only (final, known.loop-chunk.invariant, vlen_is, drop-set_of_lt, chunk_lt, nchunks_is) in
+  let formed : well_formed known.args.bytes.now ≡ true =
+    grind only (known.loop-chunk.invariant) in
+  let ovf0 : known.eval_tile8-out_valid.result.1 ≡ 0 =
+    grind only (known.if-out_ovf-ne0.is) in
+  let chunk_vlen : known.loop-chunk.chunk < vlen known.nrows.result =
+    grind only (chunk_lt, nchunks_is, vlen_is) in
+  let moved : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-2.new)
+      ≡ set (take (vlen known.nrows.result) (drop 13 known.loop-chunk.encoded)) known.loop-chunk.chunk known.eval_tile8-out_valid.result.0 =
+    grind only (final, take_drop_set13, chunk_vlen, vlen_is) in
+  let prev : take (vlen known.nrows.result) (drop 13 known.loop-chunk.encoded)
+      ≡ validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk) =
+    grind only (known.loop-chunk.invariant) in
+  let written_bits : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-2.new)
+      ≡ set (validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk)) known.loop-chunk.chunk known.eval_tile8-out_valid.result.0 =
+    grind only (moved, prev) in
+  let valid_bits : (k : ℕ) → k < 8 →
+      test_bit known.eval_tile8-out_valid.result.0 k
+        ≡ cond (row_null known.args.bytes.now (8 * known.loop-chunk.chunk + k)) false true =
+    λ k hk.
+      let post = known.eval_tile8-out_valid.ensures.value k hk in
+{glue}      elim post [
+        inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit k))
+      | inr miss ↦ grind only (miss, {glue_hyps}, counted, chunk_lt, nchunks_is, hk)
+      ] in
+  let mask_lt : known.eval_tile8-out_valid.result.0 < 256 =
+    grind only (known.eval_tile8-out_valid.range-field-0) in
+  let lhs : List ℕ = set (validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk)) known.loop-chunk.chunk known.eval_tile8-out_valid.result.0 in
+  let rhs : List ℕ = validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk + 8) in
+  let lhs_len : length lhs ≡ vlen (nrows_of known.args.bytes.now) =
+    grind only (bits-length known.args.bytes.now (8 * known.loop-chunk.chunk), length-set, counted) in
+  let rhs_len : length rhs ≡ vlen (nrows_of known.args.bytes.now) =
+    grind only (bits-length known.args.bytes.now (8 * known.loop-chunk.chunk + 8), counted) in
+  let same_get : (i : ℕ) → i < length lhs → get_or lhs i 0 ≡ get_or rhs i 0 =
+    λ i hi.
+      let cases : (i ≡ known.loop-chunk.chunk) ⊎ (i ≢ known.loop-chunk.chunk) = grind only (i, known.loop-chunk.chunk) in
+      elim cases [
+        inl at ↦
+          let left : get_or lhs i 0 ≡ known.eval_tile8-out_valid.result.0 =
+            grind only (at, get_or-set_same, lhs_len, chunk_vlen, counted, bits-length, hi) in
+          let right : get_or rhs i 0 ≡ known.eval_tile8-out_valid.result.0 =
+            grind only (
+              at,
+              validity_tile_get known.args.bytes.now known.loop-chunk.chunk known.eval_tile8-out_valid.result.0
+                mask_lt (grind only (chunk_vlen, counted, vlen_is)) valid_bits
+            ) in
+          left ∙ sym right
+      | inr off ↦
+          let left : get_or lhs i 0 ≡ get_or (validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk)) i 0 =
+            get_or-set-ne (validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk)) known.loop-chunk.chunk i known.eval_tile8-out_valid.result.0 0 (λ e. off (sym e)) in
+          let right : get_or rhs i 0 ≡ get_or (validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk)) i 0 =
+            validity_tile_other known.args.bytes.now known.loop-chunk.chunk i off in
+          left ∙ sym right
+      ] in
+  let tile_bits : lhs ≡ rhs =
+    ext_get_or 0 lhs rhs (lhs_len ∙ sym rhs_len) same_get in
+  let bits : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-2.new)
+      ≡ validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk + 8) =
+    written_bits ∙ tile_bits in
+  let quiet : no_overflow_before known.args.bytes.now (8 * known.loop-chunk.chunk + 8) =
+    λ j hj over.
+      let early : (j < 8 * known.loop-chunk.chunk) ⊎ (8 * known.loop-chunk.chunk ≤ j) = omega in
+      elim early [
+        inl before ↦ known.loop-chunk.invariant.6 j (grind only (before, hj)) over
+      | inr later ↦
+          let k : ℕ = j % 8 in
+          let hk : k < 8 = grind only (later, hj) in
+          let j_is : j ≡ 8 * known.loop-chunk.chunk + k =
+            grind only (later, hj, chunk-quot, chunk-rem) in
+          let post = known.eval_tile8-out_valid.ensures.value k hk in
+{glue}          elim post [
+            inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit k))
+          | inr miss ↦ absurd (grind only (miss, {glue_hyps}, over, j_is, counted, chunk_lt, nchunks_is, hk, test_bit))
+          ]
+      ] in
+{store_steps}  let next_chunk : (known.loop-chunk.chunk + 1) % address_space known.target ≡ suc known.loop-chunk.chunk =
+    grind only (known.wide_words.address_space, known.loop-chunk-test.is, known.nchunks.is, known.nrows.range) in
+  let eight : 8 * known.loop-chunk.chunk + 8 ≡ 8 * suc known.loop-chunk.chunk =
+    add8-mul known.loop-chunk.chunk in
+  let eight_mod : 8 * known.loop-chunk.chunk + 8 ≡ 8 * ((known.loop-chunk.chunk + 1) % address_space known.target) =
+    eight ∙ ap (λ n. 8 * n) (sym next_chunk) in
+  let next_bound : 8 * ((known.loop-chunk.chunk + 1) % address_space known.target) ≤ known.nrows.result =
+    grind only (eight_mod, chunk_lt, nchunks_is, mul8-le, known.loop-chunk.invariant) in
+  let bits_next : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-10.new)
+      ≡ validity_upto known.args.bytes.now (8 * ((known.loop-chunk.chunk + 1) % address_space known.target)) =
+    bits8 ∙ ap (λ m. validity_upto known.args.bytes.now m) eight_mod in
+  let values_next : drop (13 + vlen known.nrows.result) known.borrow-as_mut_slice-10.new
+      ≡ values_upto known.args.bytes.now (8 * ((known.loop-chunk.chunk + 1) % address_space known.target))
+        ++ replicate ((known.nrows.result - (8 * ((known.loop-chunk.chunk + 1) % address_space known.target))) * {width}) 0 =
+    values8 ∙ ap (λ m. values_upto known.args.bytes.now m ++ replicate ((known.nrows.result - m) * {width}) 0) eight_mod in
+  let quiet_next : no_overflow_before known.args.bytes.now (8 * ((known.loop-chunk.chunk + 1) % address_space known.target)) =
+    grind only (quiet, eight_mod) in
+  (next_bound, buf_len8, header8, bits_next, values_next, formed, quiet_next)
+
+"""
+
+
+def _simd_picked_lane() -> str:
+    """Nested `if i == k` crate, constant-index `out0`..`out7`."""
+    inner = "known.out7.result"
+    for lane in range(6, -1, -1):
+        ident = "known.if-i-eq0" if lane == 0 else f"w{lane}.if-i-eq{lane}"
+        inner = f"""elim {ident}.branch [
+        inl _ ↦ known.out{lane}.result
+      | inr w{lane + 1} ↦ {inner}
+      ]"""
+    return f"  let lane : ℤ =\n      {inner} in\n"
+
+
+def _simd_store_preserved(project: Project, out: _Out) -> str:
+    """One SIMD lane store: values_upto steps; validity already written for the chunk."""
+    glue = _simd_lane_glue(project, k="known.loop-i.i", hk="i_lt")
+    payload_hyps = []
+    for field in project.inputs:
+        payload_hyps.append(f"{field.name}_null_k")
+        if field.dtype is DataType.BOOL:
+            payload_hyps.append(f"{field.name}_val_k")
+        else:
+            payload_hyps.extend(f"{field.name}_v{lane}" for lane in range(8))
+    payload_part = ", ".join(payload_hyps) if payload_hyps else "refl"
+    place = _place_lemmas(project)
+    w = out.width
+    bits = out.bits or 32
+    if out.bits is None:
+        stored_term = "cond known.out_val.result (1 ∷ []) (0 ∷ [])"
+        out_snaps = "known.out_val.result"
+        picked = "  let lane = known.out_val.result in\n"
+        stored_arg = "known.out_val.result"
+        store_hyps = f"known.{out.store}.ensures.value"
+    else:
+        stored_term = f"little_endian {w} (unsigned {bits} lane)"
+        out_snaps = (
+            "known.out0.result, known.out1.result, known.out2.result, "
+            "known.out3.result, known.out4.result, known.out5.result, "
+            "known.out6.result, known.out7.result, known.if-i-eq0"
+        )
+        picked = _simd_picked_lane()
+        stored_arg = "lane"
+        store_hyps = f"known.{out.store}.ensures.value, known.if-i-eq0, lane"
+    col_unfold = " ".join(
+        f"c{i}_null c{i}_val" for i in range(len(project.inputs))
+    )
+    return f"""pub run_batch-loop-i-preserved {{𝓁}} : run_batch-loop-i-preserved-goal {{𝓁}}
+unfolding {out.put} row_bytes values_upto eval_tile8_post tile_bit tile_lane e0_null e0_val e0_over put_bytes {col_unfold} i32_at i64_at
+run_batch-loop-i-preserved known =
+  let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
+    grind only (known.nrows.is, known.read_u32.ensures.value) in
+{place}  let nchunks_is : known.nchunks.result ≡ known.nrows.result / 8 =
+    grind only (known.nchunks.is) in
+  let chunk_lt : known.loop-chunk.chunk < known.nchunks.result =
+    grind only (known.loop-chunk-test.is) in
+  let i_lt : known.loop-i.i < 8 =
+    grind only (known.loop-i-test.is) in
+  let row_from_i : known.row.result ≡ 8 * known.loop-chunk.chunk + known.loop-i.i =
+    grind only (known.row.is) in
+  let row_lt : known.row.result < known.nrows.result =
+    grind only (row_from_i, chunk_lt, nchunks_is, known.loop-i-test.is, mul8-lt known.loop-chunk.chunk known.loop-i.i known.nrows.result) in
+  let i_succ : (known.loop-i.i + 1) % address_space known.target ≡ suc known.loop-i.i =
+    grind only (known.wide_words.address_space, known.nrows.range, known.loop-i-test.is, known.ranges-loop-i.i) in
+  let add_suc : suc (8 * known.loop-chunk.chunk + known.loop-i.i) ≡ 8 * known.loop-chunk.chunk + suc known.loop-i.i =
+    suc-add (8 * known.loop-chunk.chunk) known.loop-i.i in
+  let next_row : 8 * known.loop-chunk.chunk + ((known.loop-i.i + 1) % address_space known.target) ≡ suc (8 * known.loop-chunk.chunk + known.loop-i.i) =
+    grind only (i_succ, add_suc) in
+  let vlen_is : known.vlen.result ≡ vlen known.nrows.result =
+    grind only (known.vlen.is) in
+  let store_old : known.as_mut_slice-3.result.old ≡ known.loop-i.encoded =
+    known.as_mut_slice-3.ensures.before in
+{picked}  let stored : known.borrow-3.new ≡ {out.put} known.as_mut_slice-3.result.old (13 + known.vlen.result + known.row.result * {w}) {stored_arg} =
+    grind only ({store_hyps}) in
+  let slice_new : known.as_mut_slice-3.result.new ≡ known.borrow-3.new =
+    grind only (known.end-value-3) in
+  let vec_new : known.borrow-as_mut_slice-3.new ≡ known.as_mut_slice-3.result.new =
+    known.as_mut_slice-3.ensures.after in
+  let final : known.borrow-as_mut_slice-3.new ≡ {out.put} known.loop-i.encoded (13 + known.vlen.result + known.row.result * {w}) {stored_arg} =
+    grind only (vec_new, slice_new, stored, store_old) in
+  let old_len : length known.loop-i.encoded ≡ 13 + vlen known.nrows.result + known.nrows.result * {w} =
+    grind only (known.loop-i.invariant) in
+  let stored_len : length ({stored_term}) ≡ {w} =
+    grind in
+  let room : 13 + known.vlen.result + known.row.result * {w} + {w} ≤ length known.loop-i.encoded =
+    grind only (old_len, vlen_is, row_lt, known.loop-i.invariant, known.at-{out.store}-requires) in
+  let room_put : 13 + known.vlen.result + known.row.result * {w} + length ({stored_term}) ≤ length known.loop-i.encoded =
+    grind only (room, stored_len) in
+  let buf_len : length known.borrow-as_mut_slice-3.new ≡ 13 + vlen known.nrows.result + known.nrows.result * {w} =
+    grind only (final, old_len, stored_len, room_put, put-length known.loop-i.encoded ({stored_term}) (13 + known.vlen.result + known.row.result * {w}) room_put) in
+  let header : take 13 known.borrow-as_mut_slice-3.new ≡ header_bytes known.nrows.result =
+    grind only (final, known.loop-i.invariant, stored_len, take-put-after known.loop-i.encoded ({stored_term}) 13 (13 + known.vlen.result + known.row.result * {w}) (grind) (grind only (old_len, vlen_is, row_lt))) in
+  let drop_room : 13 + (known.vlen.result + known.row.result * {w}) + length ({stored_term}) ≤ length known.loop-i.encoded =
+    grind only (room_put) in
+  let bits : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-3.new)
+      ≡ validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk + 8) =
+    grind only (
+      final, known.loop-i.invariant, stored_len, vlen_is, buf_len, old_len, row_lt,
+      drop-put-after known.loop-i.encoded ({stored_term}) 13 (known.vlen.result + known.row.result * {w}) drop_room,
+      take-put-after (drop 13 known.loop-i.encoded) ({stored_term}) (vlen known.nrows.result) (known.vlen.result + known.row.result * {w})
+        (grind only (vlen_is)) (grind only (old_len, vlen_is, row_lt, stored_len))
+    ) in
+  let ovf0 : known.eval_tile8-out_valid.result.1 ≡ 0 =
+    grind only (known.if-out_ovf-ne0.is) in
+  let post = known.eval_tile8-out_valid.ensures.value known.loop-i.i i_lt in
+{glue}  let payload : row_bytes known.args.bytes.now known.row.result ≡ {stored_term} =
+    elim post [
+      inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit known.loop-i.i))
+    | inr miss ↦ grind only (
+        miss.2, miss.3, {payload_part}, row_from_i, i_lt,
+        {out_snaps}, known.borrow-eval_tile8.new,
+        known.ranges-out_val, known.ranges-returned-out_vals
+      )
+    ] in
+  let prefix : length (values_upto known.args.bytes.now known.row.result) ≡ known.row.result * {w} =
+    values-length known.args.bytes.now known.row.result in
+  let wide : length (row_bytes known.args.bytes.now known.row.result) ≡ {w} =
+    row-width known.args.bytes.now known.row.result in
+  let kept_vals : drop (13 + vlen known.nrows.result) known.loop-i.encoded
+      ≡ values_upto known.args.bytes.now known.row.result ++ replicate ((known.nrows.result - known.row.result) * {w}) 0 =
+    grind only (known.loop-i.invariant, vlen_is, row_from_i) in
+  let room_fill : (known.nrows.result - known.row.result) * {w} ≡ ((known.nrows.result - known.row.result - 1) * {w}) + {w} =
+    grind only (row_lt, known.loop-i.invariant) in
+  let filled_rest : drop (13 + vlen known.nrows.result) known.loop-i.encoded
+      ≡ values_upto known.args.bytes.now known.row.result ++ replicate (((known.nrows.result - known.row.result - 1) * {w}) + {w}) 0 =
+    grind only (kept_vals, room_fill) in
+  let stepped : put_bytes (drop (13 + vlen known.nrows.result) known.loop-i.encoded) (known.row.result * {w}) (row_bytes known.args.bytes.now known.row.result)
+      ≡ values_upto known.args.bytes.now known.row.result ++ row_bytes known.args.bytes.now known.row.result ++ replicate ((known.nrows.result - known.row.result - 1) * {w}) 0 =
+    grind only (
+      fill-step (drop (13 + vlen known.nrows.result) known.loop-i.encoded) (values_upto known.args.bytes.now known.row.result) (row_bytes known.args.bytes.now known.row.result) ((known.nrows.result - known.row.result - 1) * {w}) filled_rest wide
+    ) in
+  let vals_stored : drop (13 + vlen known.nrows.result) known.borrow-as_mut_slice-3.new
+      ≡ values_upto known.args.bytes.now (8 * known.loop-chunk.chunk + ((known.loop-i.i + 1) % address_space known.target))
+        ++ replicate ((known.nrows.result - (8 * known.loop-chunk.chunk + ((known.loop-i.i + 1) % address_space known.target))) * {w}) 0 =
+    grind only (
+      final, stepped, payload, vlen_is, next_row, row_from_i, stored_len, old_len, row_lt, wide,
+      drop-drop (vlen known.nrows.result) 13 known.borrow-as_mut_slice-3.new,
+      drop-drop (vlen known.nrows.result) 13 known.loop-i.encoded,
+      drop-put-after known.loop-i.encoded (row_bytes known.args.bytes.now known.row.result) 13 (known.vlen.result + known.row.result * {w})
+        (grind only (old_len, vlen_is, row_lt, wide, payload)),
+      drop-put-after (drop 13 known.loop-i.encoded) (row_bytes known.args.bytes.now known.row.result) (vlen known.nrows.result) (known.row.result * {w})
+        (grind only (old_len, vlen_is, row_lt, wide, payload))
+    ) in
+  let next_bound : 8 * known.loop-chunk.chunk + ((known.loop-i.i + 1) % address_space known.target) ≤ known.nrows.result =
+    grind only (next_row, row_lt, i_lt, chunk_lt, nchunks_is, known.loop-i.invariant) in
+  let formed_next : well_formed known.args.bytes.now ≡ true =
+    grind only (known.loop-i.invariant) in
+  let quiet_next : no_overflow_before known.args.bytes.now (8 * known.loop-chunk.chunk + 8) =
+    known.loop-i.invariant.6 in
+  (next_bound, buf_len, header, bits, vals_stored, formed_next, quiet_next)
+
+"""
+
+
+def _simd_overflow_return(project: Project) -> str:
+    """`out_ovf != 0` means some lane overflows; return `overflow_encoding`."""
+    place = _place_lemmas(project)
+    glue = _simd_lane_glue(project, include_loads=True)
+    glue_hyps = _simd_glue_hyps(project)
+    place_hyps = ", ".join(f"{field.name}_place" for field in project.inputs)
+    col_unfold = " ".join(
+        f"c{i}_null c{i}_val" for i in range(len(project.inputs))
+    )
+    return f"""ne0_bit : (x : ℕ) → x < 256 → ¬ (x ≡ 0) → (k : ℕ) × (k < 8) × (test_bit x k ≡ true)
+unfolding test_bit
+ne0_bit x hx h0 =
+  let b0 : (test_bit x 0 ≡ true) ⊎ (test_bit x 0 ≡ false) = grind in
+  elim b0 [
+    inl t ↦ (zero, grind, t)
+  | inr f0 ↦
+    let b1 : (test_bit x 1 ≡ true) ⊎ (test_bit x 1 ≡ false) = grind in
+    elim b1 [
+      inl t ↦ (suc zero, grind, t)
+    | inr f1 ↦
+      let b2 : (test_bit x 2 ≡ true) ⊎ (test_bit x 2 ≡ false) = grind in
+      elim b2 [
+        inl t ↦ (suc (suc zero), grind, t)
+      | inr f2 ↦
+        let b3 : (test_bit x 3 ≡ true) ⊎ (test_bit x 3 ≡ false) = grind in
+        elim b3 [
+          inl t ↦ (suc (suc (suc zero)), grind, t)
+        | inr f3 ↦
+          let b4 : (test_bit x 4 ≡ true) ⊎ (test_bit x 4 ≡ false) = grind in
+          elim b4 [
+            inl t ↦ (suc (suc (suc (suc zero))), grind, t)
+          | inr f4 ↦
+            let b5 : (test_bit x 5 ≡ true) ⊎ (test_bit x 5 ≡ false) = grind in
+            elim b5 [
+              inl t ↦ (suc (suc (suc (suc (suc zero)))), grind, t)
+            | inr f5 ↦
+              let b6 : (test_bit x 6 ≡ true) ⊎ (test_bit x 6 ≡ false) = grind in
+              elim b6 [
+                inl t ↦ (suc (suc (suc (suc (suc (suc zero))))), grind, t)
+              | inr f6 ↦
+                let b7 : (test_bit x 7 ≡ true) ⊎ (test_bit x 7 ≡ false) = grind in
+                elim b7 [
+                  inl t ↦ (suc (suc (suc (suc (suc (suc (suc zero)))))), grind, t)
+                | inr f7 ↦
+                  let z : x ≡ 0 =
+                    grind only (hx, h0, f0, f1, f2, f3, f4, f5, f6, f7) in
+                  absurd (h0 z)
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
+  ]
+
+pub run_batch-returns-then-out_ovf-ne0 {{𝓁}} : run_batch-returns-then-out_ovf-ne0-goal {{𝓁}}
+unfolding batch_agrees overflow_encoding well_formed some_overflow row_over eval_tile8_post tile_bit tile_lane e0_over e0_null e0_val {col_unfold} i32_at i64_at byte_at bit_set
+run_batch-returns-then-out_ovf-ne0 known =
+  let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
+    grind only (known.nrows.is, known.read_u32.ensures.value) in
+{place}  let formed : well_formed known.args.bytes.now ≡ true =
+    grind only (known.loop-chunk.invariant) in
+  let payload : known.overflow_bytes.result ≡ overflow_encoding =
+    grind only (known.overflow_bytes.ensures.value) in
+  let ovf_ne : ¬ (known.eval_tile8-out_valid.result.1 ≡ 0) =
+    grind only (known.if-out_ovf-ne0.is) in
+  let ovf_lt : known.eval_tile8-out_valid.result.1 < 256 =
+    grind only (known.eval_tile8-out_valid.range-field-1) in
+  let wit : (k : ℕ) × (k < 8) × (test_bit known.eval_tile8-out_valid.result.1 k ≡ true) =
+    ne0_bit known.eval_tile8-out_valid.result.1 ovf_lt ovf_ne in
+  ( (λ malformed. absurd (grind only (formed, malformed)))
+  , (λ _ _. grind only (payload))
+  , (λ _ quiet.
+      let k : ℕ = wit.0 in
+      let hk : k < 8 = wit.1 in
+      let bit : test_bit known.eval_tile8-out_valid.result.1 k ≡ true = wit.2 in
+      let post = known.eval_tile8-out_valid.ensures.value k hk in
+      let row : ℕ = 8 * known.loop-chunk.chunk + k in
+      let nchunks_is : known.nchunks.result ≡ known.nrows.result / 8 =
+        grind only (known.nchunks.is) in
+      let chunk_lt : known.loop-chunk.chunk < known.nchunks.result =
+        grind only (known.loop-chunk-test.is) in
+      let below : ltb row (nrows_of known.args.bytes.now) ≡ true =
+        grind only (counted, chunk_lt, nchunks_is, hk, mul8-lt known.loop-chunk.chunk k known.nrows.result) in
+      let not_row : ¬ row_over known.args.bytes.now row =
+        quiet row below in
+{glue}      elim post [
+        inl hit ↦ absurd (grind only (not_row, hit.1, {glue_hyps}, bit, counted, chunk_lt, nchunks_is, hk, {place_hyps}, quot_k, rem_k, row_k, test_bit))
+      | inr miss ↦ absurd (grind only (miss.0, bit))
+      ])
+  )
 
 """
 

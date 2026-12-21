@@ -733,7 +733,7 @@ def _row_process(
                 f"{indent}let {field.name}_null = !bit_is_set(bytes, {field.name}_valid, row);"
             )
         loads.append(
-            f"{indent}let {field.name}_val = {_load_call(field.dtype, field.name)};"
+            f"{indent}let {field.name}_val = {_load_call(field.dtype, field.name, "row")};"
         )
         args.append(f"{field.name}_null")
         args.append(f"{field.name}_val")
@@ -1060,12 +1060,13 @@ fn main() -> u8 {{
 """
 
 
-def _load_call(dtype: DataType, name: str) -> str:
+def _load_call(dtype: DataType, name: str, index: str = "row") -> str:
+    """Load one cell. `index` is the row expression; never substring-replaced."""
     if dtype is DataType.BOOL:
-        return f"load_bool(bytes, {name}_vals + row)"
+        return f"load_bool(bytes, {name}_vals + {index})"
     if dtype is DataType.INT64:
-        return f"load_i64(bytes, {name}_vals + row * 8)"
-    return f"load_i32(bytes, {name}_vals + row * 4)"
+        return f"load_i64(bytes, {name}_vals + {index} * 8)"
+    return f"load_i32(bytes, {name}_vals + {index} * 4)"
 
 
 def _type_code(dtype: DataType) -> int:

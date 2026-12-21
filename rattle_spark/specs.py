@@ -40,7 +40,6 @@ from rattle_spark.simd_lowering import (
     effective_variant,
     generate_tile8_proof,
     generate_tile8_spec,
-    tile8_has_overflow_contract,
     uses_simd,
 )
 from rattle_spark.types import DataType, OverflowMode
@@ -54,7 +53,7 @@ from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from native.List use
     drop, drop-append_of_le, drop-drop, drop-eq-get_or-cons, drop-length, drop-replicate, drop-set-add, drop-set_of_lt, drop-take, drop_left, get_or,
     take-append_of_le, take-replicate, take-set, take-set_of_le,
-    get_or-drop, get_or-take, get_or-replicate, length, length-append, length-drop, length-replicate, length-set, length-take_of_le,
+    get_or-drop, get_or-take, get_or-replicate, get_or-set_same, get_or-set-ne, ext_get_or, length, length-append, length-drop, length-replicate, length-set, length-take_of_le,
     replicate, set, set-eq-take-append-cons-drop, take, take-append-drop, take-take, take_left
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from Rattle.core.specs.Numbers.Int use Fits, signed, unsigned, wrapped
@@ -69,7 +68,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌, ◌/◌, ◌^◌
 from RattleLanguage.Target use address_space, word_bytes
 from Rattle.kernel.specs use
     batch_agrees, byte_at, c0_valid, c0_vals, c1_valid, c1_vals, header_bytes, i32_at, i64_at, le32, le64,
-    no_overflow, no_overflow_before, nrows_of, overflow_encoding, put_bool, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
+    bit_set, no_overflow, no_overflow_before, nrows_of, overflow_encoding, put_bool, put_byte, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
     row_bytes, row_over, stamp_header, success_encoding, validity_upto, values_upto, vlen, well_formed, window, with_bit
 from Prim.Native.Nat use ◌*◌
 from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, not, true, ltb, pos, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
@@ -1099,7 +1098,7 @@ row-width bytes row =
         fn = plan.helper_fn(node.index)
         helper_goals.extend([f"{fn}-returns-goal", f"{fn}-returns-then-overflow-goal"])
         helper_goals.extend(_err_goal_names(fn, plan.helper_call_count(node.index)))
-    if uses_simd(project, variant) and tile8_has_overflow_contract(impl_expr):
+    if uses_simd(project, variant):
         helper_goals.append("eval_tile8-returns-goal")
     if helper_goals:
         text = text.replace(
@@ -1131,14 +1130,16 @@ row-width bytes row =
         "    " + ",\n    ".join(loop_goals.split(", ")) + ",",
     )
     text += "\n" + generate_loop_proofs(project, variant)
-    if uses_simd(project, variant) and tile8_has_overflow_contract(impl_expr):
+    if uses_simd(project, variant):
         from rattle_spark.simd_lowering import generate_eval_tile8
 
         _src, used_posts = generate_eval_tile8(project)
         text = text.replace(
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n",
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n"
-            "from native.Bits use bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow-sub-one, zero-test_bit\n"
+            "from native.Bits use bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-two-pow-sub-one, bit_or-lt-two-pow\n"
+            "from native.List use get_elem?\n"
+            "from std.Option use some\n"
             "from RattleGenerated.Prelude use ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌\n"
             "from Rattle.rattle_simd_lib.specs use\n"
             "    lane_z, eqb_z, fits_i32, fits_i64, kleene_and_val, kleene_and_valid,\n"

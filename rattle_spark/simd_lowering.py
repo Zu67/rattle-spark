@@ -133,28 +133,8 @@ def uses_simd(project: Project, variant: KernelVariant | str | None) -> bool:
 
 
 def tile8_has_overflow_contract(expr: Expr) -> bool:
-    """True when `eval_tile8` carries `eval_tile8_post`.
-
-    Leaf ANSI arith (column/lit operands) and EXT-04 CASE (arith only in the
-    condition) are proved lane-wise. Nested F-046 trees (`a - (b + 1)`) reuse
-    the scalar `eval_row` proof; SIMD still emits `right_active` gating.
-    """
-    if isinstance(expr, Arith):
-        return isinstance(expr.left, (Column, Literal)) and isinstance(
-            expr.right, (Column, Literal)
-        )
-    if isinstance(expr, CaseWhen):
-        if len(expr.branches) != 1:
-            return False
-        for _cond, value in expr.branches:
-            if any(isinstance(node, Arith) for node in walk(value)):
-                return False
-        if expr.otherwise is not None and any(
-            isinstance(node, Arith) for node in walk(expr.otherwise)
-        ):
-            return False
-        return True
-    return False
+    """F-052: every lowered tile carries full lane-wise `eval_tile8_post`."""
+    return True
 
 
 class _Unsupported(Exception):
@@ -244,7 +224,17 @@ def generate_eval_tile8(project: Project) -> tuple[str, set[str]]:
     expr = project.outputs[0][1]
     lowering = Lowering(project)
     root = _emit(lowering, expr, ALL_VALID)
-    contract = tile8_has_overflow_contract(expr)
+    ovf_bound = any(line.strip().startswith(f"let {root.ovf} =") for line in lowering.lines)
+    if not ovf_bound:
+        ret_ovf = lowering.temp("_ret_ovf")
+        lowering.add(f"    let {ret_ovf} = {root.ovf} | 0u8;")
+        root = Tile(
+            dtype=root.dtype,
+            vals=root.vals,
+            bits=root.bits,
+            valid=root.valid,
+            ovf=ret_ovf,
+        )
     if expr.dtype is DataType.BOOL:
         bits = lowering.temp("_bits")
         lowering.add(f"    let {bits} = {root.bits} & {root.valid};")
@@ -282,17 +272,18 @@ def generate_eval_tile8(project: Project) -> tuple[str, set[str]]:
             "out.new result.0 result.1"
         )
     body = "\n".join(lowering.lines)
-    ensures_line = f"    ensures {{ {ensures} }}\n" if contract else ""
     source = (
         f"{header}\n"
-        f"{ensures_line}"
+        f"    ensures {{ {ensures} }}\n"
         "{\n"
         f"{body}\n"
         f"{body_ret}\n"
         "}\n"
     )
-    generate_eval_tile8.last_contract = contract  # type: ignore[attr-defined]
+    generate_eval_tile8.last_contract = True  # type: ignore[attr-defined]
     generate_eval_tile8.last_calls = list(lowering.calls)  # type: ignore[attr-defined]
+    generate_eval_tile8.last_ovf = root.ovf  # type: ignore[attr-defined]
+    generate_eval_tile8.last_valid = root.valid  # type: ignore[attr-defined]
     import re as _re
 
     generate_eval_tile8.last_lets = [  # type: ignore[attr-defined]
@@ -302,7 +293,6 @@ def generate_eval_tile8(project: Project) -> tuple[str, set[str]]:
         if match is not None
         and "rattle_simd_lib::" not in match.group(2)
         and not _re.fullmatch(r"\d+u8", match.group(2).strip())
-        and "_right_active" not in match.group(1)
     ]
     return source, set(lowering.used_posts)
 
@@ -334,6 +324,13 @@ def _ensures_args(project: Project) -> str:
     return " ".join(parts)
 
 
+def _tile8_val_eq(expr: Expr, lane_args: str) -> str:
+    """Lane-wise value equality against frozen `e0_val` (F-052)."""
+    if expr.dtype is DataType.BOOL:
+        return f"tile_bit out_bits k ≡ (e0_val {lane_args})"
+    return f"tile_lane out k ≡ (e0_val {lane_args})"
+
+
 def generate_tile8_spec(project: Project) -> str:
     """Lane-wise postcondition in terms of frozen `e0_null` / `e0_val` / `e0_over`."""
     expr = project.outputs[0][1]
@@ -354,8 +351,11 @@ tile_lane xs k = get_or xs k (pos 0)
 unfoldable pub eval_tile8_post : {params}
 eval_tile8_post {names} =
     (k : ℕ) → k < 8 →
-        ((e0_over {lane_args}) → (tile_bit out_ovf k ≡ true))
-        × ((¬ e0_over {lane_args}) → (tile_bit out_ovf k ≡ false))
+        ((test_bit out_ovf k ≡ true) × (e0_over {lane_args}))
+        ⊎ ((test_bit out_ovf k ≡ false)
+            × (¬ e0_over {lane_args})
+            × (test_bit out_valid k ≡ cond (e0_null {lane_args}) false true)
+            × ({_tile8_val_eq(expr, lane_args)}))
 """
 
 
@@ -408,6 +408,7 @@ def generate_tile8_proof(
     extra_unfold: list[str] | None = None,
 ) -> str:
     """Composition lemma: `eval_tile8` against `eval_tile8_post`. Zero assembly."""
+    expr = project.outputs[0][1]
     posts = " ".join(
         sorted(
             (used_posts or set())
@@ -425,6 +426,7 @@ def generate_tile8_proof(
                 "fits_i32",
                 "fits_i64",
                 "wrapped",
+                "replicate",
             }
             | set(extra_unfold or [])
         )
@@ -480,70 +482,57 @@ def generate_tile8_proof(
     if last_govf is not None:
         ovf_rw_names.append(last_govf)
     fact_block = ("\n".join(fact_lets) + "\n") if fact_lets else ""
-    av_lets = [
-        name
+    is_facts = [
+        f"known.{name}.is"
         for name in getattr(generate_eval_tile8, "last_lets", [])
-        if name.endswith("_av")
     ]
-    av_hyp = f"known.{av_lets[0]}.is" if av_lets else "hk"
-    if add_idx is not None and sel_idx is not None and len(calls) <= 2:
+    is_part = (", " + ", ".join(is_facts)) if is_facts else ""
+    leftover_ovf = [name for name in ovf_names if name not in ovf_rw_names]
+    ovf_rw = ", ".join([*ovf_rw_names, *leftover_ovf, *ovf_arith]) or "refl"
+    val_rw = ", ".join(val_names) or "refl"
+    mask_rw = ", ".join(mask_names) or "refl"
+    simp_bits = "test_bit-bit_or, test_bit-bit_and, test_bit-bit_not, zero-test_bit"
+    named = extra_unfold or []
+    over_simp = ", ".join(
+        name for name in named if name.endswith(("_over", "_taken", "_null", "_val", "_skip"))
+    )
+    simp_all = f"{simp_bits}, {over_simp}" if over_simp else simp_bits
+    grind_hyps = (
+        f"hk, fits32_no, fits64_no, fits32_yes, fits64_yes, wrapped_fits32, wrapped_fits64, "
+        f"zero_lane, test_bit-two-pow-sub-one 8 k, test_bit-bit_and _ _ k, "
+        f"test_bit-bit_or _ _ k, bit_not8_law{is_part}"
+    )
+    ovf_name = getattr(generate_eval_tile8, "last_ovf", None)
+    last_lets = list(getattr(generate_eval_tile8, "last_lets", []) or [])
+    ovf_term = None
+    if ovf_name:
+        for call in calls:
+            if call.result == ovf_name:
+                ovf_term = (
+                    f"known.{call.fn}-{call.result}.result"
+                    if call.result
+                    else f"known.{call.fn}.result"
+                )
+                break
+        if ovf_term is None and ovf_name in last_lets:
+            ovf_term = f"known.{ovf_name}.result"
+    all_posts = ", ".join(
+        part for part in (ovf_rw, val_rw, mask_rw) if part != "refl"
+    )
+    posts_part = f", {all_posts}" if all_posts else ""
+    if ovf_term is None:
         body = f"""{let_block}  λ k hk.
-    let ovf_eq = h{add_idx}.2 k hk in
-    ( rw ovf_eq (grind only (hk, {av_hyp}, test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, fits32_no, fits64_no)),
-      λ nOver. rw ovf_eq (grind only (nOver, hk, {av_hyp}, test_bit-bit_and _ _ k, fits32_yes, fits64_yes)))"""
+{fact_block}    grind only ({grind_hyps}{posts_part}) steps 12800000"""
     else:
-        is_facts = [
-            f"known.{name}.is"
-            for name in getattr(generate_eval_tile8, "last_lets", [])
-        ]
-        is_part = (", " + ", ".join(is_facts)) if is_facts else ""
-        leftover_ovf = [name for name in ovf_names if name not in ovf_rw_names]
-        ovf_rw = ", ".join([*ovf_rw_names, *leftover_ovf, *ovf_arith]) or "refl"
-        simp_bits = "test_bit-bit_or, test_bit-bit_and, zero-test_bit"
-        over_simp = ", ".join(
-            name
-            for name in (extra_unfold or [])
-            if name.endswith("_over") or name.endswith("_taken")
-        )
-        simp_over = f"{simp_bits}, {over_simp}" if over_simp else simp_bits
-        ints = [field.name for field in project.inputs if field.dtype is not DataType.BOOL]
-        if len(ints) >= 2 and len(ovf_arith) == 1:
-            a, b = ints[0], ints[1]
-            raw = f"lane_z known.args.{a}.now k +ℤ lane_z known.args.{b}.now k"
-            is_part = ", ".join(
-                f"known.{name}.is"
-                for name in getattr(generate_eval_tile8, "last_lets", [])
-            )
-            is_tail = f", {is_part}" if is_part else ""
-            body = f"""{let_block}  λ k hk.
-{fact_block}    (λ over.
-       let nofit : ¬ Fits 32 ({raw}) = grind only (over) in
-       simp ({simp_over}) (rw ({ovf_rw}, fits32_no ({raw}) nofit)
-         (grind only (over, nofit, hk, test_bit-two-pow-sub-one 8 k, test_bit-bit_and _ _ k{is_tail}))),
-     λ nOver. simp ({simp_over}) (rw ({ovf_rw})
-         (grind only (nOver, hk, fits32_yes, test_bit-two-pow-sub-one 8 k, test_bit-bit_and _ _ k{is_tail}))))"""
-        else:
-            body = f"""{let_block}  λ k hk.
-{fact_block}    (λ over. simp ({simp_over}) (rw ({ovf_rw})
-         (grind only (over, hk, fits32_no, fits64_no, test_bit-two-pow-sub-one 8 k, test_bit-bit_and _ _ k{is_part}) steps 12800000)),
-     λ nOver. simp ({simp_over}) (rw ({ovf_rw})
-         (grind only (nOver, hk, fits32_yes, fits64_yes, test_bit-two-pow-sub-one 8 k, test_bit-bit_and _ _ k{is_part}) steps 12800000)))"""
+        body = f"""{let_block}  λ k hk.
+{fact_block}    let ovf_bit : (test_bit {ovf_term} k ≡ true) ⊎ (test_bit {ovf_term} k ≡ false) = grind in
+    elim ovf_bit [
+      inl hit ↦ inl (grind only (hit{posts_part}, {grind_hyps}) steps 12800000)
+    | inr miss ↦ inr (grind only (miss{posts_part}, {grind_hyps}) steps 12800000)
+    ]"""
     return f"""bit_not8_law : (x k : ℕ) → x < 256 → k < 8 → test_bit (255 - x) k ≡ not (test_bit x k)
 bit_not8_law x k hx hk =
     rw (sym (bit_not_of_lt 8 x hx)) (simp (test_bit-bit_not) grind_qf)
-
-by_lane8 : {{P : ℕ → Type 0}}
-    → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7
-    → (k : ℕ) → k < 8 → P k
-by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 zero _ = p0
-by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc zero) _ = p1
-by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc zero)) _ = p2
-by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc zero))) _ = p3
-by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc zero)))) _ = p4
-by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc zero))))) _ = p5
-by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc zero)))))) _ = p6
-by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = p7
-by_lane8 _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) hk = grind_qf only (hk)
 
 fits32_yes : (x : ℤ) → Fits 32 x → fits_i32 x ≡ true
 unfolding Fits fits_i32
@@ -919,41 +908,77 @@ def _int_lit(value: int, dtype: DataType) -> str:
 
 
 def generate_simd_chunk_loop(project: Project, out_dtype: DataType) -> str:
-    """8-row chunk loop: `eval_tile8` overflow gate, then proved `eval_row` stores.
+    """8-row chunk loop: live `eval_tile8` stores, scalar `eval_row` tail only.
 
-    `eval_tile8` is the SIMD EXT-04 overflow oracle (and keeps AVX2/AVX-512
-    mnemonics in the object). Per-lane stores reuse the scalar `eval_row`
-    path so `loop-i-preserved` can share the existing buffer lemmas. The
-    remainder after `8 * (nrows / 8)` is the same scalar tail as variant C.
+    F-051: on `out_ovf != 0` return the overflow encoding; otherwise write
+    `out_valid` as the chunk validity byte and store all 8 lanes of
+    `out_vals` / `out_bits`. `eval_row` runs only for the `< 8` remainder.
     """
     from rattle_spark.codegen import _row_process, RATTLE_TYPES
 
     loads = _tile_loads(project)
     call_args = _tile_call_args(project, out_dtype)
-    inner = _row_process(project, out_dtype, "            ", dense=False)
+    out_snaps = _tile_out_snapshots(out_dtype)
+    stores = _tile_stores(out_dtype)
     tail = _row_process(project, out_dtype, "        ", dense=False)
     if out_dtype is DataType.BOOL:
-        call = f"        let (out_valid, out_bits, out_ovf) = eval_tile8({call_args});"
+        call = f"        let (out_valid, out_bits, out_ovf) = eval_tile8({call_args});\n"
         scratch = ""
-        consume = "        let _ = (out_valid, out_bits);\n"
     else:
         ty = RATTLE_TYPES[out_dtype]
         scratch = f"        let mut out_vals: [{ty}; 8] = [0; 8];\n"
-        call = f"        let (out_valid, out_ovf) = eval_tile8({call_args});"
-        consume = "        let _ = (out_valid, out_vals);\n"
+        call = f"        let (out_valid, out_ovf) = eval_tile8({call_args});\n"
     return f"""    let nchunks = nrows / 8;
     for chunk in 0..nchunks {{
 {loads}
-{scratch}{call}
-{consume}        let _ = out_ovf;
-        for i in 0..8usize {{
-            let row = chunk * 8 + i;
-{inner}
+{scratch}{call}{out_snaps}
+        if out_ovf != 0u8 {{
+            return Ok(overflow_bytes());
         }}
+        prove! {{ 13 + chunk < length encoded }};
+        put_byte(encoded.as_mut_slice(), 13 + chunk, out_valid);
+{stores}
     }}
     for row in (nchunks * 8)..nrows {{
 {tail}
     }}"""
+
+
+def _tile_lane_snapshots(project: Project) -> str:
+    """Constant-index lane reads so proofs can name `tile_lane` of inputs."""
+    lines: list[str] = []
+    for field in project.inputs:
+        if field.dtype is DataType.BOOL:
+            continue
+        for i in LANES:
+            lines.append(f"        let {field.name}_l{i} = {field.name}[{i}];")
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def _tile_out_snapshots(out_dtype: DataType) -> str:
+    """Constant-index reads of `eval_tile8` output lanes (not `out_vals[i]`)."""
+    if out_dtype is DataType.BOOL:
+        return ""
+    lines = [f"        let out{i} = out_vals[{i}];" for i in LANES]
+    return "\n".join(lines) + "\n"
+
+
+def _tile_overflow_mix(project: Project, out_dtype: DataType) -> str:
+    """XOR snapshots on the overflow path so crate knowns keep the lanes."""
+    parts: list[str] = []
+    for field in project.inputs:
+        if field.dtype is DataType.BOOL:
+            continue
+        parts.extend(f"{field.name}_l{i}" for i in LANES)
+    if out_dtype is not DataType.BOOL:
+        parts.extend(f"out{i}" for i in LANES)
+    if not parts:
+        return ""
+    expr = " ^ ".join(parts)
+    ty = "i64" if any(f.dtype is DataType.INT64 for f in project.inputs) or out_dtype is DataType.INT64 else "i32"
+    return f"        let mix: {ty} = {expr};\n"
 
 
 def _tile_loads(project: Project) -> str:
@@ -990,9 +1015,7 @@ def _tile_loads(project: Project) -> str:
             lines.append(
                 f"        prove! {{ {field.name}_vals + (chunk * 8 + {i}) * {width} + {width} ≤ length bytes.now }};"
             )
-            load = _load_call(field.dtype, field.name).replace(
-                "row", f"(chunk * 8 + {i})"
-            )
+            load = _load_call(field.dtype, field.name, f"(chunk * 8 + {i})")
             lines.append(f"        {field.name}[{i}] = {load};")
     return "\n".join(lines)
 
@@ -1011,40 +1034,30 @@ def _tile_call_args(project: Project, out_dtype: DataType) -> str:
     return ", ".join(parts)
 
 
-def _tile_stores(project: Project, out_dtype: DataType) -> str:
-    from rattle_spark.codegen import RATTLE_TYPES
-
-    out_ty = RATTLE_TYPES[out_dtype]
-    if out_dtype is DataType.BOOL:
-        value_push = (
-            "            store_bool(encoded.as_mut_slice(), 13 + vlen + row, out_val);"
+def _tile_stores(out_dtype: DataType) -> str:
+    """Direct SIMD lane stores. Validity was already written as the chunk byte."""
+    lines: list[str] = []
+    for i in LANES:
+        if out_dtype is DataType.BOOL:
+            lines.append(f"        prove! {{ 8 * chunk + {i} < nrows }};")
+            lines.append(f"        prove! {{ 13 + vlen + (chunk * 8 + {i}) < length encoded }};")
+            lines.append(
+                f"        let out{i}_bit = (out_bits & {1 << i}u8) != 0u8;"
+            )
+            lines.append(
+                f"        store_bool(encoded.as_mut_slice(), 13 + vlen + (chunk * 8 + {i}), out{i}_bit);"
+            )
+            continue
+        width = 4 if out_dtype is DataType.INT32 else 8
+        store = "store_i32" if out_dtype is DataType.INT32 else "store_i64"
+        lines.append(f"        prove! {{ 8 * chunk + {i} < nrows }};")
+        lines.append(
+            f"        prove! {{ 13 + vlen + (chunk * 8 + {i}) * {width} + {width} ≤ length encoded }};"
         )
-        require = "            prove! { 13 + vlen + row < length encoded };"
-        raw_val = "((out_bits & (1u8 << i)) != 0)"
-        zero = "false"
-    elif out_dtype is DataType.INT32:
-        value_push = (
-            "            store_i32(encoded.as_mut_slice(), 13 + vlen + row * 4, out_val);"
+        lines.append(
+            f"        {store}(encoded.as_mut_slice(), 13 + vlen + (chunk * 8 + {i}) * {width}, out{i});"
         )
-        require = "            prove! { 13 + vlen + row * 4 + 4 ≤ length encoded };"
-        raw_val = "out_vals[i]"
-        zero = "0i32"
-    else:
-        value_push = (
-            "            store_i64(encoded.as_mut_slice(), 13 + vlen + row * 8, out_val);"
-        )
-        require = "            prove! { 13 + vlen + row * 8 + 8 ≤ length encoded };"
-        raw_val = "out_vals[i]"
-        zero = "0i64"
-    return f"""            prove! {{ 8 * chunk + i < nrows }};
-            let is_null = (out_valid & (1u8 << i)) == 0u8;
-            let out_val: {out_ty} = if is_null {{ {zero} }} else {{ {raw_val} }};
-            if !is_null {{
-                prove! {{ (104 + row) / 8 < length encoded }};
-                set_bit(encoded.as_mut_slice(), 104 + row);
-            }}
-{require}
-{value_push}"""
+    return "\n".join(lines)
 
 
 def mutate_simd_tile_op(source: str) -> str:
@@ -1068,45 +1081,100 @@ def mutate_drop_condition_err(source: str) -> str:
     """EXT-04: drop CASE `condition_err` from the active-mask overflow union."""
     import re
 
+    before, tile, after = _eval_tile8_region(source)
     mutated, n = re.subn(
         r" = (\w+) \| (\w+_ext04_condition_err) \| ",
         r" = \1 | ",
-        source,
+        tile,
         count=1,
     )
-    if n == 1 and mutated != source:
-        return mutated
-    mutated, n = re.subn(
-        r" \| (\w+_ext04_condition_err) \| ",
-        " | ",
-        source,
-        count=1,
-    )
-    if n == 1 and mutated != source:
-        return mutated
-    raise ValueError("no EXT-04 condition_err term to drop")
+    if n != 1 or mutated == tile:
+        mutated, n = re.subn(
+            r" \| (\w+_ext04_condition_err) \| ",
+            " | ",
+            tile,
+            count=1,
+        )
+    if n != 1 or mutated == tile:
+        raise ValueError("no EXT-04 condition_err term to drop")
+    return before + mutated + after
+
+
+def _eval_tile8_region(source: str) -> tuple[str, str, str]:
+    """Split kernel source into (before, eval_tile8 body+header, after)."""
+    start = source.find("fn eval_tile8(")
+    if start < 0:
+        raise ValueError("no eval_tile8")
+    after_start = source.find("\nfn ", start + 1)
+    if after_start < 0:
+        return source[:start], source[start:], ""
+    return source[:start], source[start:after_start], source[after_start:]
 
 
 def mutate_eager_right_error(source: str) -> str:
-    """F-046: drop left-valid gating on the right child (SIMD + scalar)."""
+    """F-046: drop left-valid gating on the right child inside `eval_tile8` only."""
     import re
 
+    before, tile, after = _eval_tile8_region(source)
     mutated, n = re.subn(
         r"(let s\d+_right_active = )(\S+) & (\S+);",
         r"\1\2;",
-        source,
+        tile,
+        count=1,
+    )
+    if n != 1 or mutated == tile:
+        raise ValueError("no F-046 right_active left-valid gate to drop")
+    return before + mutated + after
+
+
+def mutate_tile8_zero_valid(source: str) -> str:
+    """F-052: force `eval_tile8` to report `out_valid = 0` (leave `eval_row`)."""
+    import re
+
+    before, tile, after = _eval_tile8_region(source)
+    mutated, n = re.subn(
+        r"return \((\w+), (\w+)\);",
+        r"return (0u8, \2);",
+        tile,
         count=1,
     )
     if n != 1:
-        raise ValueError("no F-046 right_active left-valid gate to drop")
-    # Also force eval_row to evaluate the overflowing right child so `agrees`
-    # rejects the mutant even when `eval_tile8` has no overflow post.
-    mutated2, n2 = re.subn(
-        r"if !(\w+_null) \{",
-        "if true {",
-        mutated,
+        mutated, n = re.subn(
+            r"    \((\w+), (\w+)\)\n\}",
+            r"    (0u8, \2)\n}",
+            tile,
+            count=1,
+        )
+    if n != 1:
+        mutated, n = re.subn(
+            r"    \((\w+), (\w+), (\w+)\)\n\}",
+            r"    (\1, 0u8, \3)\n}",
+            tile,
+            count=1,
+        )
+    if n != 1 or mutated == tile:
+        raise ValueError("no eval_tile8 valid return to zero")
+    return before + mutated + after
+
+
+def mutate_tile8_zero_select(source: str) -> str:
+    """F-052: `v_select_i32(out, 0u8, ...)` inside `eval_tile8` only."""
+    import re
+
+    before, tile, after = _eval_tile8_region(source)
+    mutated, n = re.subn(
+        r"rattle_simd_lib::v_select_i32\(out, ([^,]+),",
+        r"rattle_simd_lib::v_select_i32(out, 0u8,",
+        tile,
         count=1,
     )
-    if n2 != 1 or mutated2 == source:
-        raise ValueError("no F-046 eval_row left-null skip to drop")
-    return mutated2
+    if n != 1:
+        mutated, n = re.subn(
+            r"rattle_simd_lib::v_select_i64\(out, ([^,]+),",
+            r"rattle_simd_lib::v_select_i64(out, 0u8,",
+            tile,
+            count=1,
+        )
+    if n != 1 or mutated == tile:
+        raise ValueError("no eval_tile8 v_select mask to zero")
+    return before + mutated + after
