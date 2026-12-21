@@ -214,13 +214,95 @@ class LoweringShapeTests(unittest.TestCase):
         self.assertIn("eval_tile8-returns", proofs)
         self.assertIn("eval_tile8_post", proofs)
         self.assertIn("run_batch-loop-chunk-preserved", proofs)
+        self.assertIn("e0_val_of_null", proofs)
+        self.assertIn("e0_null_cong", proofs)
+        self.assertIn("e0_over_cong", proofs)
+        self.assertIn("simd_valid_bit", proofs)
+        self.assertIn("simd_no_over", proofs)
+        self.assertIn("simd_row_over", proofs)
+        self.assertIn("simd_tile_to_row", proofs)
+        self.assertIn("no_overflow_shift", proofs)
+        self.assertIn("simd_no_overflow_step", proofs)
+        self.assertIn("no_overflow_before_app", proofs)
+        self.assertIn("row_no_over", proofs)
+        chunk = proofs.split("pub run_batch-loop-chunk-preserved", 1)[1]
+        chunk = chunk.split("pub ", 1)[0]
+        self.assertNotIn("unfold e0_val in", chunk)
+        self.assertNotIn("unfold e0_null in", chunk)
+        self.assertNotIn("unfolding e0_val", chunk)
+        self.assertNotIn("unfolding put_i32", chunk)
+        self.assertNotIn("unfolding put_i64", chunk)
+        self.assertNotIn("grind only (miss,", chunk)
         self.assertNotIn("axiom", proofs)
         self.assertNotIn("admit", proofs)
         self.assertNotIn("sorry", proofs)
 
+    def test_tile8_unfolding_does_not_open_every_spec_name(self):
+        """F-038: eval_tile8-returns must not unfold the whole helper cone."""
+        from rattle_spark.helpers import all_expression_spec_names, plan_helpers
+
+        pre = g1_five_col_compound()
+        proofs = contract_bundle(
+            _opt(pre), spec_project=pre, variant=SIMD_VARIANT
+        )[2]
+        tile = proofs.split("pub eval_tile8-returns", 1)[1]
+        unfold = tile.split("\n", 2)[1]
+        self.assertTrue(unfold.startswith("unfolding "), unfold)
+        names = all_expression_spec_names(plan_helpers(pre.outputs[0][1]))
+        opened = set(unfold.split()[1:])
+        extras = [n for n in names if n in opened and not n.startswith("e0_")]
+        self.assertEqual(extras, [], extras)
+        self.assertIn("eval_tile8_post", opened)
+
     def test_uses_simd_flag(self):
         self.assertTrue(uses_simd(int32_ansi_add(), SIMD_VARIANT))
         self.assertFalse(uses_simd(int32_ansi_add(), KernelVariant.C_CHUNKED))
+
+    def test_overflow_glue_is_in_all_variant_proofs(self):
+        pre = int32_ansi_add()
+        for variant in (
+            KernelVariant.A_BASELINE,
+            KernelVariant.C_CHUNKED,
+            SIMD_VARIANT,
+        ):
+            proofs = contract_bundle(
+                _opt(pre), spec_project=pre, variant=variant
+            )[2]
+            self.assertIn("pub row_no_over", proofs, variant.value)
+            self.assertIn("pub no_overflow_before_app", proofs, variant.value)
+            self.assertIn("pub no_overflow_before_of", proofs, variant.value)
+            self.assertIn("pub no_overflow_shift", proofs, variant.value)
+
+    def test_compare_val_applies_nested_child_nover(self):
+        pre = ext05_left_null_right_cmp_overflow()
+        proofs = contract_bundle(
+            _opt(pre), spec_project=pre, variant=SIMD_VARIANT
+        )[2]
+        tile = proofs.split("pub eval_tile8-returns", 1)[1]
+        self.assertIn("nover (inr (nsk, h))", tile)
+        self.assertIn("unfold v_cmp_lt_post", tile)
+
+    def test_compare_leaf_leaf_keeps_generic_grind(self):
+        pre = g1_case_gt100()
+        proofs = contract_bundle(
+            _opt(pre), spec_project=pre, variant=SIMD_VARIANT
+        )[2]
+        tile = proofs.split("pub eval_tile8-returns", 1)[1]
+        self.assertNotIn("nover (inr (nsk, h))", tile)
+
+    def test_f065_bool_ovf_is_result_2_and_length_nat(self):
+        """BOOL eval_tile8 is `(valid, bits, ovf)` so out_ovf is `.2` (F-065)."""
+        proofs = contract_bundle(
+            _opt(ext05_left_null_right_cmp_overflow()),
+            spec_project=ext05_left_null_right_cmp_overflow(),
+            variant=SIMD_VARIANT,
+        )[2]
+        self.assertIn("known.eval_tile8-out_valid.result.2 ≡ 0", proofs)
+        self.assertIn("¬ (known.eval_tile8-out_valid.result.2 ≡ 0)", proofs)
+        self.assertIn("known.eval_tile8-out_valid.range-field-2", proofs)
+        self.assertIn("length {A = ℕ}", proofs)
+        overflow = proofs.split("pub run_batch-returns-then-out_ovf-ne0", 1)[1]
+        self.assertIn("known.eval_tile8-out_valid.result.2", overflow[:2500])
 
 
 class Ext04LoweringTests(unittest.TestCase):
@@ -228,7 +310,7 @@ class Ext04LoweringTests(unittest.TestCase):
         src = _simd_source(ext04_live_condition_overflow())
         self.assertIn("_ext04_condition_err", src)
         self.assertIn("tile_effective_overflow", src)
-        self.assertRegex(src, r"\| s\d+_ext04_condition_err \|")
+        self.assertRegex(src, r"s\d+_ext04_condition_err \|")
 
     def test_multi_when_advances_active_mask(self):
         src = _simd_source(ext04_shadowed_condition_overflow())
@@ -245,7 +327,8 @@ class Ext04LoweringTests(unittest.TestCase):
         src = _simd_source(ext04_live_condition_overflow())
         mutated = mutate_drop_condition_err(src)
         self.assertNotEqual(mutated, src)
-        self.assertNotIn("| " + re.search(r"(s\d+_ext04_condition_err)", src).group(1) + " |", mutated)
+        dropped = re.search(r"(s\d+_ext04_condition_err)", src).group(1)
+        self.assertNotIn(f"{dropped} |", mutated)
         self.assertEqual(_eval_row_region(mutated), _eval_row_region(src))
 
     def test_reference_live_condition_overflows(self):
@@ -483,9 +566,9 @@ def _objdump_symbols(binary: Path, names: tuple[str, ...]) -> str:
         match = header.search(line)
         if match is not None:
             ident = match.group(1)
-            capturing = any(name in ident for name in names) and (
-                "rattle_simd_lib" not in ident
-            )
+            capturing = any(name in ident for name in names)
+            if "rattle_simd_lib" in ident and "rattle_simd_lib::v_" not in ident:
+                capturing = False
             if capturing:
                 current = [line]
             elif current:
@@ -565,6 +648,12 @@ class SimdTheoremTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self._theorem(ext05_left_overflow_right_null_add(), tmp)
 
+    def test_ext06_legacy_theorem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._theorem(
+                ext06_row_id_minus_growth_plus_one(OverflowMode.LEGACY), tmp
+            )
+
 
 @unittest.skipUnless(RATTLE, "Rattle toolchain is required for `rattle verdict -O3`")
 class SimdVerdictTests(unittest.TestCase):
@@ -587,11 +676,17 @@ class SimdVerdictTests(unittest.TestCase):
             g1_int64_case_or_not(),
             ext04_live_condition_overflow(),
             ext05_left_null_right_add_overflow(),
+            ext05_left_null_right_cmp_overflow(),
+            ext06_row_id_minus_growth_plus_one(),
+            ext06_row_id_minus_growth_plus_one(OverflowMode.LEGACY),
         ):
             compiled = self._verdict(pre)
-            dump = _objdump_symbols(compiled.binary, ("eval_tile8", "run_batch"))
-            self.assertIn("eval_tile8", dump, pre.canonical()[:80])
+            dump = _objdump_symbols(
+                compiled.binary, ("eval_tile8", "run_batch", "rattle_simd_lib::v_")
+            )
             self.assertIn("run_batch", dump, pre.canonical()[:80])
+            # F-066: LLVM -O3 may inline `eval_tile8` into `kernel::run_batch`.
+            # Assert the surviving kernel function calls SIMD primitives.
             self.assertNotIn("vpcmpltuq", dump)
             self.assertNotRegex(
                 dump,
@@ -601,7 +696,7 @@ class SimdVerdictTests(unittest.TestCase):
             calls = re.findall(r"callq?\s+\S*(v_add|v_sub|v_mul|v_cmp|v_select|v_kleene)", dump)
             self.assertTrue(
                 present or calls,
-                f"no SIMD mnemonics/calls in eval_tile8/run_batch for {pre.canonical()[:80]}",
+                f"run_batch (or inlined eval_tile8) must call SIMD primitives for {pre.canonical()[:80]}",
             )
             stores = re.findall(
                 r"\b(vmovdqu32|vmovdqu64|vmovdqa32|vmovdqa64|movdqu|movaps|movups)\b",

@@ -107,7 +107,7 @@ def kernel_key(
             "spec_canonical": spec_project.canonical(),
             "proved": proved,
             "rattle": _rattle_id(),
-            "compiler": "rattle-spark-0.1.12-simd",
+            "compiler": "rattle-spark-0.1.14-simd",
             "variant": variant.value,
         }
     )

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from rattle_spark.ir import Project
+from rattle_spark.simd_lowering import _e0_val_of_null_lemma
 from rattle_spark.types import DataType
 from rattle_spark.variants import KernelVariant
 
@@ -211,7 +212,7 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
         dense=False,
         quiet_idx=6,
     )
-    parts: list[str] = []
+    parts: list[str] = [_generic_overflow_glue(), _row_no_over_lemma(project)]
     dense: _Loop | None = None
     sparse: _Loop | None = None
     if variant.simd:
@@ -243,7 +244,7 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
         )
         parts.append(_simd_chunk_preserved(project, out))
         parts.append(_tail_init())
-        parts.append(_row_preserved(project, out, row_loop))
+        parts.append(_row_preserved(project, out, row_loop, opaque_e0=True))
         parts.append(_simd_overflow_return(project))
         parts.append(
             _overflow_return(
@@ -579,6 +580,18 @@ def _simd_snap_hyps(project: Project) -> str:
     return ", ".join(names)
 
 
+def _simd_k_glue_eqs(project: Project) -> list[str]:
+    """Equalities from `_simd_lane_glue` at variable `k`."""
+    glue: list[str] = []
+    for field in project.inputs:
+        glue.append(f"{field.name}_null_k")
+        if field.dtype is DataType.BOOL:
+            glue.append(f"{field.name}_val_k")
+        else:
+            glue.append(f"{field.name}_pick")
+    return glue
+
+
 def _simd_glue_hyps(project: Project) -> str:
     names: list[str] = []
     for field in project.inputs:
@@ -591,6 +604,367 @@ def _simd_glue_hyps(project: Project) -> str:
             names.extend(f"{field.name}_set{lane}" for lane in range(8))
     names.append(_simd_load_hyps(project))
     return ", ".join(names)
+
+
+def _e0_cN_args(project: Project, row: str) -> str:
+    parts: list[str] = []
+    for index in range(len(project.inputs)):
+        parts.append(f"(c{index}_null known.args.bytes.now {row})")
+        parts.append(f"(c{index}_val known.args.bytes.now {row})")
+    return " ".join(parts)
+
+
+def _simd_ovf_result(out: _Out) -> str:
+    """BOOL `eval_tile8` returns `(valid, bits, ovf)`; INT returns `(valid, ovf)`."""
+    return (
+        "known.eval_tile8-out_valid.result.2"
+        if out.bits is None
+        else "known.eval_tile8-out_valid.result.1"
+    )
+
+
+def _simd_ovf_range(out: _Out) -> str:
+    return (
+        "known.eval_tile8-out_valid.range-field-2"
+        if out.bits is None
+        else "known.eval_tile8-out_valid.range-field-1"
+    )
+
+
+def _payload_zero_lemmas(out: _Out) -> str:
+    """Closed encodings of a NULL payload. Independent of `e0_*`."""
+    if out.bits is None:
+        return """abbrev pub nat1 : ℕ
+nat1 = 1
+abbrev pub nat0 : ℕ
+nat0 = 0
+
+bool_payload_zero : cond false (nat1 ∷ []) (nat0 ∷ []) ≡ nat0 ∷ []
+bool_payload_zero = refl
+
+"""
+    if out.bits == 64:
+        return """le64_of_zero : little_endian 8 (unsigned 64 (pos 0)) ≡ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []
+le64_of_zero = grind
+
+"""
+    return """le32_of_zero : little_endian 4 (unsigned 32 (pos 0)) ≡ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []
+le32_of_zero = grind
+
+"""
+
+
+def _simd_row_bytes_lemma(project: Project, out: _Out) -> str:
+    """`stored ≡ e0_val` to `row_bytes`, isolated from the 8-lane context."""
+    cN = _e0_cN_args_free(project)
+    zero = "false" if out.bits is None else "pos 0"
+    zero_lem = "bool_payload_zero" if out.bits is None else f"le{out.bits}_of_zero"
+    if out.bits is None:
+        stored_ty = "Bool"
+        encoded = "cond stored (nat1 ∷ []) (nat0 ∷ [])"
+    else:
+        stored_ty = "ℤ"
+        encoded = f"little_endian {out.width} (unsigned {out.bits} stored)"
+    return f"""pub simd_row_bytes_from_val :
+  (bytes : List ℕ) (row : ℕ) (stored : {stored_ty}) →
+  (stored ≡ e0_val {cN}) →
+  row_bytes bytes row ≡ {encoded}
+unfolding row_bytes row_null row_val
+simd_row_bytes_from_val bytes row stored hval =
+  elim (bool_dec (row_null bytes row)) [
+    inl hn ↦
+      let z : e0_val {cN} ≡ {zero} = e0_val_of_null {cN} hn in
+      grind only (hn, hval, z, {zero_lem})
+  | inr hv ↦ grind only (hv, hval)
+  ]
+
+"""
+
+
+def _e0_cN_args_free(project: Project, bytes_tm: str = "bytes", row_tm: str = "row") -> str:
+    parts: list[str] = []
+    for index in range(len(project.inputs)):
+        parts.append(f"(c{index}_null {bytes_tm} {row_tm})")
+        parts.append(f"(c{index}_val {bytes_tm} {row_tm})")
+    return " ".join(parts)
+
+
+def _e0_cong_lemma(project: Project, fn: str) -> str:
+    """Congruence for opaque `e0_{null,val,over}`. Isolated from the 8-lane context."""
+    n = len(project.inputs)
+    ty: list[str] = []
+    names: list[str] = []
+    eqs: list[str] = []
+    lhs: list[str] = []
+    rhs: list[str] = []
+    for i, field in enumerate(project.inputs):
+        vty = "Bool" if field.dtype is DataType.BOOL else "ℤ"
+        ty += [
+            f"(n{i} : Bool)",
+            f"(n{i}' : Bool)",
+            f"(v{i} : {vty})",
+            f"(v{i}' : {vty})",
+        ]
+        names += [f"n{i}", f"n{i}'", f"v{i}", f"v{i}'"]
+        eqs += [f"(hn{i} : n{i} ≡ n{i}')", f"(hv{i} : v{i} ≡ v{i}')"]
+        lhs += [f"n{i}", f"v{i}"]
+        rhs += [f"n{i}'", f"v{i}'"]
+    eq_names = " ".join(f"hn{i} hv{i}" for i in range(n))
+    steps: list[str] = []
+    cur = list(lhs)
+    for i in range(n):
+        before = " ".join(cur)
+        body_n = list(cur)
+        body_n[2 * i] = "x"
+        cur[2 * i] = f"n{i}'"
+        after_n = " ".join(cur)
+        steps.append(
+            f"  let s{i}n : {fn} {before} ≡ {fn} {after_n} =\n"
+            f"    ap (λ x. {fn} {' '.join(body_n)}) hn{i} in"
+        )
+        body_v = list(cur)
+        body_v[2 * i + 1] = "x"
+        cur[2 * i + 1] = f"v{i}'"
+        after_v = " ".join(cur)
+        steps.append(
+            f"  let s{i}v : {fn} {after_n} ≡ {fn} {after_v} =\n"
+            f"    ap (λ x. {fn} {' '.join(body_v)}) hv{i} in"
+        )
+    chain = " ∙ ".join(f"s{i}n ∙ s{i}v" for i in range(n)) if n else "refl"
+    return f"""pub {fn}_cong :
+  {" ".join(ty)} →
+  {" → ".join(eqs)} →
+  {fn} {" ".join(lhs)} ≡ {fn} {" ".join(rhs)}
+{fn}_cong {" ".join(names)} {eq_names} =
+{chr(10).join(steps)}
+  {chain}
+
+"""
+
+
+def _e0_val_cong_lemma(project: Project) -> str:
+    return _e0_cong_lemma(project, "e0_val")
+
+
+def _e0_nv_binders(project: Project) -> tuple[list[str], list[str], list[str], list[str], str]:
+    """`(ty, names, eqs, eq_names, tile_args)` for one `e0_*` of the tile lanes."""
+    ty: list[str] = []
+    names: list[str] = []
+    eqs: list[str] = []
+    eq_names: list[str] = []
+    tile: list[str] = []
+    for i, field in enumerate(project.inputs):
+        vty = "Bool" if field.dtype is DataType.BOOL else "ℤ"
+        ty += [f"(n{i} : Bool)", f"(v{i} : {vty})"]
+        names += [f"n{i}", f"v{i}"]
+        tile += [f"n{i}", f"v{i}"]
+        eqs += [
+            f"(hn{i} : n{i} ≡ c{i}_null bytes row)",
+            f"(hv{i} : v{i} ≡ c{i}_val bytes row)",
+        ]
+        eq_names += [f"hn{i}", f"hv{i}"]
+    return ty, names, eqs, eq_names, " ".join(tile)
+
+
+def _e0_cong_app(project: Project, fn: str) -> tuple[str, str]:
+    n = len(project.inputs)
+    cong_args = " ".join(
+        x
+        for i in range(n)
+        for x in (f"n{i}", f"(c{i}_null bytes row)", f"v{i}", f"(c{i}_val bytes row)")
+    )
+    cong_eqs = " ".join(f"hn{i} hv{i}" for i in range(n))
+    return cong_args, cong_eqs
+
+
+def _simd_valid_bit_lemma(project: Project) -> str:
+    """`eval_tile8_post` valid-bit onto `row_null`, outside the 8-lane context."""
+    cN = _e0_cN_args_free(project)
+    ty, names, eqs, eq_names, tile = _e0_nv_binders(project)
+    cong_args, cong_eqs = _e0_cong_app(project, "e0_null")
+    return f"""pub simd_valid_bit :
+  (bytes : List ℕ) (row k mask : ℕ) →
+  {" ".join(ty)} →
+  (hbit : test_bit mask k ≡ cond (e0_null {tile}) false true) →
+  {" → ".join(eqs)} →
+  test_bit mask k ≡ cond (row_null bytes row) false true
+unfolding row_null
+simd_valid_bit bytes row k mask {" ".join(names)} hbit {" ".join(eq_names)} =
+  let cong : e0_null {tile} ≡ e0_null {cN} =
+    e0_null_cong {cong_args} {cong_eqs} in
+  grind only (hbit, cong)
+
+"""
+
+
+def _simd_no_over_lemma(project: Project) -> str:
+    """`¬ e0_over` of tile lanes onto `¬ row_over`, outside the 8-lane context."""
+    cN = _e0_cN_args_free(project)
+    ty, names, eqs, eq_names, tile = _e0_nv_binders(project)
+    cong_args, cong_eqs = _e0_cong_app(project, "e0_over")
+    return f"""pub simd_no_over :
+  (bytes : List ℕ) (row : ℕ) →
+  {" ".join(ty)} →
+  (hno : ¬ e0_over {tile}) →
+  {" → ".join(eqs)} →
+  ¬ row_over bytes row
+unfolding row_over
+simd_no_over bytes row {" ".join(names)} hno {" ".join(eq_names)} =
+  let cong : e0_over {tile} ≡ e0_over {cN} =
+    e0_over_cong {cong_args} {cong_eqs} in
+  grind only (hno, cong)
+
+"""
+
+
+def _simd_row_over_lemma(project: Project) -> str:
+    """`e0_over` of tile lanes onto `row_over`, outside the 8-lane context."""
+    cN = _e0_cN_args_free(project)
+    ty, names, eqs, eq_names, tile = _e0_nv_binders(project)
+    cong_args, cong_eqs = _e0_cong_app(project, "e0_over")
+    return f"""pub simd_row_over :
+  (bytes : List ℕ) (row : ℕ) →
+  {" ".join(ty)} →
+  (hov : e0_over {tile}) →
+  {" → ".join(eqs)} →
+  row_over bytes row
+unfolding row_over
+simd_row_over bytes row {" ".join(names)} hov {" ".join(eq_names)} =
+  let cong : e0_over {tile} ≡ e0_over {cN} =
+    e0_over_cong {cong_args} {cong_eqs} in
+  grind only (hov, cong)
+
+"""
+
+
+def _generic_overflow_glue() -> str:
+    """Open/close opaque `no_overflow_before` outside giant loop contexts."""
+    return """pub no_overflow_shift : (bytes : List ℕ) (n m : ℕ) →
+  (n ≡ m) → no_overflow_before bytes n → no_overflow_before bytes m
+unfolding no_overflow_before
+no_overflow_shift bytes n m e h j hj over =
+  h j (rw (ap (λ x. ltb j x ≡ true) e) hj) over
+
+pub no_overflow_before_app : (bytes : List ℕ) (n j : ℕ) →
+  no_overflow_before bytes n → (ltb j n ≡ true) → ¬ row_over bytes j
+unfolding no_overflow_before
+no_overflow_before_app bytes n j h hj = h j hj
+
+pub no_overflow_before_of : (bytes : List ℕ) (n : ℕ) →
+  ((j : ℕ) → (ltb j n ≡ true) → ¬ row_over bytes j) → no_overflow_before bytes n
+unfolding no_overflow_before
+no_overflow_before_of bytes n h = h
+
+"""
+
+
+def _row_no_over_lemma(project: Project) -> str:
+    """`¬ e0_over` of `cN_*` onto `¬ row_over`, without opening the 8-lane context."""
+    cN = _e0_cN_args_free(project)
+    return f"""pub row_no_over :
+  (bytes : List ℕ) (row : ℕ) →
+  (¬ e0_over {cN}) →
+  ¬ row_over bytes row
+unfolding row_over
+row_no_over bytes row h = h
+
+"""
+
+
+def _simd_tile_to_row_lemma(project: Project, out: _Out) -> str:
+    """Rewrite `eval_tile8_post`'s `e0_val` onto `cN_*` outside the 8-lane context."""
+    n = len(project.inputs)
+    cN = _e0_cN_args_free(project)
+    is_bool = out.bits is None
+    stored_ty = "Bool" if is_bool else "ℤ"
+    encoded = (
+        "cond stored (nat1 ∷ []) (nat0 ∷ [])"
+        if is_bool
+        else f"little_endian {out.width} (unsigned {out.bits} stored)"
+    )
+    src_ty = "ℕ" if is_bool else "List ℤ"
+    src_nm = "bits" if is_bool else "out"
+    peek = "tile_bit" if is_bool else "tile_lane"
+    ty: list[str] = [f"({src_nm} : {src_ty})", "(k : ℕ)", "(bytes : List ℕ)", "(row : ℕ)", f"(stored : {stored_ty})"]
+    names: list[str] = [src_nm, "k", "bytes", "row", "stored"]
+    tile_args: list[str] = []
+    eqs: list[str] = []
+    eq_names: list[str] = []
+    for i, field in enumerate(project.inputs):
+        vty = "Bool" if field.dtype is DataType.BOOL else "ℤ"
+        ty += [f"(n{i} : Bool)", f"(v{i} : {vty})"]
+        names += [f"n{i}", f"v{i}"]
+        tile_args += [f"n{i}", f"v{i}"]
+        eqs += [
+            f"(hn{i} : n{i} ≡ c{i}_null bytes row)",
+            f"(hv{i} : v{i} ≡ c{i}_val bytes row)",
+        ]
+        eq_names += [f"hn{i}", f"hv{i}"]
+    cong_args = " ".join(
+        x
+        for i in range(n)
+        for x in (f"n{i}", f"(c{i}_null bytes row)", f"v{i}", f"(c{i}_val bytes row)")
+    )
+    cong_eqs = " ".join(eq_names)
+    return f"""pub simd_tile_to_row :
+  {" ".join(ty)} →
+  (hvn : {peek} {src_nm} k ≡ e0_val {" ".join(tile_args)}) →
+  (hget : {peek} {src_nm} k ≡ stored) →
+  {" → ".join(eqs)} →
+  row_bytes bytes row ≡ {encoded}
+simd_tile_to_row {" ".join(names)} hvn hget {" ".join(eq_names)} =
+  let cong : e0_val {" ".join(tile_args)} ≡ e0_val {cN} =
+    e0_val_cong {cong_args} {cong_eqs} in
+  let vn : {peek} {src_nm} k ≡ e0_val {cN} = hvn ∙ cong in
+  let stored_is : stored ≡ e0_val {cN} = sym hget ∙ vn in
+  simd_row_bytes_from_val bytes row stored stored_is
+
+"""
+
+
+def _simd_lane_tile_args(project: Project, lane: int | str) -> list[str]:
+    args: list[str] = []
+    for field in project.inputs:
+        vmask = f"known.read_byte-{field.name}_vmask.result"
+        args.append(f"(not (tile_bit {vmask} {lane}))")
+        if field.dtype is DataType.BOOL:
+            args.append(f"(tile_bit known.{field.name}_bits {lane})")
+        else:
+            args.append(f"(tile_lane ({_simd_built_tile(field)}) {lane})")
+    return args
+
+
+def _simd_lane_glue_eqs(project: Project, lane: int | str) -> list[str]:
+    glue: list[str] = []
+    for field in project.inputs:
+        glue.append(f"{field.name}_null_{lane}")
+        if field.dtype is DataType.BOOL:
+            glue.append(f"{field.name}_val_{lane}")
+        else:
+            glue.append(f"({field.name}_set{lane} ∙ {field.name}_v{lane})")
+    return glue
+
+
+def _payload_elim(
+    project: Project, out: _Out, lane: int, stored_arg: str, payload_part: str
+) -> str:
+    """Bridge `eval_tile8_post` to `row_bytes` without unfolding `e0_*`."""
+    row = f"(8 * known.loop-chunk.chunk + {lane})"
+    cN = _e0_cN_args(project, row)
+    tile_args = _simd_lane_tile_args(project, lane)
+    glue_s = " ".join(_simd_lane_glue_eqs(project, lane))
+    src = (
+        "known.eval_tile8-out_valid.result.1"
+        if out.bits is None
+        else "known.borrow-eval_tile8.new"
+    )
+    return (
+        f"      inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit {lane}))\n"
+        f"    | inr miss ↦\n"
+        f"        simd_tile_to_row {src} {lane} known.args.bytes.now {row} {stored_arg}\n"
+        f"          {' '.join(tile_args)} miss.3 out_get{lane} {glue_s}"
+    )
+
 
 
 def _out_lane_value(out: _Out, lane: int) -> str:
@@ -699,7 +1073,7 @@ def _init_lemma(name: str, goal: str, width: int, processed: str) -> str:
     # Header write. `processed` is 0 for the flat row loop and `8 * 0` for
     # the chunked loop so the bound matches `8 * now.chunk ≤ now.nrows`.
     return f"""pub {name} {{𝓁}} : {goal} {{𝓁}}
-unfolding validity_upto values_upto stamp_header
+unfolding validity_upto values_upto stamp_header no_overflow_before
 {name} known =
   let zero : ℕ = 0 in
   let bound : {processed} ≤ known.nrows.result = grind in
@@ -742,13 +1116,29 @@ unfolding validity_upto values_upto stamp_header
 """
 
 
+def _simd_store_room_lemma(out: _Out) -> str:
+    """Lane store bound: tiny context, independent of IR depth."""
+    w = out.width
+    at = "13 + vln + row" if out.bits is None else f"13 + vln + row * {w}"
+    return f"""pub simd_store_room :
+  (encoded : List ℕ) (nrows row vln : ℕ) →
+  (vln ≡ vlen nrows) →
+  (length encoded ≡ 13 + vlen nrows + nrows * {w}) →
+  (row < nrows) →
+  {at} + {w} ≤ length encoded
+simd_store_room encoded nrows row vln hvln hlen hrow =
+  grind only (hvln, hlen, hrow)
+
+"""
+
+
 def _simd_put_step_lemma(out: _Out) -> str:
     """One-lane store: header/validity stay, values_upto steps by one row."""
     w = out.width
     nbits = out.bits or 32
     if out.bits is None:
         val_ty = "Bool"
-        stored = "cond val (1 ∷ []) (0 ∷ [])"
+        stored = "cond val (nat1 ∷ []) (nat0 ∷ [])"
         at = "13 + vln + row"
         drop_off = "vlen nrows + row"
         put_call = f"{out.put} encoded ({at}) val"
@@ -775,7 +1165,7 @@ unfolding {out.put} put_bytes row_bytes values_upto
 simd_put_step encoded bytes nrows row vln val hvln hlen hhdr hvals hrow hpay hroom =
   let at : ℕ = {at} in
   let written : List ℕ = {put_call} in
-  let stored_len : length ({stored}) ≡ {w} = grind in
+  let stored_len : length {{A = ℕ}} ({stored}) ≡ {w} = grind in
   let room_put : at + length ({stored}) ≤ length encoded = grind only (hroom, stored_len) in
   let prefix : length (values_upto bytes row) ≡ row * {w} = values-length bytes row in
   let wide : length (row_bytes bytes row) ≡ {w} = row-width bytes row in
@@ -814,6 +1204,40 @@ simd_put_step encoded bytes nrows row vln val hvln hlen hhdr hvals hrow hpay hro
 """
 
 
+def _simd_hoisted_lane_facts(project: Project) -> str:
+    """Per-lane null glue plus `simd_valid_bit` / `simd_no_over` applications.
+
+    Proved at constant indices so `valid_bits` / `quiet` stay a `by_lane8`
+    of eight small lemma apps instead of a 5-column grind in a λ-context.
+    """
+    parts: list[str] = []
+    for lane in range(8):
+        row = f"(8 * known.loop-chunk.chunk + {lane})"
+        tile = " ".join(_simd_lane_tile_args(project, lane))
+        glue = " ".join(_simd_lane_glue_eqs(project, lane))
+        parts.append(
+            _simd_null_at(project, k=str(lane), hk=f"lane{lane}_lt", tag=str(lane))
+        )
+        parts.append(
+            f"""  let post{lane} = known.eval_tile8-out_valid.ensures.value {lane} lane{lane}_lt in
+  let vb{lane} : test_bit known.eval_tile8-out_valid.result.0 {lane}
+        ≡ cond (row_null known.args.bytes.now {row}) false true =
+    elim post{lane} [
+      inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit {lane}))
+    | inr miss ↦ simd_valid_bit known.args.bytes.now {row} {lane} known.eval_tile8-out_valid.result.0
+        {tile} miss.2 {glue}
+    ] in
+  let qo{lane} : ¬ row_over known.args.bytes.now {row} =
+    elim post{lane} [
+      inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit {lane}))
+    | inr miss ↦ simd_no_over known.args.bytes.now {row}
+        {tile} miss.1 {glue}
+    ] in
+"""
+        )
+    return "".join(parts)
+
+
 def _simd_unrolled_stores(project: Project, out: _Out) -> str:
     """Eight constant-index lane stores after the chunk validity byte."""
     w = out.width
@@ -831,8 +1255,12 @@ def _simd_unrolled_stores(project: Project, out: _Out) -> str:
         )
         stored_arg = _out_lane_value(out, lane)
         if out.bits is None:
-            stored_term = f"cond {stored_arg} (1 ∷ []) (0 ∷ [])"
-            out_get = ""
+            stored_term = f"cond {stored_arg} (nat1 ∷ []) (nat0 ∷ [])"
+            out_get = (
+                f"  let out_get{lane} : tile_bit known.eval_tile8-out_valid.result.1 {lane} ≡ {stored_arg} =\n"
+                f"    grind only (known.out{lane}_bit.is, lane{lane}_lt,\n"
+                f"      test_bit-two-pow, bit_and-two-pow, tile_bit) in\n"
+            )
         else:
             stored_term = f"little_endian {w} (unsigned {nbits} {stored_arg})"
             out_get = (
@@ -849,10 +1277,13 @@ def _simd_unrolled_stores(project: Project, out: _Out) -> str:
                 payload_hyps.append(f"{field.name}_set{lane}")
                 payload_hyps.append(f"{field.name}_v{lane}")
         payload_part = ", ".join(payload_hyps)
-        null_lets = _simd_null_at(project, k=str(lane), hk="omega", tag=str(lane))
-        at = f"13 + known.vlen.result + {row} * {w}"
+        at = (
+            f"13 + known.vlen.result + {row}"
+            if out.bits is None
+            else f"13 + known.vlen.result + {row} * {w}"
+        )
         blocks.append(
-            f"""{null_lets}{out_get}  let store_old{lane} : known.as_mut_slice-{slice_n}.result.old ≡ {prev_enc} =
+            f"""{out_get}  let store_old{lane} : known.as_mut_slice-{slice_n}.result.old ≡ {prev_enc} =
     known.as_mut_slice-{slice_n}.ensures.before in
   let stored{lane} : known.borrow-{slice_n}.new ≡ {out.put} known.as_mut_slice-{slice_n}.result.old ({at}) {stored_arg} =
     grind only (known.{store_id}.ensures.value) in
@@ -867,12 +1298,10 @@ def _simd_unrolled_stores(project: Project, out: _Out) -> str:
   let row_lt{lane} : {row} < known.nrows.result =
     grind only (chunk_lt, nchunks_is, mul8-lt known.loop-chunk.chunk {lane} known.nrows.result) in
   let room{lane} : {at} + {w} ≤ length {prev_enc} =
-    grind only (old_len{lane}, vlen_is, row_lt{lane}, {at_req}) in
-  let post{lane} = known.eval_tile8-out_valid.ensures.value {lane} omega in
+    simd_store_room {prev_enc} known.nrows.result {row} known.vlen.result vlen_is old_len{lane} row_lt{lane} in
   let payload{lane} : row_bytes known.args.bytes.now {row} ≡ {stored_term} =
     elim post{lane} [
-      inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit {lane}))
-    | inr miss ↦ grind only (miss.2, miss.3, {payload_part}, {stored_arg}, known.borrow-eval_tile8.new, counted, chunk_lt, nchunks_is)
+{_payload_elim(project, out, lane, stored_arg, payload_part)}
     ] in
   let step{lane} = simd_put_step {prev_enc} known.args.bytes.now known.nrows.result {row} known.vlen.result {stored_arg}
     vlen_is old_len{lane} {prev_header} {prev_vals} row_lt{lane} payload{lane} room{lane} in
@@ -908,14 +1337,28 @@ def _simd_unrolled_stores(project: Project, out: _Out) -> str:
 
 def _simd_chunk_preserved(project: Project, out: _Out) -> str:
     """One SIMD chunk: `put_byte` validity plus eight constant-index lane stores."""
-    glue = _simd_lane_glue(project, include_loads=False)
-    glue_hyps = _simd_glue_hyps(project)
     place = _place_lemmas(project)
     load_eqs = _simd_load_eqs(project, indent="  ")
     width = out.width
     store_steps = _simd_unrolled_stores(project, out)
     put_step = _simd_put_step_lemma(out)
-    return f"""pub fill-step-w :
+    store_room = _simd_store_room_lemma(out)
+    zeros = _payload_zero_lemmas(out)
+    val_of_null = _e0_val_of_null_lemma(project)
+    row_bytes_lem = _simd_row_bytes_lemma(project, out)
+    cong_null = _e0_cong_lemma(project, "e0_null")
+    cong_val = _e0_cong_lemma(project, "e0_val")
+    cong_over = _e0_cong_lemma(project, "e0_over")
+    tile_row_lem = _simd_tile_to_row_lemma(project, out)
+    valid_bit_lem = _simd_valid_bit_lemma(project)
+    no_over_lem = _simd_no_over_lemma(project)
+    row_over_lem = _simd_row_over_lemma(project)
+    lane_facts = _simd_hoisted_lane_facts(project)
+    return f"""bool_dec : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_dec true = inl refl
+bool_dec false = inr refl
+
+{val_of_null}{zeros}{row_bytes_lem}{cong_null}{cong_val}{cong_over}{valid_bit_lem}{no_over_lem}{row_over_lem}{tile_row_lem}pub fill-step-w :
     (out prefix chunk : List ℕ) (rest w : ℕ) →
     (out ≡ prefix ++ replicate (rest + w) 0) →
     (length chunk ≡ w) →
@@ -931,7 +1374,27 @@ fill-step-w out prefix chunk rest w filled wide =
     grind only (tail, drop-drop w (length prefix) out, drop-replicate w (rest + w) zero) in
   grind only (front, after, wide)
 
-{put_step}by_lane8 : {{P : ℕ → Type 0}}
+{store_room}{put_step}lane0_lt : 0 < 8
+lane0_lt = grind
+lane1_lt : 1 < 8
+lane1_lt = grind
+lane2_lt : 2 < 8
+lane2_lt = grind
+lane3_lt : 3 < 8
+lane3_lt = grind
+lane4_lt : 4 < 8
+lane4_lt = grind
+lane5_lt : 5 < 8
+lane5_lt = grind
+lane6_lt : 6 < 8
+lane6_lt = grind
+lane7_lt : 7 < 8
+lane7_lt = grind
+
+split_lt : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+split_lt a b = omega
+
+by_lane8 : {{P : ℕ → Type 0}}
     → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7
     → (k : ℕ) → k < 8 → P k
 by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 zero _ = p0
@@ -943,6 +1406,34 @@ by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc zero))))) _ = p5
 by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc zero)))))) _ = p6
 by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = p7
 by_lane8 _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) hk = grind_qf only (hk)
+
+pub simd_no_overflow_step : (bytes : List ℕ) (chunk : ℕ) →
+  no_overflow_before bytes (8 * chunk) →
+  (¬ row_over bytes (8 * chunk + 0)) →
+  (¬ row_over bytes (8 * chunk + 1)) →
+  (¬ row_over bytes (8 * chunk + 2)) →
+  (¬ row_over bytes (8 * chunk + 3)) →
+  (¬ row_over bytes (8 * chunk + 4)) →
+  (¬ row_over bytes (8 * chunk + 5)) →
+  (¬ row_over bytes (8 * chunk + 6)) →
+  (¬ row_over bytes (8 * chunk + 7)) →
+  no_overflow_before bytes (8 * chunk + 8)
+unfolding no_overflow_before
+simd_no_overflow_step bytes chunk prev q0 q1 q2 q3 q4 q5 q6 q7 =
+  λ j hj over.
+    let early : (j < 8 * chunk) ⊎ (8 * chunk ≤ j) = split_lt j (8 * chunk) in
+    elim early [
+      inl before ↦ prev j (grind only (before, hj)) over
+    | inr later ↦
+        let k : ℕ = j % 8 in
+        let hk : k < 8 = grind only (later, hj) in
+        let j_is : j ≡ 8 * chunk + k =
+          grind only (later, hj, chunk-quot, chunk-rem) in
+        let no : ¬ row_over bytes (8 * chunk + k) =
+          by_lane8 {{P = λ n. ¬ row_over bytes (8 * chunk + n)}}
+            q0 q1 q2 q3 q4 q5 q6 q7 k hk in
+        no (grind only (over, j_is))
+    ]
 
 get_or_of_some : (l : List ℤ) → (i : ℕ) → (x d : ℤ)
     → (get_elem? l i ≡ some x) → get_or l i d ≡ x
@@ -1181,7 +1672,7 @@ validity_tile_get bytes chunk mask hmask inside bits =
   eq_of_test_bit-eq_of_lt 8 (get_or (validity_upto bytes (8 * chunk + 8)) chunk 0) mask acc_lt hmask digits
 
 pub run_batch-loop-chunk-preserved {{𝓁}} : run_batch-loop-chunk-preserved-goal {{𝓁}}
-unfolding validity_upto values_upto put_byte {out.put} row_bytes eval_tile8_post tile_bit tile_lane with_bit bit_set byte_at put_bytes replicate
+unfolding put_byte tile_bit tile_lane with_bit bit_set byte_at
 run_batch-loop-chunk-preserved known =
   let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
     grind only (known.nrows.is, known.read_u32.ensures.value) in
@@ -1216,7 +1707,7 @@ run_batch-loop-chunk-preserved known =
     grind only (final, known.loop-chunk.invariant, vlen_is, drop-set_of_lt, chunk_lt, nchunks_is) in
   let formed : well_formed known.args.bytes.now ≡ true =
     grind only (known.loop-chunk.invariant) in
-  let ovf0 : known.eval_tile8-out_valid.result.1 ≡ 0 =
+  let ovf0 : {_simd_ovf_result(out)} ≡ 0 =
     grind only (known.if-out_ovf-ne0.is) in
   let chunk_vlen : known.loop-chunk.chunk < vlen known.nrows.result =
     grind only (chunk_lt, nchunks_is, vlen_is) in
@@ -1229,15 +1720,12 @@ run_batch-loop-chunk-preserved known =
   let written_bits : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-2.new)
       ≡ set (validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk)) known.loop-chunk.chunk known.eval_tile8-out_valid.result.0 =
     grind only (moved, prev) in
-  let valid_bits : (k : ℕ) → k < 8 →
+{lane_facts}  let valid_bits : (k : ℕ) → k < 8 →
       test_bit known.eval_tile8-out_valid.result.0 k
         ≡ cond (row_null known.args.bytes.now (8 * known.loop-chunk.chunk + k)) false true =
-    λ k hk.
-      let post = known.eval_tile8-out_valid.ensures.value k hk in
-{glue}      elim post [
-        inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit k))
-      | inr miss ↦ grind only (miss, {glue_hyps}, counted, chunk_lt, nchunks_is, hk)
-      ] in
+    by_lane8 {{P = λ n. test_bit known.eval_tile8-out_valid.result.0 n
+        ≡ cond (row_null known.args.bytes.now (8 * known.loop-chunk.chunk + n)) false true}}
+      vb0 vb1 vb2 vb3 vb4 vb5 vb6 vb7 in
   let mask_lt : known.eval_tile8-out_valid.result.0 < 256 =
     grind only (known.eval_tile8-out_valid.range-field-0) in
   let lhs : List ℕ = set (validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk)) known.loop-chunk.chunk known.eval_tile8-out_valid.result.0 in
@@ -1273,21 +1761,8 @@ run_batch-loop-chunk-preserved known =
       ≡ validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk + 8) =
     written_bits ∙ tile_bits in
   let quiet : no_overflow_before known.args.bytes.now (8 * known.loop-chunk.chunk + 8) =
-    λ j hj over.
-      let early : (j < 8 * known.loop-chunk.chunk) ⊎ (8 * known.loop-chunk.chunk ≤ j) = omega in
-      elim early [
-        inl before ↦ known.loop-chunk.invariant.6 j (grind only (before, hj)) over
-      | inr later ↦
-          let k : ℕ = j % 8 in
-          let hk : k < 8 = grind only (later, hj) in
-          let j_is : j ≡ 8 * known.loop-chunk.chunk + k =
-            grind only (later, hj, chunk-quot, chunk-rem) in
-          let post = known.eval_tile8-out_valid.ensures.value k hk in
-{glue}          elim post [
-            inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit k))
-          | inr miss ↦ absurd (grind only (miss, {glue_hyps}, over, j_is, counted, chunk_lt, nchunks_is, hk, test_bit))
-          ]
-      ] in
+    simd_no_overflow_step known.args.bytes.now known.loop-chunk.chunk
+      known.loop-chunk.invariant.6 qo0 qo1 qo2 qo3 qo4 qo5 qo6 qo7 in
 {store_steps}  let next_chunk : (known.loop-chunk.chunk + 1) % address_space known.target ≡ suc known.loop-chunk.chunk =
     grind only (known.wide_words.address_space, known.loop-chunk-test.is, known.nchunks.is, known.nrows.range) in
   let eight : 8 * known.loop-chunk.chunk + 8 ≡ 8 * suc known.loop-chunk.chunk =
@@ -1304,7 +1779,8 @@ run_batch-loop-chunk-preserved known =
         ++ replicate ((known.nrows.result - (8 * ((known.loop-chunk.chunk + 1) % address_space known.target))) * {width}) 0 =
     values8 ∙ ap (λ m. values_upto known.args.bytes.now m ++ replicate ((known.nrows.result - m) * {width}) 0) eight_mod in
   let quiet_next : no_overflow_before known.args.bytes.now (8 * ((known.loop-chunk.chunk + 1) % address_space known.target)) =
-    grind only (quiet, eight_mod) in
+    no_overflow_shift known.args.bytes.now (8 * known.loop-chunk.chunk + 8)
+      (8 * ((known.loop-chunk.chunk + 1) % address_space known.target)) eight_mod quiet in
   (next_bound, buf_len8, header8, bits_next, values_next, formed, quiet_next)
 
 """
@@ -1390,7 +1866,7 @@ run_batch-loop-i-preserved known =
     grind only (vec_new, slice_new, stored, store_old) in
   let old_len : length known.loop-i.encoded ≡ 13 + vlen known.nrows.result + known.nrows.result * {w} =
     grind only (known.loop-i.invariant) in
-  let stored_len : length ({stored_term}) ≡ {w} =
+  let stored_len : length {{A = ℕ}} ({stored_term}) ≡ {w} =
     grind in
   let room : 13 + known.vlen.result + known.row.result * {w} + {w} ≤ length known.loop-i.encoded =
     grind only (old_len, vlen_is, row_lt, known.loop-i.invariant, known.at-{out.store}-requires) in
@@ -1410,7 +1886,7 @@ run_batch-loop-i-preserved known =
       take-put-after (drop 13 known.loop-i.encoded) ({stored_term}) (vlen known.nrows.result) (known.vlen.result + known.row.result * {w})
         (grind only (vlen_is)) (grind only (old_len, vlen_is, row_lt, stored_len))
     ) in
-  let ovf0 : known.eval_tile8-out_valid.result.1 ≡ 0 =
+  let ovf0 : {_simd_ovf_result(out)} ≡ 0 =
     grind only (known.if-out_ovf-ne0.is) in
   let post = known.eval_tile8-out_valid.ensures.value known.loop-i.i i_lt in
 {glue}  let payload : row_bytes known.args.bytes.now known.row.result ≡ {stored_term} =
@@ -1464,6 +1940,9 @@ run_batch-loop-i-preserved known =
 
 def _simd_overflow_return(project: Project) -> str:
     """`out_ovf != 0` means some lane overflows; return `overflow_encoding`."""
+    out = _out(project)
+    ovf = _simd_ovf_result(out)
+    ovf_range = _simd_ovf_range(out)
     place = _place_lemmas(project)
     glue = _simd_lane_glue(project, include_loads=True)
     glue_hyps = _simd_glue_hyps(project)
@@ -1519,7 +1998,7 @@ ne0_bit x hx h0 =
   ]
 
 pub run_batch-returns-then-out_ovf-ne0 {{𝓁}} : run_batch-returns-then-out_ovf-ne0-goal {{𝓁}}
-unfolding batch_agrees overflow_encoding well_formed some_overflow row_over eval_tile8_post tile_bit tile_lane e0_over e0_null e0_val {col_unfold} i32_at i64_at byte_at bit_set
+unfolding batch_agrees overflow_encoding well_formed some_overflow row_over eval_tile8_post tile_bit tile_lane {col_unfold} i32_at i64_at byte_at bit_set
 run_batch-returns-then-out_ovf-ne0 known =
   let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
     grind only (known.nrows.is, known.read_u32.ensures.value) in
@@ -1527,18 +2006,18 @@ run_batch-returns-then-out_ovf-ne0 known =
     grind only (known.loop-chunk.invariant) in
   let payload : known.overflow_bytes.result ≡ overflow_encoding =
     grind only (known.overflow_bytes.ensures.value) in
-  let ovf_ne : ¬ (known.eval_tile8-out_valid.result.1 ≡ 0) =
+  let ovf_ne : ¬ ({ovf} ≡ 0) =
     grind only (known.if-out_ovf-ne0.is) in
-  let ovf_lt : known.eval_tile8-out_valid.result.1 < 256 =
-    grind only (known.eval_tile8-out_valid.range-field-1) in
-  let wit : (k : ℕ) × (k < 8) × (test_bit known.eval_tile8-out_valid.result.1 k ≡ true) =
-    ne0_bit known.eval_tile8-out_valid.result.1 ovf_lt ovf_ne in
+  let ovf_lt : {ovf} < 256 =
+    grind only ({ovf_range}) in
+  let wit : (k : ℕ) × (k < 8) × (test_bit {ovf} k ≡ true) =
+    ne0_bit {ovf} ovf_lt ovf_ne in
   ( (λ malformed. absurd (grind only (formed, malformed)))
   , (λ _ _. grind only (payload))
   , (λ _ quiet.
       let k : ℕ = wit.0 in
       let hk : k < 8 = wit.1 in
-      let bit : test_bit known.eval_tile8-out_valid.result.1 k ≡ true = wit.2 in
+      let bit : test_bit {ovf} k ≡ true = wit.2 in
       let post = known.eval_tile8-out_valid.ensures.value k hk in
       let row : ℕ = 8 * known.loop-chunk.chunk + k in
       let nchunks_is : known.nchunks.result ≡ known.nrows.result / 8 =
@@ -1550,7 +2029,9 @@ run_batch-returns-then-out_ovf-ne0 known =
       let not_row : ¬ row_over known.args.bytes.now row =
         quiet row below in
 {glue}      elim post [
-        inl hit ↦ absurd (grind only (not_row, hit.1, {glue_hyps}, bit, counted, chunk_lt, nchunks_is, hk, {place_hyps}, quot_k, rem_k, row_k, test_bit))
+        inl hit ↦ absurd (not_row (
+          simd_row_over known.args.bytes.now row
+            {" ".join(_simd_lane_tile_args(project, "k"))} hit.1 {" ".join(_simd_k_glue_eqs(project))}))
       | inr miss ↦ absurd (grind only (miss.0, bit))
       ])
   )
@@ -1616,7 +2097,9 @@ run_batch-loop-row-init known =
 """
 
 
-def _row_preserved(project: Project, out: _Out, loop: _Loop) -> str:
+def _row_preserved(
+    project: Project, out: _Out, loop: _Loop, opaque_e0: bool = False
+) -> str:
     w = out.width
     store = out.store
     put = out.put
@@ -1632,7 +2115,8 @@ def _row_preserved(project: Project, out: _Out, loop: _Loop) -> str:
     if loop.processed is not None:
         extra_next.append("row_from_i")
     facts = _eval_facts(project, loop, extra_next)
-    unfold_put = f"unfolding {put} row_bytes values_upto"
+    e0_open = "" if opaque_e0 else " e0_null e0_val e0_over"
+    unfold_put = f"unfolding {put} row_bytes values_upto{e0_open} row_null row_val"
     row_id = loop.name
     proc = loop.processed or row
     nxt = loop.next_processed or f"({row} + 1) % 256 ^ word_bytes known.target"
@@ -1663,6 +2147,24 @@ def _row_preserved(project: Project, out: _Out, loop: _Loop) -> str:
       known.wide_words.address_space, known.nrows.range, {test},
       {ranges}
     ) in"""
+    then_close = (
+        f"grind only (same_null, same_val, {loop.if_not_way}.is)"
+    )
+    if opaque_e0:
+        cN = _e0_cN_args(project, row)
+        zero = "false" if out.bits is None else "pos 0"
+        zero_lem = (
+            "bool_payload_zero" if out.bits is None else f"le{out.bits}_of_zero"
+        )
+        else_close = (
+            f"let hn : row_null known.args.bytes.now {row} ≡ true =\n"
+            f"          grind only (same_null, {loop.if_not_way}.is) in\n"
+            f"        let znull : e0_val {cN} ≡ {zero} =\n"
+            f"          e0_val_of_null {cN} hn in\n"
+            f"        grind only (same_null, same_val, {loop.if_not_way}.is, znull, {zero_lem})"
+        )
+    else:
+        else_close = then_close
     return f"""pub run_batch-{row_id}-preserved {{𝓁}} : run_batch-{row_id}-preserved-goal {{𝓁}}
 {unfold_put}
 run_batch-{row_id}-preserved known =
@@ -1685,9 +2187,9 @@ run_batch-{row_id}-preserved known =
     values-length known.args.bytes.now {row} in
   elim {loop.if_not}.branch [
     inl way ↦
-{_then_branch(out, loop, payload, at, w, store, put, facts)}
+{_then_branch(out, loop, payload, at, w, store, put, facts, then_close)}
   | inr way ↦
-{_else_branch(out, loop, payload, at, w, store, put, facts)}
+{_else_branch(out, loop, payload, at, w, store, put, facts, else_close)}
   ]
 
 """
@@ -1740,7 +2242,17 @@ def _dense_bridge(project: Project, loop: _Loop) -> str:
     return _row_from_i(project, loop)
 
 
-def _then_branch(out: _Out, loop: _Loop, payload: str, at: str, w: int, store: str, put: str, facts: str) -> str:
+def _then_branch(
+    out: _Out,
+    loop: _Loop,
+    payload: str,
+    at: str,
+    w: int,
+    store: str,
+    put: str,
+    facts: str,
+    payload_close: str,
+) -> str:
     row = loop.row
     enc = loop.encoded
     test = loop.test
@@ -1804,7 +2316,7 @@ def _then_branch(out: _Out, loop: _Loop, payload: str, at: str, w: int, store: s
       let stored : {loop.known_borrow_2}.new ≡ {put} {as_ok}.result.old ({at}) {in_ok}.field-0.1 =
         grind only ({store_id}.ensures.value) in
       let row_bytes_now : {payload} =
-        grind only (same_null, same_val, {ifn_way}.is) in
+        {payload_close} in
       let final : {borrow_ok}.new ≡ {put} {ifn}.encoded ({at}) {in_ok}.field-0.1 =
         grind only ({as_ok}.ensures.after, {loop.known_end_value_2}, stored, store_old) in
       let header_len : length (header_bytes known.nrows.result) ≡ 13 = header-length known.nrows.result in
@@ -1850,18 +2362,19 @@ def _then_branch(out: _Out, loop: _Loop, payload: str, at: str, w: int, store: s
           put-length {ifn}.encoded (row_bytes known.args.bytes.now {row}) ({at})
             (grind only ({at_req}, wide, row_bytes_now))) in
       let quiet_here : ¬ row_over known.args.bytes.now {row} =
-        grind only (
+        row_no_over known.args.bytes.now {row} (grind only (
           {facts}
-        ) in
-      let quiet_next : (j : ℕ) → ltb j ({nxt}) ≡ true → ¬ row_over known.args.bytes.now j =
+        )) in
+      let quiet_next : no_overflow_before known.args.bytes.now ({nxt}) =
+        no_overflow_before_of known.args.bytes.now ({nxt}) (
         λ j below over.
           let earlier : (j < ({proc})) ⊎ (({proc}) ≤ j) = omega in
           elim earlier [
-            inl before ↦ {inv}.{loop.quiet_idx} j (grind only (before)) over
+            inl before ↦ no_overflow_before_app known.args.bytes.now ({proc}) j {inv}.{loop.quiet_idx} (grind only (before)) over
           | inr later ↦
               let same_j : j ≡ {proc} = {quiet_same} in
               quiet_here ({quiet_here_cast})
-          ] in
+          ]) in
       let next_bound : {nxt} ≤ known.nrows.result =
         grind only (next_row, {test}, {inv}{extra}) in
       let formed_next : well_formed known.args.bytes.now ≡ true =
@@ -1869,7 +2382,17 @@ def _then_branch(out: _Out, loop: _Loop, payload: str, at: str, w: int, store: s
       (next_bound, buf_len, header_stored, bits_stored, vals_stored, formed_next, quiet_next)"""
 
 
-def _else_branch(out: _Out, loop: _Loop, payload: str, at: str, w: int, store: str, put: str, facts: str) -> str:
+def _else_branch(
+    out: _Out,
+    loop: _Loop,
+    payload: str,
+    at: str,
+    w: int,
+    store: str,
+    put: str,
+    facts: str,
+    payload_close: str,
+) -> str:
     row = loop.row
     enc = loop.encoded
     test = loop.test
@@ -1909,7 +2432,7 @@ def _else_branch(out: _Out, loop: _Loop, payload: str, at: str, w: int, store: s
       let stored : {loop.known_borrow_2}.new ≡ {put} {as_ok}.result.old ({at}) {in_ok}.field-0.1 =
         grind only ({store_id}.ensures.value) in
       let row_bytes_now : {payload} =
-        grind only (same_null, same_val, {ifn_way}.is) in
+        {payload_close} in
       let final : {borrow_ok}.new ≡ {put} {ifn}.encoded ({at}) {in_ok}.field-0.1 =
         grind only ({as_ok}.ensures.after, {loop.known_end_value_2}, stored, store_old) in
       let room_at : 13 ≤ {at} = grind in
@@ -1954,18 +2477,19 @@ def _else_branch(out: _Out, loop: _Loop, payload: str, at: str, w: int, store: s
           put-length {ifn}.encoded (row_bytes known.args.bytes.now {row}) ({at})
             (grind only ({at_req}, wide, row_bytes_now))) in
       let quiet_here : ¬ row_over known.args.bytes.now {row} =
-        grind only (
+        row_no_over known.args.bytes.now {row} (grind only (
           {facts}
-        ) in
-      let quiet_next : (j : ℕ) → ltb j ({nxt}) ≡ true → ¬ row_over known.args.bytes.now j =
+        )) in
+      let quiet_next : no_overflow_before known.args.bytes.now ({nxt}) =
+        no_overflow_before_of known.args.bytes.now ({nxt}) (
         λ j below over.
           let earlier : (j < ({proc})) ⊎ (({proc}) ≤ j) = omega in
           elim earlier [
-            inl before ↦ {inv}.{loop.quiet_idx} j (grind only (before)) over
+            inl before ↦ no_overflow_before_app known.args.bytes.now ({proc}) j {inv}.{loop.quiet_idx} (grind only (before)) over
           | inr later ↦
               let same_j : j ≡ {proc} = {quiet_same} in
               quiet_here ({quiet_here_cast})
-          ] in
+          ]) in
       let next_bound : {nxt} ≤ known.nrows.result =
         grind only (next_row, {test}, {inv}{extra}) in
       let formed_next : well_formed known.args.bytes.now ≡ true =
@@ -2042,10 +2566,13 @@ def _returns_in_err(
     row_loop: _Loop,
 ) -> str:
     if not variant.chunked:
-        return """pub run_batch-returns-in-Err {𝓁} : run_batch-returns-in-Err-goal {𝓁}
-run_batch-returns-in-Err known = grind
-
-"""
+        return _overflow_return(
+            project,
+            row_loop,
+            "run_batch-returns-in-Err",
+            "known.overflow_bytes",
+            "known.in-Err",
+        )
     parts = [
         _overflow_return(
             project,
@@ -2095,7 +2622,7 @@ run_batch-returns known =
     grind only (known.nrows.is, known.read_u32.ensures.value) in
   let quiet : no_overflow known.args.bytes.now =
     λ row below over.
-      {inv}.{q} row (grind only (below, same_row, counted)) over in
+      no_overflow_before_app known.args.bytes.now {row} row {inv}.{q} (grind only (below, same_row, counted)) over in
   let vlen_is : known.vlen.result ≡ vlen known.nrows.result = grind only (known.vlen.is) in
   let header : take 13 {enc} ≡ header_bytes known.nrows.result =
     grind only ({inv}) in

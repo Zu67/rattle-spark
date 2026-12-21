@@ -20,8 +20,10 @@ lane never reports right-child ANSI overflow. Matches frozen `agrees`
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
+from rattle_spark.helpers import TNode, aligned_plans, spec_names_for
 from rattle_spark.ir import (
     And,
     Arith,
@@ -191,14 +193,50 @@ class SimdCall:
     post: str
 
 
+# SIMD ops that take `&mut [T; 8]` and expose `borrow-{fn}[-N].new`.
+_MUT_OUT_FNS = frozenset(
+    {
+        "v_add_i32_checked",
+        "v_sub_i32_checked",
+        "v_mul_i32_checked",
+        "v_add_i64_checked",
+        "v_sub_i64_checked",
+        "v_mul_i64_checked",
+        "v_add_i32_wrapping",
+        "v_sub_i32_wrapping",
+        "v_mul_i32_wrapping",
+        "v_add_i64_wrapping",
+        "v_sub_i64_wrapping",
+        "v_mul_i64_wrapping",
+        "v_select_i32",
+        "v_select_i64",
+    }
+)
+
+
+@dataclass
+class NodeStep:
+    """One lowered IR node, in topological (children-first) order."""
+
+    ident: str
+    expr: Expr
+    tile: Tile
+    child_idents: tuple[str, ...]
+    call_idxs: tuple[int, ...]
+    lets: tuple[str, ...]
+    active: str
+
+
 @dataclass
 class Lowering:
     project: Project
+    plan: object | None = None
     lines: list[str] = field(default_factory=list)
     next_id: int = 0
     used_posts: set[str] = field(default_factory=set)
     used_fns: set[str] = field(default_factory=set)
     calls: list[SimdCall] = field(default_factory=list)
+    steps: list[NodeStep] = field(default_factory=list)
 
     def temp(self, suffix: str = "") -> str:
         name = f"s{self.next_id}{suffix}"
@@ -214,18 +252,62 @@ class Lowering:
     def add(self, line: str) -> None:
         self.lines.append(line)
 
+    def ident_of(self, node: TNode) -> str:
+        return self.plan.ident(node.index)  # type: ignore[union-attr]
 
-def generate_eval_tile8(project: Project) -> tuple[str, set[str]]:
+    def record(
+        self,
+        node: TNode,
+        tile: Tile,
+        child_idents: tuple[str, ...],
+        call_start: int,
+        let_start: int,
+        active: str,
+    ) -> None:
+        owned = set(range(call_start, len(self.calls)))
+        descendant_lets: set[str] = set()
+        for step in self.steps:
+            owned.difference_update(step.call_idxs)
+            descendant_lets.update(step.lets)
+        lets = tuple(
+            match.group(1)
+            for line in self.lines[let_start:]
+            for match in [re.match(r"\s*let (s\d+_\w+) = (.*);", line)]
+            if match is not None
+            and "rattle_simd_lib::" not in match.group(2)
+            and not re.fullmatch(r"\d+u8", match.group(2).strip())
+            and match.group(1) not in descendant_lets
+        )
+        self.steps.append(
+            NodeStep(
+                ident=self.ident_of(node),
+                expr=node.expr,
+                tile=tile,
+                child_idents=child_idents,
+                call_idxs=tuple(sorted(owned)),
+                lets=lets,
+                active=active,
+            )
+        )
+
+
+def generate_eval_tile8(
+    project: Project, spec_project: Project | None = None
+) -> tuple[str, set[str]]:
     """Return the `eval_tile8` function source and the SIMD post names it uses.
 
     Also stashes the `Lowering` call list on `generate_eval_tile8.last_calls`
     so proof generation can name each primitive's `ensures`.
     """
     expr = project.outputs[0][1]
-    lowering = Lowering(project)
-    root = _emit(lowering, expr, ALL_VALID)
+    spec_expr = (spec_project or project).outputs[0][1]
+    impl_plan, _spec_plan = aligned_plans(expr, spec_expr)
+    lowering = Lowering(project, plan=impl_plan)
+    root = _emit(lowering, impl_plan.root, ALL_VALID)
     ovf_bound = any(line.strip().startswith(f"let {root.ovf} =") for line in lowering.lines)
-    if not ovf_bound:
+    # LEGACY / all-quiet tiles keep a literal `0u8` overflow so `eval_tile8_post`
+    # can explode `test_bit 0` instead of chasing `ret_ovf = 0u8 | 0u8`.
+    if root.ovf not in ("0u8", "0") and not ovf_bound:
         ret_ovf = lowering.temp("_ret_ovf")
         lowering.add(f"    let {ret_ovf} = {root.ovf} | 0u8;")
         root = Tile(
@@ -284,15 +366,14 @@ def generate_eval_tile8(project: Project) -> tuple[str, set[str]]:
     generate_eval_tile8.last_calls = list(lowering.calls)  # type: ignore[attr-defined]
     generate_eval_tile8.last_ovf = root.ovf  # type: ignore[attr-defined]
     generate_eval_tile8.last_valid = root.valid  # type: ignore[attr-defined]
-    import re as _re
-
+    generate_eval_tile8.last_steps = list(lowering.steps)  # type: ignore[attr-defined]
     generate_eval_tile8.last_lets = [  # type: ignore[attr-defined]
         match.group(1)
         for line in lowering.lines
-        for match in [_re.match(r"\s*let (s\d+_\w+) = (.*);", line)]
+        for match in [re.match(r"\s*let (s\d+_\w+) = (.*);", line)]
         if match is not None
         and "rattle_simd_lib::" not in match.group(2)
-        and not _re.fullmatch(r"\d+u8", match.group(2).strip())
+        and not re.fullmatch(r"\d+u8", match.group(2).strip())
     ]
     return source, set(lowering.used_posts)
 
@@ -348,7 +429,7 @@ tile_bit m k = test_bit m k
 abbrev pub tile_lane : List ℤ → ℕ → ℤ
 tile_lane xs k = get_or xs k (pos 0)
 
-unfoldable pub eval_tile8_post : {params}
+abbrev pub eval_tile8_post : {params}
 eval_tile8_post {names} =
     (k : ℕ) → k < 8 →
         ((test_bit out_ovf k ≡ true) × (e0_over {lane_args}))
@@ -358,6 +439,53 @@ eval_tile8_post {names} =
             × ({_tile8_val_eq(expr, lane_args)}))
 """
 
+
+
+def _e0_row_binders(project: Project) -> tuple[str, str]:
+    """`e0_*` binders (`a_null a_val ...`), not the tile `List ℤ` binders."""
+    typed: list[str] = []
+    names: list[str] = []
+    for field in project.inputs:
+        names.append(f"{field.name}_null")
+        typed.append(f"({field.name}_null : Bool)")
+        names.append(f"{field.name}_val")
+        val_ty = "Bool" if field.dtype is DataType.BOOL else "ℤ"
+        typed.append(f"({field.name}_val : {val_ty})")
+    return " ".join(typed), " ".join(names)
+
+
+def _case_e0_bridges(project: Project) -> str:
+    """Tiny unfolding of opaque `e0_*` onto abbrev `e0_b0_*` (CASE root)."""
+    typed, names = _e0_row_binders(project)
+    zero = "false" if project.outputs[0][1].dtype is DataType.BOOL else "pos 0"
+    return f"""e0_over_of_b0 : {typed} → e0_b0_over {names} → e0_over {names}
+unfolding e0_over
+e0_over_of_b0 {names} h = h
+
+e0_b0_of_over : {typed} → e0_over {names} → e0_b0_over {names}
+unfolding e0_over
+e0_b0_of_over {names} h = h
+
+e0_null_b0 : {typed} → e0_null {names} ≡ e0_b0_null {names}
+unfolding e0_null
+e0_null_b0 {names} = refl
+
+e0_val_b0 : {typed} → e0_val {names} ≡ cond (e0_b0_null {names}) ({zero}) (e0_b0_val {names})
+unfolding e0_val e0_null
+e0_val_b0 {names} = refl
+
+"""
+
+
+def _e0_val_of_null_lemma(project: Project) -> str:
+    """One-layer `e0_val`: NULL lanes are zero. Does not unfold `e0_null`'s IR."""
+    typed, names = _e0_row_binders(project)
+    zero = "false" if project.outputs[0][1].dtype is DataType.BOOL else "pos 0"
+    return f"""e0_val_of_null : {typed} → e0_null {names} ≡ true → e0_val {names} ≡ {zero}
+unfolding e0_val e0_null
+e0_val_of_null {names} h = grind only (h)
+
+"""
 
 
 def _spec_binders(project: Project) -> tuple[str, str]:
@@ -387,19 +515,2424 @@ def _lane_e0_args(project: Project) -> str:
     return " ".join(parts)
 
 
-def _post_lane_facts(ident: str, post: str) -> list[tuple[str, str]]:
-    """Instantiate the ∀k conjuncts of a SIMD post, tagged by which cone they serve."""
+def _post_projections(ident: str, post: str, kind: str) -> list[str]:
+    """The 1–2 lane facts of a single `*_post` used by one IR node."""
     if post.endswith("_checked_post"):
-        return [("val", f"{ident}.0 k hk"), ("ovf_arith", f"{ident}.2 k hk")]
+        if kind == "val":
+            return [f"{ident}.0 k hk"]
+        if kind == "ovf":
+            return [f"{ident}.2 k hk"]
+        return []
     if post.endswith("_wrapping_post") or post == "v_select_post":
-        return [("val", f"{ident} k hk")]
+        return [f"{ident} k hk"] if kind == "val" else []
     if post.startswith("v_kleene_"):
-        return [("mask", f"{ident}.2 k hk"), ("mask", f"{ident}.3 k hk")]
+        return [f"{ident}.2 k hk", f"{ident}.3 k hk"] if kind != "ovf" else []
     if post in ("tile_effective_overflow_post", "v_select_overflow_post"):
-        return [("ovf", f"{ident}.1 k hk")]
+        return [f"{ident}.1 k hk"] if kind == "ovf" else []
     if post.endswith("_post"):
-        return [("mask", f"{ident}.1 k hk")]
-    return [("mask", ident)]
+        return [f"{ident}.1 k hk"] if kind != "ovf" else []
+    return [ident] if kind != "ovf" else []
+
+
+def _call_terms(calls: list[SimdCall]) -> tuple[list[str], list[str], list[str]]:
+    """`(ensures, result, out_new)` crate terms for each SIMD call."""
+    fn_counts: dict[str, int] = {}
+    borrow_counts: dict[str, int] = {}
+    ensures: list[str] = []
+    results: list[str] = []
+    out_news: list[str] = []
+    for call in calls:
+        if call.result:
+            ensures.append(f"known.{call.fn}-{call.result}.ensures.value")
+            results.append(f"known.{call.fn}-{call.result}.result")
+        else:
+            fn_counts[call.fn] = fn_counts.get(call.fn, 0) + 1
+            n = fn_counts[call.fn]
+            tag = call.fn if n == 1 else f"{call.fn}-{n}"
+            ensures.append(f"known.{tag}.ensures.value")
+            results.append(f"known.{tag}.result")
+        if call.fn in _MUT_OUT_FNS:
+            bkey = f"borrow-{call.fn}"
+            borrow_counts[bkey] = borrow_counts.get(bkey, 0) + 1
+            bn = borrow_counts[bkey]
+            btag = bkey if bn == 1 else f"{bkey}-{bn}"
+            out_news.append(f"known.{btag}.new")
+        else:
+            out_news.append("")
+    return ensures, results, out_news
+
+
+def _known_lane_args(project: Project) -> str:
+    parts: list[str] = []
+    for field in project.inputs:
+        if field.dtype is DataType.BOOL:
+            parts.append(f"(not (tile_bit known.args.{field.name}_valid k))")
+            parts.append(f"(tile_bit known.args.{field.name}_bits k)")
+        else:
+            parts.append(f"(not (tile_bit known.args.{field.name}_valid k))")
+            parts.append(f"(tile_lane known.args.{field.name}.now k)")
+    return " ".join(parts)
+
+
+def _crate_nat(
+    name: str,
+    project: Project,
+    calls: list[SimdCall],
+    results: list[str],
+) -> str:
+    """Crate term for a u8 tile mask / overflow / bits name."""
+    raw = name.strip()
+    if raw in ("0u8", "0"):
+        return "0"
+    if raw in ("255u8", "255"):
+        return "255"
+    if "." in raw and re.match(r"s\d+_", raw.split(".", 1)[0]):
+        base, proj = raw.rsplit(".", 1)
+        return f"{_crate_nat(base, project, calls, results)}.{proj}"
+    for field in project.inputs:
+        if raw == f"{field.name}_valid":
+            return f"known.args.{field.name}_valid"
+        if raw == f"{field.name}_bits":
+            return f"known.args.{field.name}_bits"
+    for call, result_term in zip(calls, results):
+        if call.result == raw:
+            return result_term
+    return f"known.{raw}.result"
+
+
+def _step_vals_crate(
+    step: NodeStep,
+    project: Project,
+    calls: list[SimdCall],
+    out_news: list[str],
+) -> str:
+    name = step.tile.vals
+    if not name:
+        return "known.args.out.new"
+    for field in project.inputs:
+        if name == field.name:
+            return f"known.args.{field.name}.now"
+    for i in reversed(step.call_idxs):
+        if out_news[i]:
+            return out_news[i]
+    return f"known.{name}.result"
+
+
+def _node_idx(ident: str) -> str:
+    return ident[1:] if ident.startswith("e") else ident
+
+
+def _is_leaf_node(idx: int | str) -> bool:
+    want = str(idx)
+    for st in getattr(generate_eval_tile8, "last_steps", []):
+        if _node_idx(st.ident) == want:
+            return isinstance(st.expr, (Column, Literal, CastNull))
+    return True
+
+
+def _node_hyps(
+    step: NodeStep,
+    calls: list[SimdCall],
+    kind: str,
+) -> str:
+    """`grind only` names: this node's `*_post` plus 1–2 children's lets."""
+    # Instantiate `zero-test_bit` only for overflow. Value/valid grinds treat it
+    # as an unused named lemma (matching the add/sub kernels that already close).
+    if kind == "ovf":
+        parts: list[str] = ["hk", "zero-test_bit k", "test_bit-bit_and _ _ k"]
+    else:
+        parts = ["hk", "zero-test_bit", "test_bit-bit_and _ _ k"]
+    if kind == "ovf":
+        parts.extend(
+            [
+                "fits32_no",
+                "fits64_no",
+                "fits32_yes",
+                "fits64_yes",
+                "test_bit-two-pow-sub-one 8 k",
+                "test_bit-bit_or _ _ k",
+            ]
+        )
+        let_names = _ovf_let_names(step)
+    else:
+        let_names = _val_let_names(step)
+    if kind == "val":
+        parts.extend(
+            [
+                "wrapped_fits32",
+                "wrapped_fits64",
+                "zero_lane",
+                "fits32_yes",
+                "fits64_yes",
+            ]
+        )
+    for i in step.call_idxs:
+        parts.extend(_post_projections(f"h{i}", calls[i].post, kind))
+    for let_name in let_names:
+        parts.append(f"known.{let_name}.is")
+    for child in step.child_idents:
+        cidx = _node_idx(child)
+        if kind == "ovf":
+            parts.extend([f"n{cidx}_ovf", f"n{cidx}_valid"])
+        elif kind == "val":
+            parts.extend([f"n{cidx}_val", f"n{cidx}_valid"])
+        else:
+            parts.append(f"n{cidx}_valid")
+    if isinstance(step.expr, CaseWhen):
+        parts.append("bit_not8_law")
+    if isinstance(step.expr, Compare) and kind == "val":
+        parts.append("lit8")
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for part in parts:
+        if part not in seen:
+            seen.add(part)
+            ordered.append(part)
+    return ", ".join(ordered)
+
+
+_OVF_LET_KEYS = (
+    "_ovf",
+    "_take",
+    "_lc",
+    "_else",
+    "_tt",
+    "_govf",
+    "_ext04",
+    "_right_active",
+    "_av",
+    "_live",
+    "_and_live",
+    "_or_live",
+)
+
+
+def _ovf_let_names(step: NodeStep) -> list[str]:
+    return [
+        name
+        for name in step.lets
+        if any(key in name for key in _OVF_LET_KEYS)
+    ]
+
+
+def _val_let_names(step: NodeStep) -> list[str]:
+    names: list[str] = []
+    for name in step.lets:
+        if name.endswith(("_and_live", "_or_live", "_right_active")):
+            continue
+        if name.endswith(("_av", "_cv", "_live", "_vals")):
+            names.append(name)
+    return names
+
+
+def _kind_posts(step: NodeStep, calls: list[SimdCall], kind: str) -> list[str]:
+    posts: list[str] = []
+    for i in step.call_idxs:
+        if _post_projections(f"h{i}", calls[i].post, kind) or kind != "ovf":
+            posts.append(calls[i].post)
+    if kind == "ovf":
+        return [post for post in posts if post != "v_select_post"]
+    return posts
+
+
+def _unfold_local(posts: list[str]) -> str:
+    return "".join(f"unfold {post} in\n      " for post in posts)
+
+
+def _arith_ovf_tactic(
+    step: NodeStep,
+    calls: list[SimdCall],
+    results: list[str],
+    ovf_t: str,
+    active_t: str,
+    args: str,
+) -> str | None:
+    """Apply the IR-independent `checked_ovf*` lemma; None if this node is not a raw checked op."""
+    expr = step.expr
+    if not isinstance(expr, Arith) or expr.overflow is OverflowMode.LEGACY:
+        return None
+    checked = [
+        i
+        for i in step.call_idxs
+        if calls[i].post.endswith("_checked_post")
+    ]
+    if len(checked) != 1 or results[checked[0]] != ovf_t:
+        return None
+    if len(step.child_idents) != 2:
+        return None
+    bits = 32 if expr.dtype is DataType.INT32 else 64
+    op = {"add": "+ℤ", "sub": "-ℤ", "mul": "*ℤ"}[expr.op]
+    left, right = step.child_idents
+    lidx, ridx = _node_idx(left), _node_idx(right)
+    ln = f"({left}_null {args})"
+    rn = f"({right}_null {args})"
+    lv = f"({left}_val {args})"
+    rv = f"({right}_val {args})"
+    sum_tm = f"({lv} {op} {rv})"
+    post = calls[checked[0]].post
+    hid = checked[0]
+    av_hyps = ", ".join(
+        f"known.{name}.is"
+        for name in step.lets
+        if name.endswith(("_av", "_live", "_right_active"))
+    )
+    extra = f", {av_hyps}" if av_hyps else ""
+    lemma = f"checked_ovf{bits}"
+    return (
+        f"unfold {post} {step.ident}_over in\n"
+        f"      let raw_is : test_bit {ovf_t} k ≡ "
+        f"((not {ln} && not {rn} && test_bit {active_t} k) && not (fits_i{bits} {sum_tm})) =\n"
+        f"        grind only (hk, h{hid}.2 k hk{extra}, "
+        f"n{lidx}_val, n{lidx}_valid, n{ridx}_val, n{ridx}_valid, "
+        f"test_bit-bit_and _ _ k, lit8) in\n"
+        f"      {lemma} {ovf_t} {active_t} k hk {ln} {rn} {sum_tm} raw_is"
+    )
+
+
+def _gated_right_ovf_tactic(
+    step: NodeStep,
+    calls: list[SimdCall],
+    ovf_t: str,
+    active_t: str,
+    args: str,
+) -> str:
+    """And/Or/Compare: `left_over ⊎ ((evaluated) × right_over)` via live-bit split."""
+    lidx, ridx = (_node_idx(c) for c in step.child_idents[:2])
+    if isinstance(step.expr, And):
+        live_key = "_and_live"
+    elif isinstance(step.expr, Or):
+        live_key = "_or_live"
+    else:
+        live_key = "_right_active"
+    live_lets = [name for name in step.lets if name.endswith(live_key)]
+    live_nm = live_lets[-1] if live_lets else None
+    live_tm = f"known.{live_nm}.result" if live_nm else active_t
+    live_is = f"known.{live_nm}.is" if live_nm else ""
+    ovf_lets = [name for name in step.lets if name.endswith("_ovf")]
+    rw_parts: list[str] = []
+    for name in reversed(ovf_lets):
+        rw_parts.append(f"known.{name}.is")
+        rw_parts.append("test_bit-bit_or _ _ k")
+    rw_head = ", ".join(rw_parts) if rw_parts else "test_bit-bit_or _ _ k"
+    govf = [name for name in step.lets if name.endswith("_govf")]
+    extra = ", ".join(
+        p
+        for p in (
+            live_is,
+            *[f"known.{name}.is" for name in govf],
+        )
+        if p
+    )
+    post_rws = ", ".join(
+        [
+            "bit_at_eq _ k",
+            *[
+                proj
+                for i in step.call_idxs
+                for proj in _post_projections(f"h{i}", calls[i].post, "ovf")
+            ],
+        ]
+    )
+    unfold = _unfold_local(
+        _kind_posts(step, calls, "ovf") + ["bit_at", f"{step.ident}_over"]
+    )
+
+    def qf(*parts: str) -> str:
+        return f"grind_qf only ({', '.join(p for p in parts if p)})"
+
+    rw_live = f"{live_is}, " if live_is else ""
+    active_from_live = (
+        f"elim (bool_dec (test_bit {active_t} k)) [\n"
+        f"                  inl ok ↦ ok\n"
+        f"                | inr off ↦ absurd (\n"
+        f"                    let live_off_bit : test_bit {live_tm} k ≡ false =\n"
+        f"                      rw ({rw_live}test_bit-bit_and _ _ k) (grind_qf only (off)) in\n"
+        f"                    grind_qf only (live_on, live_off_bit))\n"
+        f"                ]"
+    )
+    contra_na_live = (
+        f"let live_off_bit : test_bit {live_tm} k ≡ false =\n"
+        f"                        rw ({rw_live}test_bit-bit_and _ _ k) (grind_qf only (na)) in\n"
+        f"                      grind_qf only (live_on, live_off_bit)"
+    )
+
+    def bit_hit(*parts: str) -> str:
+        body = qf("hk", *parts, post_rws, extra)
+        if ovf_lets:
+            return f"rw ({rw_head}) ({body})"
+        return body
+
+    def bit_miss(*parts: str) -> str:
+        body = qf("hk", *parts, post_rws, extra, "zero-test_bit k")
+        if ovf_lets:
+            return f"rw ({rw_head}) ({body})"
+        return body
+
+    act_bit_miss = bit_miss("lmiss.0", "live_off", "act")
+    na_bit_miss = bit_miss("lmiss.0", "live_off", "na")
+
+    if isinstance(step.expr, (And, Or)):
+        skip = f"{step.ident}_skip {args}"
+        left_valid = "255"
+        left_bits = "255"
+        for st in getattr(generate_eval_tile8, "last_steps", []):
+            if _node_idx(st.ident) == lidx:
+                left_valid = f"({_case_mask_term(st.tile.valid)})"
+                if st.tile.bits:
+                    left_bits = f"({_case_mask_term(st.tile.bits)})"
+                break
+        l_valid_hv = (
+            f"n{lidx}_valid"
+            if _is_leaf_node(lidx)
+            else f"n{lidx}_valid nlefts"
+        )
+        l_val_app = (
+            f"n{lidx}_val"
+            if _is_leaf_node(lidx)
+            else f"n{lidx}_val nlefts hvbit"
+        )
+        is_and = isinstance(step.expr, And)
+        # AND live = gate & ((!valid) | bits); OR live = gate & ((!valid) | (!bits)).
+        or_inner = (
+            f"bit_or (255 - {left_valid}) {left_bits}"
+            if is_and
+            else f"bit_or (255 - {left_valid}) (255 - {left_bits})"
+        )
+        live_peel = (
+            f"                let live_peel : test_bit (bit_and {active_t} ({or_inner})) k ≡ true =\n"
+            f"                  rw (sym {live_is}) live_on in\n"
+            f"                let live_and : (test_bit {active_t} k && test_bit ({or_inner}) k) ≡ true =\n"
+            f"                  rw (sym (test_bit-bit_and {active_t} ({or_inner}) k)) live_peel in\n"
+            f"                let live_or : test_bit ({or_inner}) k ≡ true =\n"
+            f"                  grind_qf only (live_and) in\n"
+            f"                let nvalid_bit : test_bit (255 - {left_valid}) k ≡ false =\n"
+            f"                  taken_clears {left_valid} k hk hvbit in\n"
+        )
+        if is_and:
+            bit_close = (
+                f"                let live_bits : (test_bit (255 - {left_valid}) k || test_bit {left_bits} k) ≡ true =\n"
+                f"                  rw (sym (test_bit-bit_or (255 - {left_valid}) {left_bits} k)) live_or in\n"
+                f"                let hbit : test_bit {left_bits} k ≡ true =\n"
+                f"                  grind_qf only (live_bits, nvalid_bit) in\n"
+                f"                grind_qf only ({l_val_app}, hvbit, hbit)\n"
+            )
+        else:
+            bit_close = (
+                f"                let live_bits : (test_bit (255 - {left_valid}) k || test_bit (255 - {left_bits}) k) ≡ true =\n"
+                f"                  rw (sym (test_bit-bit_or (255 - {left_valid}) (255 - {left_bits}) k)) live_or in\n"
+                f"                let nbit : test_bit (255 - {left_bits}) k ≡ true =\n"
+                f"                  grind_qf only (live_bits, nvalid_bit) in\n"
+                f"                let hbit : test_bit {left_bits} k ≡ false =\n"
+                f"                  elim (bool_dec (test_bit {left_bits} k)) [\n"
+                f"                    inl hb ↦ absurd (grind_qf only (taken_clears {left_bits} k hk hb, nbit))\n"
+                f"                  | inr nb ↦ nb\n"
+                f"                  ] in\n"
+                f"                grind_qf only ({l_val_app}, hvbit, hbit)\n"
+            )
+        skip_false = (
+            f"let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+            f"            elim lmiss.1 [\n"
+            f"              inl na ↦ absurd ({contra_na_live})\n"
+            f"            | inr nleft ↦ nleft\n"
+            f"            ] in\n"
+            f"            let nsk : {skip} ≡ false =\n"
+            f"            unfold {step.ident}_skip in\n"
+            f"            elim (bool_dec ({step.child_idents[0]}_null {args})) [\n"
+            f"              inl hnskip ↦ grind_qf only (hnskip)\n"
+            f"            | inr hvskip ↦\n"
+            f"                let hvbit : test_bit {left_valid} k ≡ true =\n"
+            f"                  grind_qf only ({l_valid_hv}, hvskip) in\n"
+            f"{live_peel}{bit_close}"
+            f"            ] in\n"
+        )
+        # live_off + parent active: AND ⇒ valid ∧ ¬bits; OR ⇒ valid ∧ bits.
+        if is_and:
+            skip_true = (
+                f"let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+                f"            elim lmiss.1 [\n"
+                f"              inl na ↦ absurd (grind_qf only (na, act))\n"
+                f"            | inr nleft ↦ nleft\n"
+                f"            ] in\n"
+                f"            let sk : {skip} ≡ true =\n"
+                f"            unfold {step.ident}_skip in\n"
+                f"            let off_peel : test_bit (bit_and {active_t} ({or_inner})) k ≡ false =\n"
+                f"              rw (sym {live_is}) live_off in\n"
+                f"            let off_and : (test_bit {active_t} k && test_bit ({or_inner}) k) ≡ false =\n"
+                f"              rw (sym (test_bit-bit_and {active_t} ({or_inner}) k)) off_peel in\n"
+                f"            let inner_off : test_bit ({or_inner}) k ≡ false =\n"
+                f"              grind_qf only (off_and, act) in\n"
+                f"            let bits_off : (test_bit (255 - {left_valid}) k || test_bit {left_bits} k) ≡ false =\n"
+                f"              rw (sym (test_bit-bit_or (255 - {left_valid}) {left_bits} k)) inner_off in\n"
+                f"            let hvbit : test_bit {left_valid} k ≡ true =\n"
+                f"              grind_qf only (bits_off, bit_not8_law {left_valid} k (grind) hk) in\n"
+                f"            let hbit : test_bit {left_bits} k ≡ false =\n"
+                f"              grind_qf only (bits_off) in\n"
+                f"            grind_qf only ({l_valid_hv}, {l_val_app}, hvbit, hbit) in\n"
+            )
+        else:
+            skip_true = (
+                f"let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+                f"            elim lmiss.1 [\n"
+                f"              inl na ↦ absurd (grind_qf only (na, act))\n"
+                f"            | inr nleft ↦ nleft\n"
+                f"            ] in\n"
+                f"            let sk : {skip} ≡ true =\n"
+                f"            unfold {step.ident}_skip in\n"
+                f"            let off_peel : test_bit (bit_and {active_t} ({or_inner})) k ≡ false =\n"
+                f"              rw (sym {live_is}) live_off in\n"
+                f"            let off_and : (test_bit {active_t} k && test_bit ({or_inner}) k) ≡ false =\n"
+                f"              rw (sym (test_bit-bit_and {active_t} ({or_inner}) k)) off_peel in\n"
+                f"            let inner_off : test_bit ({or_inner}) k ≡ false =\n"
+                f"              grind_qf only (off_and, act) in\n"
+                f"            let bits_off : (test_bit (255 - {left_valid}) k || test_bit (255 - {left_bits}) k) ≡ false =\n"
+                f"              rw (sym (test_bit-bit_or (255 - {left_valid}) (255 - {left_bits}) k)) inner_off in\n"
+                f"            let hvbit : test_bit {left_valid} k ≡ true =\n"
+                f"              grind_qf only (bits_off, bit_not8_law {left_valid} k (grind) hk) in\n"
+                f"            let hbit : test_bit {left_bits} k ≡ true =\n"
+                f"              grind_qf only (bits_off, bit_not8_law {left_bits} k (grind) hk) in\n"
+                f"            grind_qf only ({l_valid_hv}, {l_val_app}, hvbit, hbit) in\n"
+            )
+        right_hit = "inr (nsk, rhit.2)"
+        deny_skip = "grind_qf only (ro.0, sk)"
+        skip_true_live_off = skip_true
+    else:
+        ln = f"({step.child_idents[0]}_null {args})"
+        if _is_leaf_node(lidx):
+            skip_false = (
+                f"let nsk : {ln} ≡ false =\n"
+                f"            grind only (hk, live_on, {live_is}, n{lidx}_valid, lmiss,\n"
+                f"              test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k) in\n"
+            )
+        else:
+            skip_false = (
+                f"let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+                f"            elim lmiss.1 [\n"
+                f"              inl na ↦ absurd ({contra_na_live})\n"
+                f"            | inr nleft ↦ nleft\n"
+                f"            ] in\n"
+                f"            let nsk : {ln} ≡ false =\n"
+                f"            grind only (hk, live_on, {live_is}, n{lidx}_valid nlefts, lmiss,\n"
+                f"              test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k) in\n"
+            )
+        skip_true_live_off = ""
+        right_hit = (
+            "inr (nsk, inl rhit.2)"
+            if isinstance(step.expr, Arith)
+            else "inr (nsk, rhit.2)"
+        )
+        l_valid_app = (
+            f"n{lidx}_valid"
+            if _is_leaf_node(lidx)
+            else f"n{lidx}_valid nleft2"
+        )
+        deny_skip = (
+            f"let nleft2 : ¬ ({step.child_idents[0]}_over {args}) =\n"
+            f"                      elim lmiss.1 [\n"
+            f"                        inl na ↦ absurd (grind_qf only (na, act))\n"
+            f"                      | inr nleft ↦ nleft\n"
+            f"                      ] in\n"
+            f"                    let hv : cond ({ln}) false true ≡ true =\n"
+            f"                      grind_qf only ({l_valid_app}, ro.0) in\n"
+            f"                    let live_on_bit : test_bit {live_tm} k ≡ true =\n"
+            f"                      rw ({rw_live}test_bit-bit_and _ _ k) (grind_qf only (act, hv, {l_valid_app}, ro.0)) in\n"
+            f"                    grind_qf only (live_on_bit, live_off)"
+        )
+    deny_rmiss = (
+        f"elim o [\n"
+        f"                  inl lo ↦\n"
+        f"                    elim lmiss.1 [\n"
+        f"                      inl na ↦ {contra_na_live}\n"
+        f"                    | inr nleft ↦ grind_qf only (nleft, lo)\n"
+        f"                    ]\n"
+        f"                | inr ro ↦\n"
+        f"                    elim rmiss.1 [\n"
+        f"                      inl na ↦ grind_qf only (na, live_on)\n"
+        f"                    | inr nright ↦ grind_qf only (nright, ro.1)\n"
+        f"                    ]\n"
+        f"                ]"
+    )
+    rmiss_branch = (
+        f"inr (\n"
+        f"              {bit_miss('lmiss.0', 'rmiss.0', 'live_on')},\n"
+        f"              inr (λ o. {deny_rmiss}))"
+    )
+    raw_t = None
+    raw_hid = 0
+    if isinstance(step.expr, Arith):
+        for i in step.call_idxs:
+            if calls[i].post.endswith("_checked_post"):
+                raw_t = _ovf_result_term(calls[i])
+                raw_hid = i
+                break
+    if raw_t:
+        r_valid = (
+            f"n{ridx}_valid"
+            if _is_leaf_node(ridx)
+            else f"n{ridx}_valid nright"
+        )
+        r_val = (
+            f"n{ridx}_val"
+            if _is_leaf_node(ridx)
+            else f"n{ridx}_val nright hv_r"
+        )
+        l_valid = (
+            f"n{lidx}_valid"
+            if _is_leaf_node(lidx)
+            else f"n{lidx}_valid nlefts"
+        )
+        right_valid = "255"
+        for st in getattr(generate_eval_tile8, "last_steps", []):
+            if _node_idx(st.ident) == ridx:
+                right_valid = f"({_case_mask_term(st.tile.valid)})"
+                break
+        av_hyps = ", ".join(
+            f"known.{name}.is"
+            for name in step.lets
+            if name.endswith("_av")
+        )
+        av_part = f", {av_hyps}" if av_hyps else ""
+        av_lets = [name for name in step.lets if name.endswith("_av")]
+        av_nm = av_lets[-1] if av_lets else None
+        left_valid_tm = "255"
+        for st in getattr(generate_eval_tile8, "last_steps", []):
+            if _node_idx(st.ident) == lidx:
+                left_valid_tm = f"({_case_mask_term(st.tile.valid)})"
+                break
+        if av_nm:
+            hv_r_let = (
+                f"              let av_on : test_bit known.{av_nm}.result k ≡ true =\n"
+                f"                grind_qf only (raw_hit, h{raw_hid}.2 k hk, bit_at_eq _ k) in\n"
+                f"              let av_peel : test_bit (bit_and (bit_and {left_valid_tm} {right_valid}) {active_t}) k ≡ true =\n"
+                f"                rw (sym known.{av_nm}.is) av_on in\n"
+                f"              let av_split : (test_bit (bit_and {left_valid_tm} {right_valid}) k && test_bit {active_t} k) ≡ true =\n"
+                f"                rw (sym (test_bit-bit_and (bit_and {left_valid_tm} {right_valid}) {active_t} k)) av_peel in\n"
+                f"              let av_lr : (test_bit {left_valid_tm} k && test_bit {right_valid} k) ≡ true =\n"
+                f"                rw (sym (test_bit-bit_and {left_valid_tm} {right_valid} k)) (grind_qf only (hk, av_split, test_bit-two-pow-sub-one 8 k)) in\n"
+                f"              let hv_r : test_bit {right_valid} k ≡ true =\n"
+                f"                grind_qf only (av_lr) in\n"
+            )
+        else:
+            hv_r_let = (
+                f"              let hv_r : test_bit {right_valid} k ≡ true =\n"
+                f"                grind only (raw_hit, h{raw_hid}.2 k hk{av_part}, "
+                f"test_bit-bit_and _ _ k, live_on, {live_is}) in\n"
+            )
+        assert isinstance(step.expr, Arith)
+        bits = 32 if step.expr.dtype is DataType.INT32 else 64
+        op = {"add": "+ℤ", "sub": "-ℤ", "mul": "*ℤ"}[step.expr.op]
+        lv = f"({step.child_idents[0]}_val {args})"
+        rv = f"({step.child_idents[1]}_val {args})"
+        sum_tm = f"({lv} {op} {rv})"
+        l_val = (
+            f"n{lidx}_val"
+            if _is_leaf_node(lidx)
+            else f"n{lidx}_val nlefts hv_left"
+        )
+        ln = f"({step.child_idents[0]}_null {args})"
+        if _is_leaf_node(lidx):
+            deny_left = (
+                f"let nsk_op : {ln} ≡ false =\n"
+                f"                          grind only (hk, live_on, {live_is}, n{lidx}_valid, lmiss,\n"
+                f"                            test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k) in\n"
+                f"                        let lv = n{lidx}_val in\n"
+            )
+        else:
+            deny_left = (
+                f"let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+                f"                          elim lmiss.1 [\n"
+                f"                            inl na ↦ absurd ({contra_na_live})\n"
+                f"                          | inr nleft ↦ nleft\n"
+                f"                          ] in\n"
+                f"                        let nsk_op : {ln} ≡ false =\n"
+                f"                          grind only (hk, live_on, {live_is}, n{lidx}_valid nlefts, lmiss,\n"
+                f"                            test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k) in\n"
+                f"                        let hv_left : test_bit {left_valid_tm} k ≡ true =\n"
+                f"                          grind_qf only (n{lidx}_valid nlefts, nsk_op) in\n"
+                f"                        let lv = n{lidx}_val nlefts hv_left in\n"
+            )
+        deny_rv = (
+            f"let rv = n{ridx}_val in\n"
+            if _is_leaf_node(ridx)
+            else f"let rv = n{ridx}_val nright hv_op in\n"
+        )
+        # raw_miss + checked_post give Fits only when av is on. `inr op`
+        # already has right-not-null (`op.0`); live_on has gate ∧ left-valid.
+        if av_nm and live_is:
+            av_on_lets = (
+                f"                        let live_peel_op : test_bit (bit_and {active_t} {left_valid_tm}) k ≡ true =\n"
+                f"                          rw (sym {live_is}) live_on in\n"
+                f"                        let live_split_op : (test_bit {active_t} k && test_bit {left_valid_tm} k) ≡ true =\n"
+                f"                          rw (sym (test_bit-bit_and {active_t} {left_valid_tm} k)) live_peel_op in\n"
+                f"                        let g_on : test_bit {active_t} k ≡ true =\n"
+                f"                          grind_qf only (live_split_op, hk, test_bit-two-pow-sub-one 8 k) in\n"
+                f"                        let l_on : test_bit {left_valid_tm} k ≡ true =\n"
+                f"                          grind_qf only (live_split_op) in\n"
+                f"                        let lr_and : (test_bit {left_valid_tm} k && test_bit {right_valid} k) ≡ true =\n"
+                f"                          grind_qf only (l_on, hv_op) in\n"
+                f"                        let lr_on : test_bit (bit_and {left_valid_tm} {right_valid}) k ≡ true =\n"
+                f"                          rw (test_bit-bit_and {left_valid_tm} {right_valid} k) lr_and in\n"
+                f"                        let av_and : (test_bit (bit_and {left_valid_tm} {right_valid}) k && test_bit {active_t} k) ≡ true =\n"
+                f"                          grind_qf only (lr_on, g_on) in\n"
+                f"                        let av_bits : test_bit (bit_and (bit_and {left_valid_tm} {right_valid}) {active_t}) k ≡ true =\n"
+                f"                          rw (test_bit-bit_and (bit_and {left_valid_tm} {right_valid}) {active_t} k) av_and in\n"
+                f"                        let av_on : test_bit known.{av_nm}.result k ≡ true =\n"
+                f"                          rw known.{av_nm}.is av_bits in\n"
+            )
+            yes_hyps = (
+                f"raw_miss, h{raw_hid}.2 k hk, bit_at_eq _ k, av_on, tile_lane_z _ k"
+            )
+            govf_hids = [
+                i
+                for i in step.call_idxs
+                if calls[i].post == "tile_effective_overflow_post"
+            ]
+            govf_block = ""
+            govf_hyps = ""
+            for i in govf_hids:
+                gterm = _ovf_result_term(calls[i])
+                govf_block += (
+                    f"            let govf_off{i} : test_bit {gterm} k ≡ false =\n"
+                    f"              grind_qf only (h{i}.1 k hk, live_off, bit_at_eq _ k) in\n"
+                )
+                govf_hyps += f", govf_off{i}"
+            if live_is:
+                act_bit_miss = (
+                    f"let live_peel_off : test_bit (bit_and {active_t} {left_valid_tm}) k ≡ false =\n"
+                    f"              rw (sym {live_is}) live_off in\n"
+                    f"            let live_and_off : (test_bit {active_t} k && test_bit {left_valid_tm} k) ≡ false =\n"
+                    f"              rw (sym (test_bit-bit_and {active_t} {left_valid_tm} k)) live_peel_off in\n"
+                    f"            let lv_off : test_bit {left_valid_tm} k ≡ false =\n"
+                    f"              grind_qf only (live_and_off, act) in\n"
+                    f"            let lr_off : test_bit (bit_and {left_valid_tm} {right_valid}) k ≡ false =\n"
+                    f"              rw (test_bit-bit_and {left_valid_tm} {right_valid} k) (grind_qf only (lv_off)) in\n"
+                    f"            let av_off_bits : test_bit (bit_and (bit_and {left_valid_tm} {right_valid}) {active_t}) k ≡ false =\n"
+                    f"              rw (test_bit-bit_and (bit_and {left_valid_tm} {right_valid}) {active_t} k) (grind_qf only (lr_off)) in\n"
+                    f"            let av_off : test_bit known.{av_nm}.result k ≡ false =\n"
+                    f"              rw known.{av_nm}.is av_off_bits in\n"
+                    f"            let raw_off : test_bit {raw_t} k ≡ false =\n"
+                    f"              grind_qf only (h{raw_hid}.2 k hk, av_off, bit_at_eq _ k) in\n"
+                    f"{govf_block}"
+                    f"            rw ({rw_head}) (grind_qf only (raw_off{govf_hyps}, lmiss.0, zero-test_bit k))"
+                )
+                na_bit_miss = (
+                    f"let av_off_na : test_bit (bit_and (bit_and {left_valid_tm} {right_valid}) {active_t}) k ≡ false =\n"
+                    f"              rw (test_bit-bit_and (bit_and {left_valid_tm} {right_valid}) {active_t} k) (grind_qf only (na)) in\n"
+                    f"            let av_off : test_bit known.{av_nm}.result k ≡ false =\n"
+                    f"              rw known.{av_nm}.is av_off_na in\n"
+                    f"            let raw_off : test_bit {raw_t} k ≡ false =\n"
+                    f"              grind_qf only (h{raw_hid}.2 k hk, av_off, bit_at_eq _ k) in\n"
+                    f"{govf_block}"
+                    f"            rw ({rw_head}) (grind_qf only (raw_off{govf_hyps}, lmiss.0, zero-test_bit k))"
+                )
+        else:
+            av_on_lets = ""
+            yes_hyps = (
+                f"raw_miss, h{raw_hid}.2 k hk, bit_at_eq _ k, "
+                f"tile_lane, lane_z, {r_valid}, hv_op, nright, live_on, {live_is}{av_part}"
+            )
+        deny_op = (
+            f"let hv_op : test_bit {right_valid} k ≡ true =\n"
+            f"                          grind_qf only ({r_valid}, op.0) in\n"
+            f"                        {deny_left}"
+            f"                        {deny_rv}"
+            f"{av_on_lets}"
+            f"                        let yes : fits_i{bits} {sum_tm} ≡ true =\n"
+            f"                          rw (sym rv) (rw (sym lv) (\n"
+            f"                            grind only ({yes_hyps}))) in\n"
+            f"                        absurd (op.1 (fits{bits}_of_true {sum_tm} yes))"
+        )
+        deny_rmiss = (
+            f"elim o [\n"
+            f"                  inl lo ↦\n"
+            f"                    elim lmiss.1 [\n"
+            f"                      inl na ↦ {contra_na_live}\n"
+            f"                    | inr nleft ↦ grind_qf only (nleft, lo)\n"
+            f"                    ]\n"
+            f"                | inr ro ↦\n"
+            f"                    elim rmiss.1 [\n"
+            f"                      inl na ↦ grind_qf only (na, live_on)\n"
+            f"                    | inr nright ↦ elim ro.1 [\n"
+            f"                        inl rch ↦ grind_qf only (nright, rch)\n"
+            f"                      | inr op ↦ {deny_op}\n"
+            f"                      ]\n"
+            f"                    ]\n"
+            f"                ]"
+        )
+        hv_left_hit = (
+            ""
+            if _is_leaf_node(lidx)
+            else (
+                f"                  let hv_left : test_bit {left_valid_tm} k ≡ true =\n"
+                f"                    grind_qf only (n{lidx}_valid nlefts, nsk) in\n"
+            )
+        )
+        rmiss_branch = (
+            f"elim (bool_dec (test_bit {raw_t} k)) [\n"
+            f"            inl raw_hit ↦\n"
+            f"              {skip_false}"
+            f"              let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
+            f"                elim rmiss.1 [\n"
+            f"                  inl na ↦ absurd (grind_qf only (na, live_on))\n"
+            f"                | inr nr ↦ nr\n"
+            f"                ] in\n"
+            f"{hv_r_let}"
+            f"              inl (\n"
+            f"                {bit_hit('raw_hit', 'live_on')},\n"
+            f"                {active_from_live},\n"
+            f"                inr (nsk, inr (\n"
+            f"                  let hrn : ({step.child_idents[1]}_null {args}) ≡ false =\n"
+            f"                    grind_qf only ({r_valid}, hv_r) in\n"
+            f"{hv_left_hit}"
+            f"                  let lv_hit = {l_val} in\n"
+            f"                  let rv_hit = {r_val} in\n"
+            f"                  let nfi : fits_i{bits} {sum_tm} ≡ false =\n"
+            f"                    rw (sym rv_hit) (rw (sym lv_hit) (\n"
+            f"                      grind only (raw_hit, h{raw_hid}.2 k hk, bit_at_eq _ k, "
+            f"tile_lane, lane_z, {r_valid}, hv_r, nright, live_on, {live_is}{av_part}))) in\n"
+            f"                  let nfits : ¬ Fits {bits} {sum_tm} =\n"
+            f"                    fits{bits}_of_false {sum_tm} nfi in\n"
+            f"                  (hrn, nfits))))\n"
+            f"          | inr raw_miss ↦ inr (\n"
+            f"              {bit_miss('lmiss.0', 'rmiss.0', 'live_on', 'raw_miss')},\n"
+            f"              inr (λ o. {deny_rmiss}))\n"
+            f"          ]"
+        )
+    return (
+        f"{unfold}elim n{lidx}_ovf [\n"
+        f"      inl lhit ↦ inl (\n"
+        f"        {bit_hit('lhit.0')},\n"
+        f"        lhit.1,\n"
+        f"        inl lhit.2)\n"
+        f"    | inr lmiss ↦\n"
+        f"      elim (bool_dec (test_bit {live_tm} k)) [\n"
+        f"        inl live_on ↦\n"
+        f"          elim n{ridx}_ovf [\n"
+        f"            inl rhit ↦\n"
+        f"              {skip_false}"
+        f"              inl (\n"
+        f"                {bit_hit('rhit.0', 'live_on')},\n"
+        f"                {active_from_live},\n"
+        f"                {right_hit})\n"
+        f"          | inr rmiss ↦ {rmiss_branch}\n"
+        f"          ]\n"
+        f"      | inr live_off ↦\n"
+        f"          elim (bool_dec (test_bit {active_t} k)) [\n"
+        f"            inl act ↦\n"
+        f"              {skip_true_live_off}"
+        f"              inr (\n"
+        f"                {act_bit_miss},\n"
+        f"                inr (λ o.\n"
+        f"                  elim o [\n"
+        f"                    inl lo ↦\n"
+        f"                      elim lmiss.1 [\n"
+        f"                        inl na ↦ grind_qf only (na, act)\n"
+        f"                      | inr nleft ↦ grind_qf only (nleft, lo)\n"
+        f"                      ]\n"
+        f"                  | inr ro ↦ {deny_skip}\n"
+        f"                  ]))\n"
+        f"          | inr na ↦ inr ({na_bit_miss}, inl na)\n"
+        f"          ]\n"
+        f"      ]\n"
+        f"    ]"
+    )
+
+
+def _unary_ovf_tactic(step: NodeStep, ovf_t: str) -> str:
+    """Not/IsNull: `e_over = child_over`. Transport the child's coproduct."""
+    cidx = _node_idx(step.child_idents[0])
+    unfold = _unfold_local([f"{step.ident}_over"])
+    if ovf_t == "0":
+        return (
+            f"{unfold}elim n{cidx}_ovf [\n"
+            f"      inl hit ↦ absurd (grind_qf only (hit.0, zero-test_bit k))\n"
+            f"    | inr miss ↦ inr (miss.0, miss.1)\n"
+            f"    ]"
+        )
+    return (
+        f"{unfold}elim n{cidx}_ovf [\n"
+        f"      inl hit ↦ inl (hit.0, hit.1, hit.2)\n"
+        f"    | inr miss ↦ inr (miss.0, miss.1)\n"
+        f"    ]"
+    )
+
+
+def _bool_tile_masks(idx: str) -> tuple[str, str]:
+    valid, bits = "255", "255"
+    for st in getattr(generate_eval_tile8, "last_steps", []):
+        if _node_idx(st.ident) == str(idx):
+            valid = f"({_case_mask_term(st.tile.valid)})"
+            if st.tile.bits:
+                bits = f"({_case_mask_term(st.tile.bits)})"
+            break
+    return valid, bits
+
+
+def _kleene_hid(step: NodeStep, calls: list[SimdCall], *posts: str) -> tuple[int, str]:
+    for i in step.call_idxs:
+        if calls[i].post in posts:
+            return i, calls[i].post
+    raise ValueError(f"no kleene post in {posts}")
+
+
+def _n_valid_app(idx: str, nmiss: str) -> str:
+    return f"n{idx}_valid" if _is_leaf_node(idx) else f"n{idx}_valid {nmiss}"
+
+
+def _n_val_app(idx: str, nmiss: str, hv: str) -> str:
+    return f"n{idx}_val" if _is_leaf_node(idx) else f"n{idx}_val {nmiss} {hv}"
+
+
+def _logic_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
+    """And/Or value: skip-split, apply child `n*_val`, close via kleene_*.val."""
+    is_and = isinstance(step.expr, And)
+    lidx, ridx = (_node_idx(c) for c in step.child_idents[:2])
+    hid, post = _kleene_hid(step, calls, "v_kleene_and_post", "v_kleene_or_post")
+    left_valid, left_bits = _bool_tile_masks(lidx)
+    right_valid, right_bits = _bool_tile_masks(ridx)
+    skip = f"{step.ident}_skip {args}"
+    ln = f"({step.child_idents[0]}_null {args})"
+    lv = f"({step.child_idents[0]}_val {args})"
+    rn = f"({step.child_idents[1]}_null {args})"
+    k_val = "kleene_and_val" if is_and else "kleene_or_val"
+    k_valid = "kleene_and_valid" if is_and else "kleene_or_valid"
+    skip_bit = "false" if is_and else "true"
+    l_valid = _n_valid_app(lidx, "nlefts")
+    r_valid = _n_valid_app(ridx, "nright")
+    l_val = _n_val_app(lidx, "nlefts", "hvL")
+    r_val = _n_val_app(ridx, "nright", "hvR")
+    nskip_bit = "true" if is_and else "false"
+    return (
+        f"λ nover hvalid.\n"
+        f"        unfold {post} in\n"
+        f"        unfold {step.ident}_over in\n"
+        f"        unfold {step.ident}_val in\n"
+        f"        unfold {step.ident}_skip in\n"
+        f"        unfold {step.ident}_null in\n"
+        f"        let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+        f"          λ h. nover (inl h) in\n"
+        f"        elim (bool_dec ({skip})) [\n"
+        f"          inl hskip ↦\n"
+        f"            let hvL : test_bit {left_valid} k ≡ true =\n"
+        f"              grind_qf only ({l_valid}, hskip) in\n"
+        f"            let hbL : test_bit {left_bits} k ≡ {skip_bit} =\n"
+        f"              grind_qf only ({l_val}, hskip, hvL) in\n"
+        f"            unfold {step.ident}_val in\n"
+        f"            rw (sym (bit_at_eq _ k)) (grind_qf only (h{hid}.2 k hk, hskip, hbL, {k_val}, bit_at_eq _ k))\n"
+        f"        | inr nskip ↦\n"
+        f"            let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
+        f"              λ h. nover (inr (nskip, h)) in\n"
+        f"            elim (bool_dec {ln}) [\n"
+        f"              inl hlnull ↦\n"
+        f"                let nvL : test_bit {left_valid} k ≡ false =\n"
+        f"                  grind_qf only ({l_valid}, hlnull) in\n"
+        f"                elim (bool_dec {rn}) [\n"
+        f"                  inl hrnull ↦\n"
+        f"                    let nvR : test_bit {right_valid} k ≡ false =\n"
+        f"                      grind_qf only ({r_valid}, hrnull) in\n"
+        f"                    unfold {step.ident}_val in\n"
+        f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"                      h{hid}.2 k hk, h{hid}.3 k hk, nskip, hlnull, hrnull,\n"
+        f"                      hvalid, nvL, nvR, {k_val}, {k_valid}, bit_at_eq _ k))\n"
+        f"                | inr hrv ↦\n"
+        f"                    let hvR : test_bit {right_valid} k ≡ true =\n"
+        f"                      grind_qf only ({r_valid}, hrv) in\n"
+        f"                    let rb = {r_val} in\n"
+        f"                    unfold {step.ident}_val in\n"
+        f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"                      h{hid}.2 k hk, h{hid}.3 k hk, nskip, hlnull, hrv,\n"
+        f"                      hvalid, nvL, hvR, rb, {k_val}, {k_valid}, bit_at_eq _ k))\n"
+        f"                ]\n"
+        f"            | inr hlv ↦\n"
+        f"                let hvL : test_bit {left_valid} k ≡ true =\n"
+        f"                  grind_qf only ({l_valid}, hlv) in\n"
+        f"                let hlbit : {lv} ≡ {nskip_bit} =\n"
+        f"                  grind_qf only (nskip, hlv) in\n"
+        f"                let lb = {l_val} in\n"
+        f"                elim (bool_dec {rn}) [\n"
+        f"                  inl hrnull ↦\n"
+        f"                    let nvR : test_bit {right_valid} k ≡ false =\n"
+        f"                      grind_qf only ({r_valid}, hrnull) in\n"
+        f"                    unfold {step.ident}_val in\n"
+        f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"                      h{hid}.2 k hk, h{hid}.3 k hk, nskip, hlv, hlbit, hrnull,\n"
+        f"                      hvalid, lb, hvL, nvR, {k_val}, {k_valid}, bit_at_eq _ k))\n"
+        f"                | inr hrv ↦\n"
+        f"                    let hvR : test_bit {right_valid} k ≡ true =\n"
+        f"                      grind_qf only ({r_valid}, hrv) in\n"
+        f"                    let rb = {r_val} in\n"
+        f"                    unfold {step.ident}_val in\n"
+        f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"                      h{hid}.2 k hk, nskip, hlv, hlbit, hrv, lb, rb, hvL, hvR,\n"
+        f"                      {k_val}, bit_at_eq _ k))\n"
+        f"                ]\n"
+        f"            ]\n"
+        f"        ]"
+    )
+
+
+def _logic_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
+    """And/Or valid: skip-split, apply child bits, close via kleene_*.valid."""
+    is_and = isinstance(step.expr, And)
+    lidx, ridx = (_node_idx(c) for c in step.child_idents[:2])
+    hid, post = _kleene_hid(step, calls, "v_kleene_and_post", "v_kleene_or_post")
+    left_valid, left_bits = _bool_tile_masks(lidx)
+    right_valid, right_bits = _bool_tile_masks(ridx)
+    skip = f"{step.ident}_skip {args}"
+    ln = f"({step.child_idents[0]}_null {args})"
+    lv = f"({step.child_idents[0]}_val {args})"
+    rn = f"({step.child_idents[1]}_null {args})"
+    k_val = "kleene_and_val" if is_and else "kleene_or_val"
+    k_valid = "kleene_and_valid" if is_and else "kleene_or_valid"
+    skip_bit = "false" if is_and else "true"
+    nskip_bit = "true" if is_and else "false"
+    l_valid = _n_valid_app(lidx, "nlefts")
+    r_valid = _n_valid_app(ridx, "nright")
+    l_val = _n_val_app(lidx, "nlefts", "hvL")
+    r_val = _n_val_app(ridx, "nright", "hvR")
+    return (
+        f"λ nover.\n"
+        f"        unfold {post} in\n"
+        f"        unfold {step.ident}_over in\n"
+        f"        unfold {step.ident}_null in\n"
+        f"        unfold {step.ident}_skip in\n"
+        f"        unfold {step.ident}_val in\n"
+        f"        let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+        f"          λ h. nover (inl h) in\n"
+        f"        elim (bool_dec ({skip})) [\n"
+        f"          inl hskip ↦\n"
+        f"            let hvL : test_bit {left_valid} k ≡ true =\n"
+        f"              grind_qf only ({l_valid}, hskip) in\n"
+        f"            let hbL : test_bit {left_bits} k ≡ {skip_bit} =\n"
+        f"              grind_qf only ({l_val}, hskip, hvL) in\n"
+        f"            unfold {step.ident}_null in\n"
+        f"            rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"              h{hid}.3 k hk, hskip, hvL, hbL, {k_valid}, bit_at_eq _ k))\n"
+        f"        | inr nskip ↦\n"
+        f"            let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
+        f"              λ h. nover (inr (nskip, h)) in\n"
+        f"            elim (bool_dec {ln}) [\n"
+        f"              inl hlnull ↦\n"
+        f"                let nvL : test_bit {left_valid} k ≡ false =\n"
+        f"                  grind_qf only ({l_valid}, hlnull) in\n"
+        f"                elim (bool_dec {rn}) [\n"
+        f"                  inl hrnull ↦\n"
+        f"                    let nvR : test_bit {right_valid} k ≡ false =\n"
+        f"                      grind_qf only ({r_valid}, hrnull) in\n"
+        f"                    unfold {step.ident}_null in\n"
+        f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"                      h{hid}.3 k hk, nskip, hlnull, hrnull, nvL, nvR,\n"
+        f"                      {k_valid}, bit_at_eq _ k))\n"
+        f"                | inr hrv ↦\n"
+        f"                    let hvR : test_bit {right_valid} k ≡ true =\n"
+        f"                      grind_qf only ({r_valid}, hrv) in\n"
+        f"                    let rb = {r_val} in\n"
+        f"                    unfold {step.ident}_null in\n"
+        f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"                      h{hid}.3 k hk, nskip, hlnull, hrv, nvL, hvR, rb,\n"
+        f"                      {k_valid}, bit_at_eq _ k))\n"
+        f"                ]\n"
+        f"            | inr hlv ↦\n"
+        f"                let hvL : test_bit {left_valid} k ≡ true =\n"
+        f"                  grind_qf only ({l_valid}, hlv) in\n"
+        f"                let hlbit : {lv} ≡ {nskip_bit} =\n"
+        f"                  grind_qf only (nskip, hlv) in\n"
+        f"                let lb = {l_val} in\n"
+        f"                elim (bool_dec {rn}) [\n"
+        f"                  inl hrnull ↦\n"
+        f"                    let nvR : test_bit {right_valid} k ≡ false =\n"
+        f"                      grind_qf only ({r_valid}, hrnull) in\n"
+        f"                    unfold {step.ident}_null in\n"
+        f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"                      h{hid}.3 k hk, nskip, hlv, hlbit, hrnull,\n"
+        f"                      hvL, lb, nvR, {k_valid}, bit_at_eq _ k))\n"
+        f"                | inr hrv ↦\n"
+        f"                    let hvR : test_bit {right_valid} k ≡ true =\n"
+        f"                      grind_qf only ({r_valid}, hrv) in\n"
+        f"                    let rb = {r_val} in\n"
+        f"                    unfold {step.ident}_null in\n"
+        f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"                      h{hid}.3 k hk, nskip, hlv, hlbit, hrv, hvL, hvR,\n"
+        f"                      lb, rb, {k_valid}, bit_at_eq _ k))\n"
+        f"                ]\n"
+        f"            ]\n"
+        f"        ]"
+    )
+
+
+def _not_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
+    """Not value: `out_bits = not child_bits` when the child is valid."""
+    cidx = _node_idx(step.child_idents[0])
+    hid, post = _kleene_hid(step, calls, "v_kleene_not_post")
+    child_valid, child_bits = _bool_tile_masks(cidx)
+    cn = f"({step.child_idents[0]}_null {args})"
+    c_valid = _n_valid_app(cidx, "nchild")
+    c_val = _n_val_app(cidx, "nchild", "hvC")
+    return (
+        f"λ nover hvalid.\n"
+        f"        unfold {post} in\n"
+        f"        unfold {step.ident}_over in\n"
+        f"        unfold {step.ident}_val in\n"
+        f"        unfold {step.ident}_null in\n"
+        f"        let nchild : ¬ ({step.child_idents[0]}_over {args}) = nover in\n"
+        f"        elim (bool_dec {cn}) [\n"
+        f"          inl hn ↦\n"
+        f"            absurd (grind_qf only (hn, hvalid, h{hid}.3 k hk, {c_valid}, bit_at_eq _ k))\n"
+        f"        | inr hv ↦\n"
+        f"            let hvC : test_bit {child_valid} k ≡ true =\n"
+        f"              grind_qf only ({c_valid}, hv) in\n"
+        f"            let cb = {c_val} in\n"
+        f"            unfold {step.ident}_val in\n"
+        f"            rw (sym (bit_at_eq _ k)) (grind_qf only (h{hid}.2 k hk, hv, hvC, cb, bit_at_eq _ k))\n"
+        f"        ]"
+    )
+
+
+def _not_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
+    """Not valid: `out_valid = child_valid`."""
+    cidx = _node_idx(step.child_idents[0])
+    hid, post = _kleene_hid(step, calls, "v_kleene_not_post")
+    child_valid, _child_bits = _bool_tile_masks(cidx)
+    c_valid = _n_valid_app(cidx, "nchild")
+    return (
+        f"λ nover.\n"
+        f"        unfold {post} in\n"
+        f"        unfold {step.ident}_over in\n"
+        f"        unfold {step.ident}_null in\n"
+        f"        let nchild : ¬ ({step.child_idents[0]}_over {args}) = nover in\n"
+        f"        unfold {step.ident}_null in\n"
+        f"        rw (sym (bit_at_eq _ k)) (grind_qf only (h{hid}.3 k hk, {c_valid}, bit_at_eq _ k))"
+    )
+
+
+def _arith_valid_tactic(step: NodeStep, args: str) -> str:
+    """Nested arith valid: `live = left.valid & right.valid` vs null-union."""
+    lidx, ridx = (_node_idx(c) for c in step.child_idents[:2])
+    left_valid, _ = _bool_tile_masks(lidx)
+    right_valid, _ = _bool_tile_masks(ridx)
+    live_lets = [name for name in step.lets if name.endswith("_live")]
+    live_nm = live_lets[-1] if live_lets else None
+    if live_nm is None:
+        return f"grind only (hk, test_bit-bit_and _ _ k, n{lidx}_valid, n{ridx}_valid)"
+    ln = f"({step.child_idents[0]}_null {args})"
+    rn = f"({step.child_idents[1]}_null {args})"
+    l_valid = _n_valid_app(lidx, "nlefts")
+    r_valid = _n_valid_app(ridx, "nright")
+    return (
+        f"λ nover.\n"
+        f"        unfold {step.ident}_over in\n"
+        f"        unfold {step.ident}_null in\n"
+        f"        let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+        f"          λ h. nover (inl h) in\n"
+        f"        elim (bool_dec {ln}) [\n"
+        f"          inl hl ↦\n"
+        f"            let nvL : test_bit {left_valid} k ≡ false =\n"
+        f"              grind_qf only ({l_valid}, hl) in\n"
+        f"            unfold {step.ident}_null in\n"
+        f"            rw (known.{live_nm}.is) (\n"
+        f"              rw (test_bit-bit_and {left_valid} {right_valid} k) (grind_qf only (nvL, hl)))\n"
+        f"        | inr hv ↦\n"
+        f"            let hvL : test_bit {left_valid} k ≡ true =\n"
+        f"              grind_qf only ({l_valid}, hv) in\n"
+        f"            let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
+        f"              λ h. nover (inr (hv, inl h)) in\n"
+        f"            elim (bool_dec {rn}) [\n"
+        f"              inl hr ↦\n"
+        f"                let nvR : test_bit {right_valid} k ≡ false =\n"
+        f"                  grind_qf only ({r_valid}, hr) in\n"
+        f"                unfold {step.ident}_null in\n"
+        f"                rw (known.{live_nm}.is) (\n"
+        f"                  rw (test_bit-bit_and {left_valid} {right_valid} k) (grind_qf only (nvR, hr, hv)))\n"
+        f"            | inr hrv ↦\n"
+        f"                let hvR : test_bit {right_valid} k ≡ true =\n"
+        f"                  grind_qf only ({r_valid}, hrv) in\n"
+        f"                unfold {step.ident}_null in\n"
+        f"                rw (known.{live_nm}.is) (\n"
+        f"                  rw (test_bit-bit_and {left_valid} {right_valid} k) (grind_qf only (hvL, hvR, hv, hrv)))\n"
+        f"            ]\n"
+        f"        ]"
+    )
+
+
+def _cmp_hid(step: NodeStep, calls: list[SimdCall]) -> tuple[int, str]:
+    want = {
+        "lt": "v_cmp_lt_post",
+        "gt": "v_cmp_gt_post",
+        "eq": "v_cmp_eq_post",
+        "le": "v_cmp_lt_post",
+        "ge": "v_cmp_gt_post",
+        "neq": "v_cmp_eq_post",
+    }[step.expr.op]  # type: ignore[union-attr]
+    for i in step.call_idxs:
+        if calls[i].post == want:
+            return i, calls[i].post
+    return _kleene_hid(step, calls, *CMP_POST.values())
+
+
+def _compare_cv_name(step: NodeStep) -> str | None:
+    cvs = [name for name in step.lets if name.endswith("_cv")]
+    return cvs[-1] if cvs else None
+
+
+def _compare_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
+    """Compare value: apply child `n*_val`, close via `v_cmp_*_post`."""
+    lidx, ridx = (_node_idx(c) for c in step.child_idents[:2])
+    hid, post = _cmp_hid(step, calls)
+    left_valid, _ = _bool_tile_masks(lidx)
+    right_valid, _ = _bool_tile_masks(ridx)
+    ln = f"({step.child_idents[0]}_null {args})"
+    rn = f"({step.child_idents[1]}_null {args})"
+    l_valid = _n_valid_app(lidx, "nlefts")
+    r_valid = _n_valid_app(ridx, "nright")
+    l_val = _n_val_app(lidx, "nlefts", "hvL")
+    r_val = _n_val_app(ridx, "nright", "hvR")
+    cv = _compare_cv_name(step)
+    extra_posts = []
+    for i in step.call_idxs:
+        if i != hid and calls[i].post in CMP_POST.values():
+            extra_posts.append(f"h{i}.1 k hk")
+    extra = ", ".join(extra_posts)
+    extra_part = f", {extra}" if extra else ""
+    bits_lets = [name for name in step.lets if name.endswith(("_cmp", "_lt", "_eq", "_gt"))]
+    bits_rw = ", ".join(
+        f"known.{name}.is, test_bit-bit_or _ _ k, test_bit-bit_and _ _ k"
+        for name in bits_lets
+        if not name.endswith(("_lt", "_eq", "_gt"))
+    )
+    bits_part = f", {bits_rw}" if bits_rw else ""
+    return (
+        f"λ nover hvalid.\n"
+        f"        unfold {post} in\n"
+        f"        unfold {step.ident}_over in\n"
+        f"        unfold {step.ident}_val in\n"
+        f"        unfold {step.ident}_null in\n"
+        f"        let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+        f"          λ h. nover (inl h) in\n"
+        f"        let cv_and : (test_bit {left_valid} k && test_bit {right_valid} k) ≡ true =\n"
+        f"          rw (sym (test_bit-bit_and {left_valid} {right_valid} k){', sym ' + f'known.{cv}.is' if cv else ''}) hvalid in\n"
+        f"        let hvL : test_bit {left_valid} k ≡ true =\n"
+        f"          grind_qf only (cv_and) in\n"
+        f"        let hvR : test_bit {right_valid} k ≡ true =\n"
+        f"          grind_qf only (cv_and) in\n"
+        f"        let nsk : {ln} ≡ false =\n"
+        f"          grind_qf only ({l_valid}, hvL) in\n"
+        f"        let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
+        f"          λ h. nover (inr (nsk, h)) in\n"
+        f"        let nrn : {rn} ≡ false =\n"
+        f"          grind_qf only ({r_valid}, hvR) in\n"
+        f"        let lv = {l_val} in\n"
+        f"        let rv = {r_val} in\n"
+        f"        unfold {step.ident}_val in\n"
+        f"        rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
+        f"          h{hid}.1 k hk, lv, rv, nsk, nrn, hvL, hvR,\n"
+        f"          bit_at_eq _ k, tile_lane_z _ k, lit8 _ k hk{extra_part}{bits_part}))"
+    )
+
+
+def _compare_valid_tactic(step: NodeStep, args: str) -> str:
+    """Compare valid: `left.valid & right.valid` vs null-union."""
+    lidx, ridx = (_node_idx(c) for c in step.child_idents[:2])
+    left_valid, _ = _bool_tile_masks(lidx)
+    right_valid, _ = _bool_tile_masks(ridx)
+    cv = _compare_cv_name(step)
+    if cv is None:
+        return f"grind only (hk, test_bit-bit_and _ _ k, n{lidx}_valid, n{ridx}_valid)"
+    ln = f"({step.child_idents[0]}_null {args})"
+    rn = f"({step.child_idents[1]}_null {args})"
+    l_valid = _n_valid_app(lidx, "nlefts")
+    r_valid = _n_valid_app(ridx, "nright")
+    return (
+        f"λ nover.\n"
+        f"        unfold {step.ident}_over in\n"
+        f"        unfold {step.ident}_null in\n"
+        f"        let nlefts : ¬ ({step.child_idents[0]}_over {args}) =\n"
+        f"          λ h. nover (inl h) in\n"
+        f"        elim (bool_dec {ln}) [\n"
+        f"          inl hl ↦\n"
+        f"            let nvL : test_bit {left_valid} k ≡ false =\n"
+        f"              grind_qf only ({l_valid}, hl) in\n"
+        f"            unfold {step.ident}_null in\n"
+        f"            rw (known.{cv}.is) (\n"
+        f"              rw (test_bit-bit_and {left_valid} {right_valid} k) (grind_qf only (nvL, hl)))\n"
+        f"        | inr hv ↦\n"
+        f"            let hvL : test_bit {left_valid} k ≡ true =\n"
+        f"              grind_qf only ({l_valid}, hv) in\n"
+        f"            let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
+        f"              λ h. nover (inr (hv, h)) in\n"
+        f"            elim (bool_dec {rn}) [\n"
+        f"              inl hr ↦\n"
+        f"                let nvR : test_bit {right_valid} k ≡ false =\n"
+        f"                  grind_qf only ({r_valid}, hr) in\n"
+        f"                unfold {step.ident}_null in\n"
+        f"                rw (known.{cv}.is) (\n"
+        f"                  rw (test_bit-bit_and {left_valid} {right_valid} k) (grind_qf only (nvR, hr, hv)))\n"
+        f"            | inr hrv ↦\n"
+        f"                let hvR : test_bit {right_valid} k ≡ true =\n"
+        f"                  grind_qf only ({r_valid}, hrv) in\n"
+        f"                unfold {step.ident}_null in\n"
+        f"                rw (known.{cv}.is) (\n"
+        f"                  rw (test_bit-bit_and {left_valid} {right_valid} k) (grind_qf only (hvL, hvR, hv, hrv)))\n"
+        f"            ]\n"
+        f"        ]"
+    )
+
+
+def _ovf_result_term(call: SimdCall) -> str:
+    if call.result:
+        return f"known.{call.fn}-{call.result}.result"
+    return f"known.{call.fn}.result"
+
+
+def _case_ovf_groups(step: NodeStep, calls: list[SimdCall]) -> list[list[int]]:
+    """Per-WHEN `[cond_err, govf, select_overflow]` call indexes."""
+    groups: list[list[int]] = []
+    cur: list[int] = []
+    for i in step.call_idxs:
+        post = calls[i].post
+        if post not in ("tile_effective_overflow_post", "v_select_overflow_post"):
+            continue
+        cur.append(i)
+        if post == "v_select_overflow_post":
+            groups.append(cur)
+            cur = []
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def _case_ovf_tactic(
+    step: NodeStep,
+    calls: list[SimdCall],
+    ovf_t: str,
+    active_t: str,
+    args: str,
+) -> str:
+    """Case-split on each WHEN take-bit; rewrite overflow bits; intro coproducts."""
+    takes = [name for name in step.lets if name.endswith("_take")]
+    unfold_ovf = _unfold_local(_kind_posts(step, calls, "ovf") + ["bit_at"])
+    n_when = len(takes)
+    then_idxs = [
+        _node_idx(step.child_idents[2 * i + 1])
+        for i in range(n_when)
+        if 2 * i + 1 < len(step.child_idents)
+    ]
+    cond_idxs = [
+        _node_idx(step.child_idents[2 * i])
+        for i in range(n_when)
+        if 2 * i < len(step.child_idents)
+    ]
+    else_idx = None
+    if len(step.child_idents) == 2 * n_when + 1:
+        else_idx = _node_idx(step.child_idents[-1])
+    ovf_lets = [name for name in step.lets if name.endswith("_ovf")]
+    # Each `_ovf` let is one binary `|`. Do NOT `rw` post projections: their
+    # LHS is `bit_at` while `test_bit-bit_or` rewrites the goal to `test_bit`.
+    rw_parts: list[str] = []
+    for name in reversed(ovf_lets):
+        rw_parts.append(f"known.{name}.is")
+        rw_parts.append("test_bit-bit_or _ _ k")
+    rw_head = ", ".join(rw_parts) if rw_parts else "test_bit-bit_or _ _ k"
+    post_rws = ", ".join(
+        [
+            "bit_at_eq _ k",
+            *[
+                proj
+                for i in step.call_idxs
+                for proj in _post_projections(f"h{i}", calls[i].post, "ovf")
+            ],
+        ]
+    )
+    extra_hit = ", ".join(
+        f"known.{name}.is"
+        for name in step.lets
+        if name.endswith(("_take", "_lc", "_else", "_tt", "_govf", "_ext04"))
+    )
+    act_qf = "grind_qf only (hk, test_bit-two-pow-sub-one 8 k)"
+    groups = _case_ovf_groups(step, calls)
+
+    def qf(*parts: str) -> str:
+        named = ", ".join(p for p in parts if p)
+        return f"grind_qf only ({named})"
+
+    def taken_tm(j: int) -> str:
+        return f"{step.ident}_b{j}_taken {args}"
+
+    def _lc_of_take(j: int) -> str | None:
+        prev = None
+        for name in step.lets:
+            if name.endswith(("_lc", "_else")):
+                prev = name
+            if j < len(takes) and name == takes[j]:
+                return prev
+        return prev
+
+    def taken_true_prf(j: int, t_fact: str) -> str:
+        name = takes[j]
+        cidx = cond_idxs[j] if j < len(cond_idxs) else None
+        conds = f", n{cidx}_val, n{cidx}_valid, cmiss{j}" if cidx is not None else ""
+        lc = _lc_of_take(j)
+        live = f", known.{lc}.is" if lc else ""
+        return (
+            f"grind only (hk, {t_fact}, known.{name}.is{conds}{live}, "
+            f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k)"
+        )
+
+    def taken_false_prf(j: int, n_fact: str) -> str:
+        name = takes[j]
+        cidx = cond_idxs[j] if j < len(cond_idxs) else None
+        conds = f", n{cidx}_val, n{cidx}_valid, cmiss{j}" if cidx is not None else ""
+        lc = _lc_of_take(j)
+        live = f", known.{lc}.is" if lc else ""
+        return (
+            f"grind only (hk, {n_fact}, known.{name}.is{conds}{live}, "
+            f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k)"
+        )
+
+    def wrap_skips(inner: str, index: int, skip_names: list[str]) -> str:
+        term = inner
+        for j in reversed(range(index)):
+            term = f"inr (inr ({skip_names[j]}, {term}))"
+        return term
+
+    def _taken_before_lc(lc_name: str) -> str | None:
+        prev = None
+        for name in step.lets:
+            if name.endswith("_taken"):
+                prev = name
+            if name == lc_name:
+                return prev
+        return prev
+
+    def live_true_lets(j: int, pad: str, fact: str) -> str:
+        lc = _lc_of_take(j)
+        if lc is None:
+            return ""
+        if j == 0:
+            return (
+                f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
+                f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
+                f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, zero-test_bit k)) in\n"
+            )
+        acc = _taken_before_lc(lc)
+        if acc is None:
+            return (
+                f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
+                f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
+                f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, zero-test_bit k)) in\n"
+            )
+        prev_take = f"n{j - 1}"
+        return (
+            f"{pad}let {fact}_acc : test_bit known.{acc}.result k ≡ false =\n"
+            f"{pad}  rw (known.{acc}.is, test_bit-bit_or _ _ k) "
+            f"(grind_qf only ({prev_take}, zero-test_bit k)) in\n"
+            f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
+            f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
+            f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
+            f"taken_sets known.{acc}.result k hk known.{acc}.range {fact}_acc)) in\n"
+        )
+
+    def skip_lets(index: int, pad: str) -> tuple[str, list[str]]:
+        names: list[str] = []
+        lines: list[str] = []
+        for j in range(index):
+            live = f"lv{index}_{j}"
+            live_block = live_true_lets(j, pad, live)
+            if live_block:
+                lines.append(live_block.rstrip("\n"))
+            fact = f"sk{index}_{j}"
+            cidx = cond_idxs[j] if j < len(cond_idxs) else None
+            conds = f", n{cidx}_val, n{cidx}_valid, cmiss{j}" if cidx is not None else ""
+            live_hyp = f", {live}" if live_block else ""
+            lines.append(
+                f"{pad}let {fact} : {taken_tm(j)} ≡ false =\n"
+                f"{pad}  grind only (hk, n{j}{live_hyp}, known.{takes[j]}.is{conds}, "
+                f"test_bit-bit_and _ _ k) in"
+            )
+            names.append(fact)
+        block = ("\n".join(lines) + "\n") if lines else ""
+        return block, names
+
+    def intro_then(index: int, t_fact: str, pad: str) -> str:
+        block, names = skip_lets(index, pad)
+        tk = f"tkhit{index}"
+        taken_let = (
+            f"{pad}let {tk} : {taken_tm(index)} ≡ true =\n"
+            f"{pad}  {taken_true_prf(index, t_fact)} in\n"
+        )
+        inner = f"inr (inl ({tk}, hit.2))"
+        return block + taken_let + pad + wrap_skips(inner, index, names)
+
+    def intro_else(pad: str) -> str:
+        block, names = skip_lets(n_when, pad)
+        return block + pad + wrap_skips("hit.2", n_when, names)
+
+    def else_on_lets(pad: str) -> tuple[str, str]:
+        """Prove the ELSE mask bit from skipped WHEN take-bits (`n0`..)."""
+        lines: list[str] = []
+        last_false: str | None = None
+        last_taken: str | None = None
+        last_n: str | None = None
+        take_i = 0
+        n = 0
+        else_fact = ""
+        for name in step.lets:
+            if name.endswith("_take"):
+                last_n = f"n{take_i}"
+                take_i += 1
+            elif name.endswith("_taken"):
+                fact = f"etk_{n}"
+                hyps = ", ".join(
+                    p for p in (last_n, last_false, "zero-test_bit k") if p
+                )
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k) "
+                    f"(grind_qf only ({hyps})) in"
+                )
+                last_false, last_taken, n = fact, name, n + 1
+            elif name.endswith("_else") and last_false and last_taken:
+                fact = f"eelse_{n}"
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
+                    f"taken_sets known.{last_taken}.result k hk "
+                    f"known.{last_taken}.range {last_false})) in"
+                )
+                else_fact, n = fact, n + 1
+                break
+        block = ("\n".join(lines) + "\n") if lines else ""
+        return block, else_fact
+
+    def deny_over(index: int, t_fact: str) -> str:
+        """¬root_over by eliminating the nested CASE coproduct along this path."""
+
+        def rec(d: int, scrut: str) -> str:
+            if d == n_when:
+                if else_idx is None:
+                    return f"grind_qf only ({scrut})"
+                eblock, efact = else_on_lets("            ")
+                nelse_close = (
+                    f"grind_qf only (nelse, {scrut})"
+                    if efact
+                    else f"grind_qf only (nelse, {scrut})"
+                )
+                na_close = (
+                    f"absurd (grind_qf only (na, {efact}))"
+                    if efact
+                    else "grind_qf only (na)"
+                )
+                return (
+                    f"{eblock}"
+                    f"            elim miss.1 [\n"
+                    f"              inl na ↦ {na_close}\n"
+                    f"            | inr nelse ↦ {nelse_close}\n"
+                    f"            ]"
+                )
+            c_name, r_name, th_name, sk_name = f"c{d}", f"r{d}", f"th{d}", f"sk{d}"
+            live_abs = f"lvabs{d}"
+            live_abs_block = live_true_lets(d, "            ", live_abs)
+            if live_abs_block:
+                cond_absurd = (
+                    f"elim cmiss{d}.1 [\n"
+                    f"          inl na ↦\n"
+                    f"{live_abs_block}"
+                    f"            absurd (grind_qf only (na, {live_abs}))\n"
+                    f"        | inr ncond ↦ grind_qf only (ncond, {c_name})\n"
+                    f"        ]"
+                )
+            else:
+                cond_absurd = (
+                    f"elim cmiss{d}.1 [\n"
+                    f"          inl na ↦ grind_qf only (na, {c_name})\n"
+                    f"        | inr ncond ↦ grind_qf only (ncond, {c_name})\n"
+                    f"        ]"
+                )
+            if d < index:
+                inner = rec(d + 1, f"{sk_name}.1")
+                live_name = f"lvdeny{d}"
+                live_block = live_true_lets(d, "            ", live_name)
+                cidx = cond_idxs[d] if d < len(cond_idxs) else None
+                conds = (
+                    f", n{cidx}_val, n{cidx}_valid, cmiss{d}"
+                    if cidx is not None
+                    else ""
+                )
+                live_hyp = f", {live_name}" if live_block else ""
+                return (
+                    f"elim {scrut} [\n"
+                    f"        inl {c_name} ↦ {cond_absurd}\n"
+                    f"      | inr {r_name} ↦ elim {r_name} [\n"
+                    f"          inl {th_name} ↦\n"
+                    f"{live_block}"
+                    f"            let nt : {taken_tm(d)} ≡ false =\n"
+                    f"              grind only (hk, n{d}{live_hyp}, known.{takes[d]}.is{conds}, "
+                    f"test_bit-bit_and _ _ k) in\n"
+                    f"            absurd (grind_qf only (nt, {th_name}.0))\n"
+                    f"        | inr {sk_name} ↦ {inner}\n"
+                    f"        ]\n"
+                    f"      ]"
+                )
+            then_contra = (
+                f"elim miss.1 [\n"
+                f"            inl tf ↦ grind_qf only (tf, {t_fact})\n"
+                f"          | inr nthen ↦ grind_qf only (nthen, {th_name}.1)\n"
+                f"          ]"
+            )
+            return (
+                f"elim {scrut} [\n"
+                f"        inl {c_name} ↦ {cond_absurd}\n"
+                f"      | inr {r_name} ↦ elim {r_name} [\n"
+                f"          inl {th_name} ↦ {then_contra}\n"
+                f"        | inr {sk_name} ↦\n"
+                f"            let tk : {taken_tm(d)} ≡ true = {taken_true_prf(d, t_fact)} in\n"
+                f"            absurd (grind_qf only (tk, {sk_name}.0))\n"
+                f"        ]\n"
+                f"      ]"
+            )
+
+        return f"λ o. {rec(0, 'o')}"
+
+    def miss_false(index: int, t_fact: str, pad: str) -> str:
+        """Tiny lets: this-WHEN overflow bits off, later take bits off, then `rw`."""
+        lets_list = list(step.lets)
+        cur_take = takes[index] if index < len(takes) else None
+        if cur_take in lets_list:
+            start = lets_list.index(cur_take) + 1
+        elif index >= n_when:
+            # Skip-to-else: no later WHEN live-mask to clear; `miss.0` is
+            # else-ovf false, not a take-bit.
+            start = len(lets_list)
+        else:
+            start = 0
+        lines: list[str] = []
+        have_true = t_fact
+        have_term = f"known.{cur_take}.result" if cur_take else "0"
+        later_off: dict[str, str] = {}
+        later_lc: dict[int, str] = {}
+        n = 0
+        last_lc = ""
+        next_when = index + 1
+        for name in lets_list[start:]:
+            if name.endswith("_taken"):
+                fact = f"tk{index}_{n}"
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k) "
+                    f"(grind_qf only ({have_true}, zero-test_bit k)) in"
+                )
+                have_true, have_term, n = fact, f"known.{name}.result", n + 1
+            elif name.endswith(("_lc", "_else")):
+                fact = f"lc{index}_{n}"
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only (taken_clears {have_term} k hk {have_true})) in"
+                )
+                if name.endswith("_lc"):
+                    later_lc[next_when] = fact
+                last_lc, n = fact, n + 1
+            elif name.endswith("_take"):
+                fact = f"off{index}_{n}"
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({last_lc})) in"
+                )
+                later_off[name] = fact
+                next_when += 1
+                n += 1
+        bit_facts: list[str] = []
+        for gi, group in enumerate(groups):
+            group_bits: list[str] = []
+            for i in group:
+                call = calls[i]
+                term = _ovf_result_term(call)
+                fact = f"b{index}_{i}"
+                hyps = ["hk", "zero-test_bit k", "bit_at_eq _ k", f"h{i}.1 k hk", *group_bits]
+                if gi < len(cond_idxs) and gi <= index:
+                    hyps.append(f"cmiss{gi}")
+                if gi == index:
+                    hyps.extend([t_fact, "miss.0"])
+                elif gi > index:
+                    # condition_err is `ovf & live`; later take-false is not enough.
+                    if gi in later_lc:
+                        hyps.append(later_lc[gi])
+                    later = takes[gi] if gi < len(takes) else None
+                    if later and later in later_off:
+                        hyps.append(later_off[later])
+                    elif gi >= n_when and last_lc:
+                        hyps.append(last_lc)
+                else:
+                    hyps.append(f"n{gi}")
+                if index >= n_when and else_idx is not None:
+                    hyps.append("miss.0")
+                lines.append(
+                    f"{pad}let {fact} : test_bit {term} k ≡ false =\n"
+                    f"{pad}  {qf(*hyps)} in"
+                )
+                bit_facts.append(fact)
+                group_bits.append(fact)
+        pre = ("\n".join(lines) + "\n") if lines else ""
+        close = f"{pad}rw ({rw_head}) ({qf(*bit_facts, 'hk', 'zero-test_bit k')})"
+        return pre + close
+
+    def nest(index: int, depth: int) -> str:
+        pad = "      " + "  " * depth
+        if index == n_when:
+            skip_takes = ", ".join(
+                [f"n{j}" for j in range(n_when)]
+                + [f"cmiss{j}" for j in range(min(n_when, len(cond_idxs)))]
+            )
+            if else_idx is None:
+                return (
+                    f"{pad}inr (\n"
+                    f"{miss_false(n_when, 'n0', pad + '  ')},\n"
+                    f"{pad}    inr ({deny_over(n_when, 'n0')}))"
+                )
+            else_block, else_on = else_on_lets(pad + "    ")
+            else_hyps = else_on
+            return (
+                f"{pad}elim n{else_idx}_ovf [\n"
+                f"{pad}  inl hit ↦ inl (\n"
+                f"{else_block}"
+                f"{pad}    rw ({rw_head}) ({qf('hk', 'hit.0', else_hyps, post_rws, extra_hit)}),\n"
+                f"{pad}    {act_qf},\n"
+                f"{intro_else(pad + '    ')})\n"
+                f"{pad}| inr miss ↦ inr (\n"
+                f"{miss_false(n_when, 'miss.0', pad + '  ')},\n"
+                f"{pad}    inr ({deny_over(n_when, 'miss')}))\n"
+                f"{pad}]"
+            )
+        name = takes[index]
+        then_idx = then_idxs[index] if index < len(then_idxs) else None
+        cond_idx = cond_idxs[index] if index < len(cond_idxs) else None
+        t_fact, n_fact = f"t{index}", f"n{index}"
+        cond_facts = f"n{cond_idx}_val, n{cond_idx}_valid" if cond_idx is not None else ""
+        taken_hyps = ", ".join(
+            p
+            for p in (
+                t_fact,
+                f"known.{name}.is",
+                cond_facts,
+                "test_bit-bit_and _ _ k",
+            )
+            if p
+        )
+        pad2 = pad + "  "
+        skip_facts = [f"n{j}" for j in range(index)]
+        for j in range(index):
+            if j < len(cond_idxs):
+                skip_facts.append(f"n{cond_idxs[j]}_val")
+                skip_facts.append(f"n{cond_idxs[j]}_valid")
+        if then_idx is None:
+            taken = nest(index + 1, depth + 1)
+        else:
+            taken = (
+                f"{pad2}elim n{then_idx}_ovf [\n"
+                f"{pad2}  inl hit ↦ inl (\n"
+                f"{pad2}    rw ({rw_head}) ({qf('hk', t_fact, 'hit.0', post_rws, extra_hit)}),\n"
+                f"{pad2}    {act_qf},\n"
+                f"{intro_then(index, t_fact, pad2 + '    ')})\n"
+                f"{pad2}| inr miss ↦ inr (\n"
+                f"{miss_false(index, t_fact, pad2 + '  ')},\n"
+                f"{pad2}    inr ({deny_over(index, t_fact)}))\n"
+                f"{pad2}]"
+            )
+        skipped = nest(index + 1, depth + 1)
+        take_split = (
+            f"{pad}  elim (bool_dec (test_bit known.{name}.result k)) [\n"
+            f"{pad}    inl {t_fact} ↦\n{taken}\n"
+            f"{pad}  | inr {n_fact} ↦\n{skipped}\n"
+            f"{pad}  ]"
+        )
+        if cond_idx is None:
+            return (
+                f"{pad}elim (bool_dec (test_bit known.{name}.result k)) [\n"
+                f"{pad}  inl {t_fact} ↦\n{taken}\n"
+                f"{pad}| inr {n_fact} ↦\n{skipped}\n"
+                f"{pad}]"
+            )
+        skip_block, skip_names = skip_lets(index, pad + "    ")
+        cond_intro = wrap_skips(f"inl chit{index}.2", index, skip_names)
+        live_hit = live_true_lets(index, pad + "    ", f"lvhit{index}")
+        live_hyp = f"lvhit{index}" if live_hit else ""
+        cond_err_h = ""
+        if index < len(groups) and groups[index]:
+            cond_err_h = f"h{groups[index][0]}.1 k hk"
+        return (
+            f"{pad}elim n{cond_idx}_ovf [\n"
+            f"{pad}  inl chit{index} ↦ inl (\n"
+            f"{live_hit}"
+            f"{pad}    rw ({rw_head}) ({qf('hk', f'chit{index}.0', live_hyp, cond_err_h, post_rws, extra_hit)}),\n"
+            f"{pad}    {act_qf},\n"
+            f"{skip_block}"
+            f"{pad}    {cond_intro})\n"
+            f"{pad}| inr cmiss{index} ↦\n"
+            f"{take_split}\n"
+            f"{pad}]"
+        )
+
+    if not takes:
+        return f"{unfold_ovf}rw ({rw_head}) (grind_qf only (hk, zero-test_bit k))"
+    return unfold_ovf + nest(0, 0).lstrip()
+
+
+def _case_mask_term(name: str) -> str:
+    """Crate term for a tile valid mask (`sN_live` let or input `*_valid`)."""
+    raw = name.strip()
+    if raw in ("255u8", "255"):
+        return "255"
+    if raw in ("0u8", "0"):
+        return "0"
+    if "." in raw:
+        base, proj = raw.rsplit(".", 1)
+        if re.match(r"s\d+_", base):
+            return f"({_case_mask_term(base)}.{proj})"
+    for call in getattr(generate_eval_tile8, "last_calls", []):
+        if call.result == raw:
+            return f"known.{call.fn}-{call.result}.result"
+    if re.match(r"s\d+_", raw):
+        return f"known.{raw}.result"
+    return f"known.args.{raw}"
+
+
+def _lc_before_take(step: NodeStep, take_name: str) -> str | None:
+    prev = None
+    for name in step.lets:
+        if name.endswith(("_lc", "_else")):
+            prev = name
+        if name == take_name:
+            return prev
+    return prev
+
+
+def _live_true_for_take(step: NodeStep, j: int, pad: str, fact: str) -> tuple[str, str]:
+    """Prove this WHEN's live/active bit is true (prior takes off, or first WHEN)."""
+    takes = [name for name in step.lets if name.endswith("_take")]
+    if j >= len(takes):
+        return "", ""
+    lc = _lc_before_take(step, takes[j])
+    if lc is None:
+        return "", ""
+    if j == 0:
+        block = (
+            f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
+            f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
+            f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, zero-test_bit k)) in\n"
+        )
+        return block, fact
+    acc = None
+    for name in step.lets:
+        if name.endswith("_taken"):
+            acc = name
+        if name == lc:
+            break
+    if acc is None:
+        return "", ""
+    acc_f = f"{fact}_acc"
+    block = (
+        f"{pad}let {acc_f} : test_bit known.{acc}.result k ≡ false =\n"
+        f"{pad}  rw (known.{acc}.is, test_bit-bit_or _ _ k) "
+        f"(grind_qf only (nv{j - 1}, zero-test_bit k)) in\n"
+        f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
+        f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
+        f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
+        f"taken_sets known.{acc}.result k hk known.{acc}.range {acc_f})) in\n"
+    )
+    return block, fact
+
+
+def _spec_taken_let(
+    step: NodeStep,
+    j: int,
+    fact: str,
+    n_fact: str,
+    want_true: bool,
+    args: str,
+    pad: str,
+    cond_idx: int | None,
+) -> str:
+    """Relate SIMD `_take` bit `n_fact` to spec `{ident}_b{j}_taken`."""
+    takes = [name for name in step.lets if name.endswith("_take")]
+    take = takes[j]
+    rhs = "true" if want_true else "false"
+    live_block, live_f = _live_true_for_take(step, j, pad, f"{fact}_lv")
+    live = f", {live_f}" if live_f else ""
+    header = (
+        f"{live_block}"
+        f"{pad}let {fact} : {step.ident}_b{j}_taken {args} ≡ {rhs} =\n"
+    )
+    if cond_idx is None:
+        return (
+            f"{header}"
+            f"{pad}  grind only (hk, {n_fact}, known.{take}.is{live}, "
+            f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k) in"
+        )
+    cond_valid = "255"
+    cond_bits = "255"
+    cond_over = f"e{cond_idx}_over {args}"
+    for st in getattr(generate_eval_tile8, "last_steps", []):
+        if _node_idx(st.ident) == cond_idx:
+            cond_valid = _case_mask_term(st.tile.valid)
+            if st.tile.bits:
+                cond_bits = _case_mask_term(st.tile.bits)
+            cond_over = f"{st.ident}_over {args}"
+            break
+    lc = _lc_before_take(step, take)
+    lc_term = _case_mask_term(lc) if lc else "255"
+    wrap = "inl c"
+    for i in reversed(range(j)):
+        wrap = f"inr (inr (nv{i}_sk, {wrap}))"
+    vncond = f"{fact}_ncond"
+    vncond_let = (
+        f"{pad}let {vncond} : ¬ {cond_over} = λ c. nover ({wrap}) in\n"
+    )
+    leaf = _node_leaf(cond_idx)
+    if leaf:
+        return (
+            f"{header}"
+            f"{pad}  grind only (hk, {n_fact}, known.{take}.is, "
+            f"n{cond_idx}_val, n{cond_idx}_valid{live}, "
+            f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k) in"
+        )
+    hv = f"{fact}_hv"
+    if want_true:
+        peeled = f"{fact}_peel"
+        split = f"{fact}_split"
+        rhs = f"bit_and (bit_and {cond_bits} {cond_valid}) {lc_term}"
+        hv_let = (
+            f"{pad}let {peeled} : test_bit ({rhs}) k ≡ true =\n"
+            f"{pad}  rw (sym known.{take}.is) {n_fact} in\n"
+            f"{pad}let {split} : (test_bit {cond_bits} k && test_bit {cond_valid} k && test_bit {lc_term} k) ≡ true =\n"
+            f"{pad}  rw (sym (test_bit-bit_and _ _ k), sym (test_bit-bit_and _ _ k)) {peeled} in\n"
+            f"{pad}let {hv} : test_bit {cond_valid} k ≡ true =\n"
+            f"{pad}  grind_qf only ({split}) in\n"
+        )
+        return (
+            f"{live_block}{vncond_let}{hv_let}"
+            f"{pad}let {fact} : {step.ident}_b{j}_taken {args} ≡ true =\n"
+            f"{pad}  grind only (hk, {n_fact}, known.{take}.is, "
+            f"n{cond_idx}_val {vncond} {hv}, n{cond_idx}_valid {vncond}{live}, "
+            f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k) in"
+        )
+    hn = f"{fact}_hn"
+    return (
+        f"{live_block}{vncond_let}"
+        f"{pad}let {fact} : {step.ident}_b{j}_taken {args} ≡ false =\n"
+        f"{pad}  elim (bool_dec (test_bit {cond_valid} k)) [\n"
+        f"{pad}    inl {hv} ↦ grind only (hk, {n_fact}, known.{take}.is, "
+        f"n{cond_idx}_val {vncond} {hv}, n{cond_idx}_valid {vncond}{live}, "
+        f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k)\n"
+        f"{pad}  | inr {hn} ↦ grind only (hk, {n_fact}, known.{take}.is, "
+        f"n{cond_idx}_valid {vncond}, {hn}{live}, "
+        f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k)\n"
+        f"{pad}  ] in"
+    )
+
+
+def _case_branch_idxs(step: NodeStep) -> tuple[list[str], list[str], list[str], str | None]:
+    takes = [name for name in step.lets if name.endswith("_take")]
+    n_when = len(takes)
+    then_idxs = [
+        _node_idx(step.child_idents[2 * i + 1])
+        for i in range(n_when)
+        if 2 * i + 1 < len(step.child_idents)
+    ]
+    cond_idxs = [
+        _node_idx(step.child_idents[2 * i])
+        for i in range(n_when)
+        if 2 * i < len(step.child_idents)
+    ]
+    else_idx = None
+    if len(step.child_idents) == 2 * n_when + 1:
+        else_idx = _node_idx(step.child_idents[-1])
+    return takes, then_idxs, cond_idxs, else_idx
+
+
+def _case_later_off(step: NodeStep, index: int, t_fact: str, pad: str) -> tuple[str, list[str]]:
+    """Prove later `_take` / `_else` bits are false once this WHEN's take is true."""
+    takes = [name for name in step.lets if name.endswith("_take")]
+    lets_list = list(step.lets)
+    cur_take = takes[index] if index < len(takes) else None
+    start = lets_list.index(cur_take) + 1 if cur_take in lets_list else 0
+    lines: list[str] = []
+    have_true = t_fact
+    have_term = f"known.{cur_take}.result" if cur_take else "0"
+    offs: list[str] = []
+    n = 0
+    last_lc = ""
+    for name in lets_list[start:]:
+        if name.endswith("_taken"):
+            fact = f"vtk{index}_{n}"
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k) "
+                f"(grind_qf only ({have_true}, zero-test_bit k)) in"
+            )
+            have_true, have_term, n = fact, f"known.{name}.result", n + 1
+        elif name.endswith(("_lc", "_else")):
+            fact = f"vlc{index}_{n}"
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                f"(grind_qf only (taken_clears {have_term} k hk {have_true})) in"
+            )
+            last_lc, n = fact, n + 1
+            if name.endswith("_else"):
+                offs.append(fact)
+        elif name.endswith("_take"):
+            fact = f"voff{index}_{n}"
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                f"(grind_qf only ({last_lc})) in"
+            )
+            offs.append(fact)
+            n += 1
+    block = ("\n".join(lines) + "\n") if lines else ""
+    return block, offs
+
+
+def _node_leaf(idx: int | None) -> bool:
+    if idx is None:
+        return False
+    for st in getattr(generate_eval_tile8, "last_steps", []):
+        if _node_idx(st.ident) == idx:
+            return isinstance(st.expr, (Column, Literal, CastNull))
+    return False
+
+
+def _case_cv_chain(
+    step: NodeStep,
+    index: int,
+    t_fact: str,
+    then_valid_term: str,
+    pad: str,
+) -> tuple[str, list[str]]:
+    """Walk `_nl` / `_cv` after this WHEN's take.
+
+    Returns lets proving `out_cv ≡ … ≡ then_valid`, plus the equality fact
+    names (this-WHEN first). Each `let` is one `rw` plus tiny `grind_qf only`.
+    """
+    takes = [name for name in step.lets if name.endswith("_take")]
+    lets_list = list(step.lets)
+    cur_take = takes[index] if index < len(takes) else None
+    start = lets_list.index(cur_take) + 1 if cur_take in lets_list else 0
+    lines: list[str] = []
+    n = 0
+    src_name = cur_take
+    src_true = True
+    src_fact = t_fact
+    last_nl: str | None = None
+    this_cv_done = False
+    eq_facts: list[str] = []
+    prev_cv = then_valid_term
+    have_true = t_fact
+    have_term = f"known.{cur_take}.result" if cur_take else "0"
+    last_lc = ""
+    for name in lets_list[start:]:
+        if name.endswith("_taken"):
+            fact = f"hvtk{index}_{n}"
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k) "
+                f"(grind_qf only ({have_true}, zero-test_bit k)) in"
+            )
+            have_true, have_term, n = fact, f"known.{name}.result", n + 1
+        elif name.endswith(("_lc", "_else")):
+            fact = f"hlc{index}_{n}"
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                f"(grind_qf only (taken_clears {have_term} k hk {have_true})) in"
+            )
+            last_lc = fact
+            src_name, src_true, src_fact = name, False, fact
+            n += 1
+        elif name.endswith("_take"):
+            fact = f"hoff{index}_{n}"
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                f"(grind_qf only ({last_lc})) in"
+            )
+            src_name, src_true, src_fact = name, False, fact
+            n += 1
+        elif name.endswith("_nl"):
+            fact = f"hnl{index}_{n}"
+            src_term = f"known.{src_name}.result" if src_name else "0"
+            if src_true:
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                    f"{pad}  rw (known.{name}.is) "
+                    f"(taken_clears {src_term} k hk {src_fact}) in"
+                )
+            else:
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
+                    f"{pad}  rw (known.{name}.is) "
+                    f"(taken_sets {src_term} k hk known.{src_name}.range {src_fact}) in"
+                )
+            last_nl = fact
+            n += 1
+        elif name.endswith("_cv"):
+            fact = f"hcv{index}_{n}"
+            if not this_cv_done:
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ "
+                    f"test_bit {then_valid_term} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k, "
+                    f"test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({t_fact}, {last_nl}, zero-test_bit k)) in"
+                )
+                this_cv_done = True
+            else:
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ "
+                    f"test_bit {prev_cv} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k, "
+                    f"test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({src_fact}, {last_nl})) in"
+                )
+            prev_cv = f"known.{name}.result"
+            eq_facts.append(fact)
+            n += 1
+    pre = ("\n".join(lines) + "\n") if lines else ""
+    return pre, eq_facts
+
+
+def _case_hv_then(
+    step: NodeStep,
+    index: int,
+    t_fact: str,
+    then_valid_term: str,
+    pad: str,
+) -> str:
+    """Transport `hvalid : out_cv k ≡ true` to this WHEN's then-valid bit."""
+    pre, eq_facts = _case_cv_chain(step, index, t_fact, then_valid_term, pad)
+    if not eq_facts:
+        return (
+            f"{pad}let hv_then{index} : test_bit {then_valid_term} k ≡ true =\n"
+            f"{pad}  grind_qf only (hvalid) in\n"
+        )
+    # Goal is then-valid ≡ true; rewrite it back to out_cv ≡ true (hvalid).
+    chain = ", ".join(f"sym {fact}" for fact in eq_facts)
+    return (
+        f"{pre}"
+        f"{pad}let hv_then{index} : test_bit {then_valid_term} k ≡ true =\n"
+        f"{pad}  rw ({chain}) hvalid in\n"
+    )
+
+
+def _case_hv_else(
+    step: NodeStep,
+    else_valid_term: str,
+    pad: str,
+) -> tuple[str, str, str | None]:
+    """When every WHEN take is false, prove ELSE mask true and `out_cv ≡ else_valid`.
+
+    Returns `(lets_block, else_true_fact, cv_eq_fact)`. Does not mention `hvalid`.
+    """
+    takes = [name for name in step.lets if name.endswith("_take")]
+    take_false = {takes[i]: f"nv{i}" for i in range(len(takes))}
+    lines: list[str] = []
+    n = 0
+    last_take_nv: str | None = None
+    last_taken_false: str | None = None
+    last_taken_name: str | None = None
+    else_true: str | None = None
+    else_name: str | None = None
+    else_nl: str | None = None
+    cv_eq: str | None = None
+    for name in step.lets:
+        if name.endswith("_take"):
+            last_take_nv = take_false.get(name)
+        elif name.endswith("_taken"):
+            if else_true is not None:
+                continue
+            fact = f"etk_{n}"
+            hyps = ", ".join(
+                p for p in (last_take_nv, last_taken_false, "zero-test_bit k") if p
+            )
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k) "
+                f"(grind_qf only ({hyps})) in"
+            )
+            last_taken_false, last_taken_name, n = fact, name, n + 1
+        elif name.endswith("_else") and last_taken_false and last_taken_name:
+            fact = f"eelse_{n}"
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
+                f"taken_sets known.{last_taken_name}.result k hk "
+                f"known.{last_taken_name}.range {last_taken_false})) in"
+            )
+            else_true, else_name, n = fact, name, n + 1
+        elif name.endswith("_nl") and else_true and else_name and else_nl is None:
+            fact = f"enl_{n}"
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                f"{pad}  rw (known.{name}.is) "
+                f"(taken_clears known.{else_name}.result k hk {else_true}) in"
+            )
+            else_nl, n = fact, n + 1
+        elif name.endswith("_cv") and else_true and else_nl and cv_eq is None:
+            fact = f"ecv_{n}"
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ "
+                f"test_bit {else_valid_term} k =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k, "
+                f"test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                f"(grind_qf only ({else_true}, {else_nl})) in"
+            )
+            cv_eq, n = fact, n + 1
+    pre = ("\n".join(lines) + "\n") if lines else ""
+    return pre, else_true or "hk", cv_eq
+
+
+def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
+    """Split on WHEN take-bits; rewrite `v_select_post`; close with child `n*_val`."""
+    takes, then_idxs, cond_idxs, else_idx = _case_branch_idxs(step)
+    sel_hyps = [
+        f"h{i} k hk"
+        for i in step.call_idxs
+        if calls[i].post == "v_select_post"
+    ]
+    sel_rws = ", ".join(reversed(sel_hyps))
+    cv_lets = ", ".join(
+        f"known.{name}.is"
+        for name in step.lets
+        if name.endswith(("_take", "_cv", "_nl", "_else", "_taken"))
+    )
+    n_when = len(takes)
+
+    def nest(index: int) -> str:
+        if index == n_when:
+            else_valid_term = "255"
+            else_over = "⊥"
+            for st in getattr(generate_eval_tile8, "last_steps", []):
+                if else_idx is not None and _node_idx(st.ident) == else_idx:
+                    else_valid_term = _case_mask_term(st.tile.valid)
+                    else_over = f"e{else_idx}_over {args}"
+                    break
+            skip_lets: list[str] = []
+            skip_names: list[str] = []
+            for j in range(n_when):
+                sk = f"nv{j}_sk"
+                cj = cond_idxs[j] if j < len(cond_idxs) else None
+                skip_lets.append(
+                    _spec_taken_let(
+                        step, j, sk, f"nv{j}", False, args, "          ", cj
+                    )
+                )
+                skip_names.append(sk)
+            intro = "th"
+            for sk in reversed(skip_names):
+                intro = f"inr (inr ({sk}, {intro}))"
+            skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
+            else_block, else_true, cv_eq = _case_hv_else(
+                step, else_valid_term, "          "
+            )
+            else_leaf = _node_leaf(else_idx)
+            nelse = (
+                f"          let vnelse : ¬ {else_over} = λ th. nover ({intro}) in\n"
+                if else_idx is not None and not else_leaf
+                else ""
+            )
+            hv_else = ""
+            if cv_eq:
+                hv_else = (
+                    f"          let hv_else : test_bit {else_valid_term} k ≡ true =\n"
+                    f"            rw (sym {cv_eq}) hvalid in\n"
+                )
+            if else_idx is None:
+                apply = "grind_qf only (hvalid, zero_lane)"
+            elif else_leaf:
+                apply = f"n{else_idx}_val"
+            else:
+                apply = f"n{else_idx}_val vnelse hv_else"
+            return (
+                f"{skip_block}{nelse}{else_block}{hv_else}"
+                f"          unfold v_select_post in\n"
+                f"          rw ({sel_rws}, bit_at_eq _ k, {else_true}"
+                f"{', ' + ', '.join(skip_names) if skip_names else ''}) ({apply})"
+            )
+        t_fact, n_fact = f"tv{index}", f"nv{index}"
+        then_idx = then_idxs[index] if index < len(then_idxs) else None
+        cond_idx = cond_idxs[index] if index < len(cond_idxs) else None
+        then_facts = (
+            f"n{then_idx}_val, n{then_idx}_valid" if then_idx is not None else ""
+        )
+        cond_facts = (
+            f"n{cond_idx}_val, n{cond_idx}_valid" if cond_idx is not None else ""
+        )
+        off_block, offs = _case_later_off(step, index, t_fact, "          ")
+        off_hyps = ", ".join(offs)
+        then_over = f"e{then_idx}_over {args}" if then_idx is not None else "⊥"
+        then_valid_term = "255"
+        for st in getattr(generate_eval_tile8, "last_steps", []):
+            if then_idx is not None and _node_idx(st.ident) == then_idx:
+                then_valid_term = _case_mask_term(st.tile.valid)
+                break
+        taken_tm = f"{step.ident}_b{index}_taken {args}"
+        tk = f"vtkhit{index}"
+        nthen = f"vnthen{index}"
+        skip_lets: list[str] = []
+        skip_names: list[str] = []
+        for j in range(index):
+            sk = f"nv{j}_sk"
+            cj = cond_idxs[j] if j < len(cond_idxs) else None
+            skip_lets.append(
+                _spec_taken_let(
+                    step, j, sk, f"nv{j}", False, args, "          ", cj
+                )
+            )
+            skip_names.append(sk)
+        intro = "inr (inl (" + tk + ", th))"
+        for sk in reversed(skip_names):
+            intro = f"inr (inr ({sk}, {intro}))"
+        skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
+        hv_block = _case_hv_then(step, index, t_fact, then_valid_term, "          ")
+        tk_let = _spec_taken_let(
+            step, index, tk, t_fact, True, args, "          ", cond_idx
+        )
+        then_app = (
+            f"n{then_idx}_val"
+            if _node_leaf(then_idx)
+            else f"n{then_idx}_val {nthen} hv_then{index}"
+        )
+        return (
+            f"elim (bool_dec (test_bit known.{takes[index]}.result k)) [\n"
+            f"        inl {t_fact} ↦\n"
+            f"{off_block}{skip_block}"
+            f"{tk_let}\n"
+            f"          let {nthen} : ¬ {then_over} = λ th. nover ({intro}) in\n"
+            f"{hv_block}"
+            f"          unfold v_select_post in\n"
+            f"          rw ({sel_rws}, bit_at_eq _ k, {t_fact}, {tk}"
+            f"{', ' + off_hyps if off_hyps else ''}"
+            f"{', ' + ', '.join(skip_names) if skip_names else ''}) "
+            f"({then_app})\n"
+            f"      | inr {n_fact} ↦ {nest(index + 1)}\n"
+            f"      ]"
+        )
+
+    if not takes:
+        return (
+            f"λ nover hvalid. rw ({sel_rws}) (grind_qf only (hk, hvalid, bit_at_eq _ k))"
+        )
+    return f"λ nover hvalid.\n      {nest(0)}"
+
+
+def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
+    """Split on WHEN take-bits; close validity from child `n*_valid` and `_cv` lets."""
+    takes, then_idxs, cond_idxs, else_idx = _case_branch_idxs(step)
+    n_when = len(takes)
+
+    def nest(index: int) -> str:
+        if index == n_when:
+            else_valid_term = "255"
+            else_over = "⊥"
+            for st in getattr(generate_eval_tile8, "last_steps", []):
+                if else_idx is not None and _node_idx(st.ident) == else_idx:
+                    else_valid_term = _case_mask_term(st.tile.valid)
+                    else_over = f"e{else_idx}_over {args}"
+                    break
+            skip_lets: list[str] = []
+            skip_names: list[str] = []
+            for j in range(n_when):
+                sk = f"nv{j}_sk"
+                cj = cond_idxs[j] if j < len(cond_idxs) else None
+                skip_lets.append(
+                    _spec_taken_let(
+                        step, j, sk, f"nv{j}", False, args, "          ", cj
+                    )
+                )
+                skip_names.append(sk)
+            intro = "th"
+            for sk in reversed(skip_names):
+                intro = f"inr (inr ({sk}, {intro}))"
+            skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
+            hv_block, else_true, cv_eq = _case_hv_else(
+                step, else_valid_term, "          "
+            )
+            else_leaf = _node_leaf(else_idx)
+            nelse = (
+                f"          let vnelse : ¬ {else_over} = λ th. nover ({intro}) in\n"
+                if else_idx is not None and not else_leaf
+                else ""
+            )
+            child = (
+                f"n{else_idx}_valid"
+                if else_leaf or else_idx is None
+                else f"n{else_idx}_valid vnelse"
+            )
+            cv_rw = cv_eq or "bit_at_eq _ k"
+            sk_rw = (", " + ", ".join(skip_names)) if skip_names else ""
+            return (
+                f"{skip_block}{nelse}{hv_block}"
+                f"          rw ({cv_rw}{sk_rw}) ({child})"
+            )
+        t_fact, n_fact = f"tv{index}", f"nv{index}"
+        then_idx = then_idxs[index] if index < len(then_idxs) else None
+        cond_idx = cond_idxs[index] if index < len(cond_idxs) else None
+        cond_facts = (
+            f"n{cond_idx}_val, n{cond_idx}_valid" if cond_idx is not None else ""
+        )
+        then_over = f"e{then_idx}_over {args}" if then_idx is not None else "⊥"
+        then_valid_term = "255"
+        for st in getattr(generate_eval_tile8, "last_steps", []):
+            if then_idx is not None and _node_idx(st.ident) == then_idx:
+                then_valid_term = _case_mask_term(st.tile.valid)
+                break
+        taken_tm = f"{step.ident}_b{index}_taken {args}"
+        tk = f"vtkhit{index}"
+        nthen = f"vnthen{index}"
+        skip_lets: list[str] = []
+        skip_names: list[str] = []
+        for j in range(index):
+            sk = f"nv{j}_sk"
+            cj = cond_idxs[j] if j < len(cond_idxs) else None
+            skip_lets.append(
+                _spec_taken_let(
+                    step, j, sk, f"nv{j}", False, args, "          ", cj
+                )
+            )
+            skip_names.append(sk)
+        intro = "inr (inl (" + tk + ", th))"
+        for sk in reversed(skip_names):
+            intro = f"inr (inr ({sk}, {intro}))"
+        skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
+        cv_block, eq_facts = _case_cv_chain(
+            step, index, t_fact, then_valid_term, "          "
+        )
+        chain = ", ".join(reversed(eq_facts)) if eq_facts else "bit_at_eq _ k"
+        tk_let = _spec_taken_let(
+            step, index, tk, t_fact, True, args, "          ", cond_idx
+        )
+        child = (
+            f"n{then_idx}_valid"
+            if _node_leaf(then_idx)
+            else f"n{then_idx}_valid {nthen}"
+        )
+        return (
+            f"elim (bool_dec (test_bit known.{takes[index]}.result k)) [\n"
+            f"        inl {t_fact} ↦\n"
+            f"{skip_block}"
+            f"{tk_let}\n"
+            f"          let {nthen} : ¬ {then_over} = λ th. nover ({intro}) in\n"
+            f"{cv_block}"
+            f"          rw ({chain}, {tk}"
+            f"{', ' + ', '.join(skip_names) if skip_names else ''}) ({child})\n"
+            f"      | inr {n_fact} ↦ {nest(index + 1)}\n"
+            f"      ]"
+        )
+
+    if not takes:
+        return f"λ nover. grind_qf only (hk)"
+    return f"λ nover.\n      {nest(0)}"
 
 
 def generate_tile8_proof(
@@ -407,16 +2940,30 @@ def generate_tile8_proof(
     used_posts: set[str] | None = None,
     extra_unfold: list[str] | None = None,
 ) -> str:
-    """Composition lemma: `eval_tile8` against `eval_tile8_post`. Zero assembly."""
+    """Bottom-up per-IR-node `let` steps; each `grind only` stays local. Zero assembly.
+
+    F-038: `extra_unfold` is the full `all_expression_spec_names` list used
+    only for the proofs-file import. It must not be copied onto this theorem's
+    `unfolding` line or into per-node `grind only` — that re-opens every
+    helper-root `eN_*` and recreates the eval_row expansion cliff.
+    `used_posts` is similarly recorded by lowering; each node already names
+    its own 1–2 `*_post` projections via `_node_hyps`.
+    """
+    del used_posts, extra_unfold
     expr = project.outputs[0][1]
+    calls = list(getattr(generate_eval_tile8, "last_calls", []))
+    steps: list[NodeStep] = list(getattr(generate_eval_tile8, "last_steps", []))
+    ensures, results, out_news = _call_terms(calls)
+    args = _known_lane_args(project)
+    # Unfold SIMD posts + eval_tile8_post. Per-node `e{i}_*` stay `abbrev`
+    # (they compute in that node's goal). Root `e0_*` are unfoldable: unfold
+    # them only for non-CASE kernels (small cone). CASE n0 uses abbrev `e0_b0_*`.
+    unfold_root = {"e0_null", "e0_val", "e0_over"} if not isinstance(expr, CaseWhen) else set()
     posts = " ".join(
         sorted(
-            (used_posts or set())
+            unfold_root
             | {
                 "eval_tile8_post",
-                "e0_null",
-                "e0_val",
-                "e0_over",
                 "tile_bit",
                 "tile_lane",
                 "lane_z",
@@ -428,107 +2975,232 @@ def generate_tile8_proof(
                 "wrapped",
                 "replicate",
             }
-            | set(extra_unfold or [])
         )
     )
-    lets: list[str] = []
-    names: list[str] = []
-    fn_counts: dict[str, int] = {}
-    for i, call in enumerate(getattr(generate_eval_tile8, "last_calls", [])):
-        ident = f"h{i}"
-        if call.result:
-            src = f"known.{call.fn}-{call.result}.ensures.value"
+    h_lets = [f"  let h{i} = {src} in" for i, src in enumerate(ensures)]
+    h_block = "\n".join(h_lets) + ("\n" if h_lets else "")
+    node_lets: list[str] = []
+    for step in steps:
+        idx = _node_idx(step.ident)
+        ovf_t = _crate_nat(step.tile.ovf, project, calls, results)
+        valid_t = _crate_nat(step.tile.valid, project, calls, results)
+        active_t = _crate_nat(step.active, project, calls, results)
+        ovf_hyps = _node_hyps(step, calls, "ovf")
+        val_hyps = _node_hyps(step, calls, "val")
+        valid_hyps = _node_hyps(step, calls, "valid")
+        spec_id = f"{step.ident}_b0" if isinstance(step.expr, CaseWhen) else step.ident
+        if isinstance(step.expr, Literal) and step.expr.dtype is not DataType.BOOL:
+            lit_v = int(step.expr.value) if step.expr.value is not None else 0
+            z_lit = f"negsuc {abs(lit_v) - 1}" if lit_v < 0 else f"pos {lit_v}"
+            val_eq = f"({spec_id}_val {args}) ≡ {z_lit}"
+        elif step.tile.is_bool:
+            bits_t = _crate_nat(step.tile.bits or "0u8", project, calls, results)
+            val_eq = f"tile_bit {bits_t} k ≡ ({spec_id}_val {args})"
         else:
-            fn_counts[call.fn] = fn_counts.get(call.fn, 0) + 1
-            n = fn_counts[call.fn]
-            src = (
-                f"known.{call.fn}.ensures.value"
-                if n == 1
-                else f"known.{call.fn}-{n}.ensures.value"
+            vals_t = _step_vals_crate(step, project, calls, out_news)
+            val_eq = f"tile_lane {vals_t} k ≡ ({spec_id}_val {args})"
+        over_tm = f"{spec_id}_over {args}"
+        null_tm = f"{spec_id}_null {args}"
+        leaf = isinstance(step.expr, (Column, Literal, CastNull))
+        if leaf:
+            val_ty = val_eq
+            valid_ty = (
+                f"test_bit {valid_t} k ≡ cond ({null_tm}) false true"
             )
-        lets.append(f"  let {ident} = {src} in")
-        names.append(ident)
-    let_block = "\n".join(lets) + ("\n" if lets else "")
-    calls = list(getattr(generate_eval_tile8, "last_calls", []))
-    add_idx = next((i for i, c in enumerate(calls) if c.post.endswith("_checked_post")), None)
-    sel_idx = next((i for i, c in enumerate(calls) if c.post == "v_select_post"), None)
-    fact_lets: list[str] = []
-    ovf_names: list[str] = []
-    ovf_arith: list[str] = []
-    ovf_rw_names: list[str] = []
-    last_govf: str | None = None
-    val_names: list[str] = []
-    mask_names: list[str] = []
-    n = 0
-    for i, call in enumerate(calls):
-        for kind, proj in _post_lane_facts(f"h{i}", call.post):
-            fact_lets.append(f"    let p{n} = {proj} in")
-            pname = f"p{n}"
-            if kind == "ovf":
-                ovf_names.append(pname)
-                if call.post == "v_select_overflow_post":
-                    ovf_rw_names.append(pname)
-                elif call.result and "condition_err" in call.result:
-                    ovf_rw_names.append(pname)
-                else:
-                    last_govf = pname
-            elif kind == "ovf_arith":
-                ovf_arith.append(pname)
-            elif kind == "val":
-                val_names.append(pname)
-            else:
-                mask_names.append(pname)
-            n += 1
-    if last_govf is not None:
-        ovf_rw_names.append(last_govf)
-    fact_block = ("\n".join(fact_lets) + "\n") if fact_lets else ""
-    is_facts = [
-        f"known.{name}.is"
-        for name in getattr(generate_eval_tile8, "last_lets", [])
-    ]
-    is_part = (", " + ", ".join(is_facts)) if is_facts else ""
-    leftover_ovf = [name for name in ovf_names if name not in ovf_rw_names]
-    ovf_rw = ", ".join([*ovf_rw_names, *leftover_ovf, *ovf_arith]) or "refl"
-    val_rw = ", ".join(val_names) or "refl"
-    mask_rw = ", ".join(mask_names) or "refl"
-    simp_bits = "test_bit-bit_or, test_bit-bit_and, test_bit-bit_not, zero-test_bit"
-    named = extra_unfold or []
-    over_simp = ", ".join(
-        name for name in named if name.endswith(("_over", "_taken", "_null", "_val", "_skip"))
-    )
-    simp_all = f"{simp_bits}, {over_simp}" if over_simp else simp_bits
-    grind_hyps = (
-        f"hk, fits32_no, fits64_no, fits32_yes, fits64_yes, wrapped_fits32, wrapped_fits64, "
-        f"zero_lane, test_bit-two-pow-sub-one 8 k, test_bit-bit_and _ _ k, "
-        f"test_bit-bit_or _ _ k, bit_not8_law{is_part}"
-    )
+        else:
+            val_ty = (
+                f"(¬ {over_tm}) → (test_bit {valid_t} k ≡ true) → {val_eq}"
+            )
+            valid_ty = (
+                f"(¬ {over_tm}) → "
+                f"(test_bit {valid_t} k ≡ cond ({null_tm}) false true)"
+            )
+        ovf_posts = _kind_posts(step, calls, "ovf")
+        val_posts = _kind_posts(step, calls, "val")
+        valid_posts = _kind_posts(step, calls, "valid")
+        arith_ovf = _arith_ovf_tactic(step, calls, results, ovf_t, active_t, args)
+        spec_over = [] if leaf else [f"{spec_id}_over"]
+        spec_val = [] if leaf else [f"{spec_id}_val", f"{spec_id}_null"]
+        if isinstance(step.expr, (And, Or)):
+            spec_val.append(f"{spec_id}_skip")
+        if ovf_t == "0" and isinstance(step.expr, (Column, Literal, CastNull)):
+            ovf_tactic = f"zero_ovf {active_t} k hk"
+        elif arith_ovf is not None:
+            ovf_tactic = arith_ovf
+        elif isinstance(step.expr, CaseWhen):
+            ovf_tactic = _case_ovf_tactic(step, calls, ovf_t, active_t, args)
+        elif isinstance(step.expr, (And, Or, Compare)) or (
+            isinstance(step.expr, Arith)
+            and step.expr.overflow is not OverflowMode.LEGACY
+        ):
+            ovf_tactic = _gated_right_ovf_tactic(
+                step, calls, ovf_t, active_t, args
+            )
+        elif isinstance(step.expr, (Not, IsNull, IsNotNull)):
+            ovf_tactic = _unary_ovf_tactic(step, ovf_t)
+        elif ovf_t == "0":
+            ovf_tactic = (
+                f"inr (zero-test_bit k, inr (λ o. grind_qf only (o)))"
+            )
+        else:
+            unfold_ovf = _unfold_local(ovf_posts + spec_over)
+            ovf_tactic = f"{unfold_ovf}grind only ({ovf_hyps})"
+        if isinstance(step.expr, CaseWhen):
+            # Do not unfold `v_select_post` into the whole n0_* body: each
+            # closer already `rw`s the 1–2 local `h{i} k hk` projections.
+            unfold_val = ""
+            unfold_valid = ""
+            val_tactic = _case_val_tactic(step, calls, args)
+            valid_tactic = _case_valid_tactic(step, calls, args)
+        elif isinstance(step.expr, (And, Or)):
+            unfold_val = ""
+            unfold_valid = ""
+            val_tactic = _logic_val_tactic(step, calls, args)
+            valid_tactic = _logic_valid_tactic(step, calls, args)
+        elif isinstance(step.expr, Compare) and not all(
+            _is_leaf_node(_node_idx(c)) for c in step.child_idents[:2]
+        ):
+            # Nested compare (`a < (b+1)`): apply child `n*_val` functions.
+            # Leaf-leaf CASE conditions (`a > 100`) still close by local grind.
+            unfold_val = ""
+            unfold_valid = ""
+            val_tactic = _compare_val_tactic(step, calls, args)
+            valid_tactic = _compare_valid_tactic(step, args)
+        elif isinstance(step.expr, Not):
+            unfold_val = ""
+            unfold_valid = ""
+            val_tactic = _not_val_tactic(step, calls, args)
+            valid_tactic = _not_valid_tactic(step, calls, args)
+        elif (
+            isinstance(step.expr, Arith)
+            and step.child_idents
+            and not all(_is_leaf_node(_node_idx(c)) for c in step.child_idents[:2])
+        ):
+            unfold_val = _unfold_local(val_posts + spec_val)
+            unfold_valid = ""
+            val_tactic = f"grind only ({val_hyps})"
+            valid_tactic = _arith_valid_tactic(step, args)
+        else:
+            unfold_val = _unfold_local(val_posts + spec_val)
+            unfold_valid = _unfold_local(valid_posts + spec_val)
+            val_tactic = f"grind only ({val_hyps})"
+            valid_tactic = f"grind only ({valid_hyps})"
+        node_lets.append(
+            f"""    let n{idx}_ovf :
+      ((test_bit {ovf_t} k ≡ true) × (test_bit {active_t} k ≡ true) × ({over_tm}))
+      ⊎ ((test_bit {ovf_t} k ≡ false) × ((test_bit {active_t} k ≡ false) ⊎ (¬ {over_tm}))) =
+      {ovf_tactic} in
+    let n{idx}_val : {val_ty} =
+      {unfold_val}{val_tactic} in
+    let n{idx}_valid : {valid_ty} =
+      {unfold_valid}{valid_tactic} in"""
+        )
+    node_block = "\n".join(node_lets) + ("\n" if node_lets else "")
     ovf_name = getattr(generate_eval_tile8, "last_ovf", None)
     last_lets = list(getattr(generate_eval_tile8, "last_lets", []) or [])
     ovf_term = None
     if ovf_name:
-        for call in calls:
+        for call, result_term in zip(calls, results):
             if call.result == ovf_name:
-                ovf_term = (
-                    f"known.{call.fn}-{call.result}.result"
-                    if call.result
-                    else f"known.{call.fn}.result"
-                )
+                ovf_term = result_term
                 break
         if ovf_term is None and ovf_name in last_lets:
             ovf_term = f"known.{ovf_name}.result"
-    all_posts = ", ".join(
-        part for part in (ovf_rw, val_rw, mask_rw) if part != "refl"
+        if ovf_term is None:
+            ovf_term = _crate_nat(ovf_name, project, calls, results)
+    sel_idxs = [i for i, c in enumerate(calls) if c.post == "v_select_post"]
+    final_sel = [f"h{i} k hk" for i in sel_idxs[-1:]] if sel_idxs else []
+    root_facts = ["n0_ovf", "n0_val", "n0_valid"]
+    case_bridges = []
+    if isinstance(expr, CaseWhen):
+        case_bridges = [
+            f"e0_over_of_b0 {args}",
+            f"e0_b0_of_over {args}",
+            f"e0_null_b0 {args}",
+            f"e0_val_b0 {args}",
+        ]
+    close_hyps = ", ".join(
+        [
+            "hk",
+            "zero-test_bit k",
+            "test_bit-two-pow-sub-one 8 k",
+            "zero_lane",
+            "wrapped_fits32",
+            "wrapped_fits64",
+            *root_facts,
+            *final_sel,
+            *case_bridges,
+        ]
     )
-    posts_part = f", {all_posts}" if all_posts else ""
+    close_unfold = "unfold v_select_post in\n    " if sel_idxs else ""
+    bits_mask = None
+    for name in reversed(last_lets):
+        if name.endswith("_bits"):
+            bits_mask = name
+            break
+    valid_name = getattr(generate_eval_tile8, "last_valid", None)
+    valid_t = (
+        _crate_nat(valid_name, project, calls, results)
+        if valid_name
+        else "255"
+    )
     if ovf_term is None:
-        body = f"""{let_block}  λ k hk.
-{fact_block}    grind only ({grind_hyps}{posts_part}) steps 12800000"""
-    else:
-        body = f"""{let_block}  λ k hk.
-{fact_block}    let ovf_bit : (test_bit {ovf_term} k ≡ true) ⊎ (test_bit {ovf_term} k ≡ false) = grind in
+        body = f"""{h_block}  λ k hk.
+{node_block}    {close_unfold}grind only ({close_hyps})"""
+    elif expr.dtype is DataType.BOOL and bits_mask is not None:
+        # out_bits = root.bits & root.valid; n0_val talks about unmasked bits.
+        bool_miss = (
+            f"elim n0_ovf [\n"
+            f"        inl lhit ↦ absurd (grind_qf only (lhit.0, miss))\n"
+            f"      | inr lmiss ↦\n"
+            f"        let nover : ¬ (e0_over {args}) =\n"
+            f"          elim lmiss.1 [\n"
+            f"            inl na ↦ absurd (grind_qf only (na, hk, test_bit-two-pow-sub-one 8 k))\n"
+            f"          | inr n ↦ n\n"
+            f"          ] in\n"
+            f"        let hv = n0_valid nover in\n"
+            f"        elim (bool_dec (test_bit {valid_t} k)) [\n"
+            f"          inl hvt ↦\n"
+            f"            let veq = n0_val nover hvt in\n"
+            f"            let masked : tile_bit known.{bits_mask}.result k ≡ (e0_val {args}) =\n"
+            f"              rw (known.{bits_mask}.is, test_bit-bit_and _ _ k) (grind_qf only (veq, hvt)) in\n"
+            f"            (miss, nover, hv, masked)\n"
+            f"        | inr hvf ↦\n"
+            f"            let hn : (e0_null {args}) ≡ true =\n"
+            f"              grind_qf only (hv, hvf) in\n"
+            f"            let z : (e0_val {args}) ≡ false =\n"
+            f"              e0_val_of_null {args} hn in\n"
+            f"            let masked_off : tile_bit known.{bits_mask}.result k ≡ false =\n"
+            f"              rw (known.{bits_mask}.is, test_bit-bit_and _ _ k) (grind_qf only (hvf)) in\n"
+            f"            (miss, nover, hv, grind_qf only (masked_off, z))\n"
+            f"        ]\n"
+            f"      ]"
+        )
+        body = f"""{h_block}  λ k hk.
+{node_block}    let ovf_bit : (test_bit {ovf_term} k ≡ true) ⊎ (test_bit {ovf_term} k ≡ false) =
+      bool_dec (test_bit {ovf_term} k) in
     elim ovf_bit [
-      inl hit ↦ inl (grind only (hit{posts_part}, {grind_hyps}) steps 12800000)
-    | inr miss ↦ inr (grind only (miss{posts_part}, {grind_hyps}) steps 12800000)
+      inl hit ↦ inl ({close_unfold}grind only (hit, {close_hyps}))
+    | inr miss ↦ inr ({bool_miss})
+    ]"""
+    else:
+        over_wit = (
+            f"e0_over_of_b0 {args} lhit.2"
+            if isinstance(expr, CaseWhen)
+            else "lhit.2"
+        )
+        int_hit = (
+            f"elim n0_ovf [\n"
+            f"        inl lhit ↦ (hit, {over_wit})\n"
+            f"      | inr lmiss ↦ absurd (grind_qf only (lmiss.0, hit))\n"
+            f"      ]"
+        )
+        body = f"""{h_block}  λ k hk.
+{node_block}    let ovf_bit : (test_bit {ovf_term} k ≡ true) ⊎ (test_bit {ovf_term} k ≡ false) =
+      bool_dec (test_bit {ovf_term} k) in
+    elim ovf_bit [
+      inl hit ↦ inl ({int_hit})
+    | inr miss ↦ inr ({close_unfold}grind only (miss, {close_hyps}))
     ]"""
     return f"""bit_not8_law : (x k : ℕ) → x < 256 → k < 8 → test_bit (255 - x) k ≡ not (test_bit x k)
 bit_not8_law x k hx hk =
@@ -542,6 +3214,14 @@ fits32_no : (x : ℤ) → ¬ Fits 32 x → fits_i32 x ≡ false
 unfolding Fits fits_i32
 fits32_no x h = grind
 
+fits32_of_true : (x : ℤ) → fits_i32 x ≡ true → Fits 32 x
+unfolding Fits fits_i32
+fits32_of_true x h = grind
+
+fits32_of_false : (x : ℤ) → fits_i32 x ≡ false → ¬ Fits 32 x
+unfolding Fits fits_i32
+fits32_of_false x h = grind
+
 fits64_yes : (x : ℤ) → Fits 64 x → fits_i64 x ≡ true
 unfolding Fits fits_i64
 fits64_yes x h = grind
@@ -550,9 +3230,98 @@ fits64_no : (x : ℤ) → ¬ Fits 64 x → fits_i64 x ≡ false
 unfolding Fits fits_i64
 fits64_no x h = grind
 
+fits64_of_true : (x : ℤ) → fits_i64 x ≡ true → Fits 64 x
+unfolding Fits fits_i64
+fits64_of_true x h = grind
+
+fits64_of_false : (x : ℤ) → fits_i64 x ≡ false → ¬ Fits 64 x
+unfolding Fits fits_i64
+fits64_of_false x h = grind
+
+bit_at_eq : (m k : ℕ) → bit_at m k ≡ test_bit m k
+unfolding bit_at
+bit_at_eq m k = refl
+
+tile_lane_z : (xs : List ℤ) (k : ℕ) → tile_lane xs k ≡ lane_z xs k
+unfolding tile_lane lane_z
+tile_lane_z xs k = refl
+
+taken_clears : (x k : ℕ) → k < 8 → test_bit x k ≡ true → test_bit (255 - x) k ≡ false
+taken_clears x k hk hx =
+  elim (bool_dec (ltb x 256)) [
+    inl hlt ↦
+      let lt : x < 256 = grind only (hlt) in
+      grind_qf only (bit_not8_law x k lt hk, hx)
+  | inr hge ↦ grind only (hx, hge, hk, zero-test_bit k)
+  ]
+
+taken_sets : (x k : ℕ) → k < 8 → x < 256 → test_bit x k ≡ false → test_bit (255 - x) k ≡ true
+taken_sets x k hk hlt hx = grind_qf only (bit_not8_law x k hlt hk, hx)
+
+zero_ovf : (active : ℕ) (k : ℕ) → k < 8 →
+    ((test_bit 0 k ≡ true) × (test_bit active k ≡ true) × ⊥)
+    ⊎ ((test_bit 0 k ≡ false) × ((test_bit active k ≡ false) ⊎ (¬ ⊥)))
+zero_ovf active k hk = inr (zero-test_bit k, inr (λ p. p))
+
+checked_ovf32 :
+    (raw active : ℕ) (k : ℕ) → k < 8 →
+    (ln rn : Bool) (sum : ℤ) →
+    (test_bit raw k ≡ ((not ln && not rn && test_bit active k) && not (fits_i32 sum))) →
+    ((test_bit raw k ≡ true) × (test_bit active k ≡ true) ×
+        (⊥ ⊎ ((ln ≡ false) × (⊥ ⊎ ((rn ≡ false) × ¬ Fits 32 sum)))))
+    ⊎ ((test_bit raw k ≡ false) × ((test_bit active k ≡ false) ⊎
+        ¬ (⊥ ⊎ ((ln ≡ false) × (⊥ ⊎ ((rn ≡ false) × ¬ Fits 32 sum))))))
+checked_ovf32 raw active k hk ln rn sum h =
+  elim (bool_dec (test_bit active k)) [
+    inl ha ↦
+      elim (bool_dec ln) [
+        inl hln ↦ inr (grind_qf only (h, ha, hln), inr (λ o. grind_qf only (o, hln)))
+      | inr nln ↦
+          elim (bool_dec rn) [
+            inl hrn ↦ inr (grind_qf only (h, ha, nln, hrn), inr (λ o. grind_qf only (o, hrn)))
+          | inr nrn ↦
+              elim (bool_dec (fits_i32 sum)) [
+                inl hf ↦ inr (grind_qf only (h, ha, nln, nrn, hf), inr (λ o. absurd (grind_qf only (o, nln, nrn, hf, fits32_of_true sum hf))))
+              | inr nf ↦ inl (grind_qf only (h, ha, nln, nrn, nf), ha, inr (nln, inr (nrn, fits32_of_false sum nf)))
+              ]
+          ]
+      ]
+  | inr na ↦ inr (grind_qf only (h, na), inl na)
+  ]
+
+checked_ovf64 :
+    (raw active : ℕ) (k : ℕ) → k < 8 →
+    (ln rn : Bool) (sum : ℤ) →
+    (test_bit raw k ≡ ((not ln && not rn && test_bit active k) && not (fits_i64 sum))) →
+    ((test_bit raw k ≡ true) × (test_bit active k ≡ true) ×
+        (⊥ ⊎ ((ln ≡ false) × (⊥ ⊎ ((rn ≡ false) × ¬ Fits 64 sum)))))
+    ⊎ ((test_bit raw k ≡ false) × ((test_bit active k ≡ false) ⊎
+        ¬ (⊥ ⊎ ((ln ≡ false) × (⊥ ⊎ ((rn ≡ false) × ¬ Fits 64 sum))))))
+checked_ovf64 raw active k hk ln rn sum h =
+  elim (bool_dec (test_bit active k)) [
+    inl ha ↦
+      elim (bool_dec ln) [
+        inl hln ↦ inr (grind_qf only (h, ha, hln), inr (λ o. grind_qf only (o, hln)))
+      | inr nln ↦
+          elim (bool_dec rn) [
+            inl hrn ↦ inr (grind_qf only (h, ha, nln, hrn), inr (λ o. grind_qf only (o, hrn)))
+          | inr nrn ↦
+              elim (bool_dec (fits_i64 sum)) [
+                inl hf ↦ inr (grind_qf only (h, ha, nln, nrn, hf), inr (λ o. absurd (grind_qf only (o, nln, nrn, hf, fits64_of_true sum hf))))
+              | inr nf ↦ inl (grind_qf only (h, ha, nln, nrn, nf), ha, inr (nln, inr (nrn, fits64_of_false sum nf)))
+              ]
+          ]
+      ]
+  | inr na ↦ inr (grind_qf only (h, na), inl na)
+  ]
+
 zero_lane : (k : ℕ) → k < 8 → lane_z (replicate 8 (pos 0)) k ≡ pos 0
 unfolding lane_z
 zero_lane k hk = get_or-replicate (pos 0) (pos 0) 8 hk
+
+lit8 : (x : ℤ) → (k : ℕ) → k < 8 → lane_z (x ∷ x ∷ x ∷ x ∷ x ∷ x ∷ x ∷ x ∷ []) k ≡ x
+unfolding lane_z
+lit8 x = by_lane8 refl refl refl refl refl refl refl refl
 
 wrapped_fits32 : (x : ℤ) → Fits 32 x → wrapped 32 x ≡ x
 unfolding Fits wrapped
@@ -562,6 +3331,7 @@ wrapped_fits64 : (x : ℤ) → Fits 64 x → wrapped 64 x ≡ x
 unfolding Fits wrapped
 wrapped_fits64 x h = grind
 
+{ _case_e0_bridges(project) if isinstance(expr, CaseWhen) else "" }
 pub eval_tile8-returns {{𝓁}} : eval_tile8-returns-goal {{𝓁}}
 unfolding {posts}
 eval_tile8-returns known =
@@ -570,41 +3340,57 @@ eval_tile8-returns known =
 """
 
 
-def _emit(low: Lowering, expr: Expr, gate: str) -> Tile:
+def _emit(low: Lowering, node: TNode, gate: str) -> Tile:
+    expr = node.expr
+    kids = node.children
+    child_idents = tuple(low.ident_of(child) for child in kids)
     if isinstance(expr, Column):
-        return _emit_column(low, expr)
+        tile = _emit_column(low, expr)
+        low.record(node, tile, (), len(low.calls), len(low.lines), gate)
+        return tile
     if isinstance(expr, Literal):
-        return _emit_literal(low, expr)
+        call_start, let_start = len(low.calls), len(low.lines)
+        tile = _emit_literal(low, expr)
+        low.record(node, tile, (), call_start, let_start, gate)
+        return tile
     if isinstance(expr, IsNull):
-        child = _emit(low, expr.child, gate)
+        child = _emit(low, kids[0], gate)
+        call_start, let_start = len(low.calls), len(low.lines)
         bits = low.temp("_isnull")
         low.add(f"    let {bits} = !{child.valid};")
-        return Tile(dtype=DataType.BOOL, bits=bits, valid=ALL_VALID, ovf=child.ovf)
+        tile = Tile(dtype=DataType.BOOL, bits=bits, valid=ALL_VALID, ovf=child.ovf)
+        low.record(node, tile, child_idents, call_start, let_start, gate)
+        return tile
     if isinstance(expr, IsNotNull):
-        child = _emit(low, expr.child, gate)
-        return Tile(
+        child = _emit(low, kids[0], gate)
+        tile = Tile(
             dtype=DataType.BOOL, bits=child.valid, valid=ALL_VALID, ovf=child.ovf
         )
+        low.record(node, tile, child_idents, len(low.calls), len(low.lines), gate)
+        return tile
     if isinstance(expr, Not):
-        child = _emit(low, expr.child, gate)
+        child = _emit(low, kids[0], gate)
+        call_start, let_start = len(low.calls), len(low.lines)
         pair = low.temp("_not")
         low.note("v_kleene_not", "v_kleene_not_post", result=pair)
         low.add(
             f"    let {pair} = rattle_simd_lib::v_kleene_not({child.bits}, {child.valid});"
         )
-        return Tile(
+        tile = Tile(
             dtype=DataType.BOOL, bits=f"{pair}.0", valid=f"{pair}.1", ovf=child.ovf
         )
+        low.record(node, tile, child_idents, call_start, let_start, gate)
+        return tile
     if isinstance(expr, And):
-        return _emit_and(low, expr, gate)
+        return _emit_and(low, node, gate)
     if isinstance(expr, Or):
-        return _emit_or(low, expr, gate)
+        return _emit_or(low, node, gate)
     if isinstance(expr, Compare):
-        return _emit_compare(low, expr, gate)
+        return _emit_compare(low, node, gate)
     if isinstance(expr, Arith):
-        return _emit_arith(low, expr, gate)
+        return _emit_arith(low, node, gate)
     if isinstance(expr, CaseWhen):
-        return _emit_case(low, expr, gate)
+        return _emit_case(low, node, gate)
     raise _Unsupported(expr)
 
 
@@ -665,25 +3451,27 @@ def _right_active(low: Lowering, active: str, left: Tile) -> str:
 
 
 def _or_ovf(low: Lowering, *parts: str) -> str:
-    """Bitwise-or overflow masks, dropping literal `0u8` so grind sees the source."""
+    """Binary-fold overflow masks so each `let` is one `bit_or` (one `rw`)."""
     live = [p for p in parts if p not in ("0u8", "0")]
     if not live:
+        return "0u8"
+    acc = live[0]
+    for part in live[1:]:
         name = low.temp("_ovf")
-        low.add(f"    let {name} = 0u8;")
-        return name
-    if len(live) == 1:
-        return live[0]
-    name = low.temp("_ovf")
-    low.add(f"    let {name} = " + " | ".join(live) + ";")
-    return name
+        low.add(f"    let {name} = {acc} | {part};")
+        acc = name
+    return acc
 
 
-def _emit_and(low: Lowering, expr: And, gate: str) -> Tile:
-    left = _emit(low, expr.left, gate)
+def _emit_and(low: Lowering, node: TNode, gate: str) -> Tile:
+    expr = node.expr
+    assert isinstance(expr, And)
+    left = _emit(low, node.children[0], gate)
+    call_start, let_start = len(low.calls), len(low.lines)
     # Skip right overflow when left is known FALSE (valid=1 and bits=0).
     live = low.temp("_and_live")
-    low.add(f"    let {live} = {gate} & ((!{left.valid}) | {left.bits});")
-    right = _emit(low, expr.right, live)
+    low.add(f"    let {live} = {gate} & ((255u8 - {left.valid}) | {left.bits});")
+    right = _emit(low, node.children[1], live)
     pair = low.temp("_and")
     low.note("v_kleene_and", "v_kleene_and_post", result=pair)
     low.add(
@@ -692,14 +3480,26 @@ def _emit_and(low: Lowering, expr: And, gate: str) -> Tile:
     )
     right_ovf = _gate_ovf(low, right.ovf, live)
     ovf = _or_ovf(low, left.ovf, right_ovf)
-    return Tile(dtype=DataType.BOOL, bits=f"{pair}.0", valid=f"{pair}.1", ovf=ovf)
+    tile = Tile(dtype=DataType.BOOL, bits=f"{pair}.0", valid=f"{pair}.1", ovf=ovf)
+    low.record(
+        node,
+        tile,
+        (low.ident_of(node.children[0]), low.ident_of(node.children[1])),
+        call_start,
+        let_start,
+        gate,
+    )
+    return tile
 
 
-def _emit_or(low: Lowering, expr: Or, gate: str) -> Tile:
-    left = _emit(low, expr.left, gate)
+def _emit_or(low: Lowering, node: TNode, gate: str) -> Tile:
+    expr = node.expr
+    assert isinstance(expr, Or)
+    left = _emit(low, node.children[0], gate)
+    call_start, let_start = len(low.calls), len(low.lines)
     live = low.temp("_or_live")
-    low.add(f"    let {live} = {gate} & ((!{left.valid}) | (!{left.bits}));")
-    right = _emit(low, expr.right, live)
+    low.add(f"    let {live} = {gate} & ((255u8 - {left.valid}) | (255u8 - {left.bits}));")
+    right = _emit(low, node.children[1], live)
     pair = low.temp("_or")
     low.note("v_kleene_or", "v_kleene_or_post", result=pair)
     low.add(
@@ -708,13 +3508,25 @@ def _emit_or(low: Lowering, expr: Or, gate: str) -> Tile:
     )
     right_ovf = _gate_ovf(low, right.ovf, live)
     ovf = _or_ovf(low, left.ovf, right_ovf)
-    return Tile(dtype=DataType.BOOL, bits=f"{pair}.0", valid=f"{pair}.1", ovf=ovf)
+    tile = Tile(dtype=DataType.BOOL, bits=f"{pair}.0", valid=f"{pair}.1", ovf=ovf)
+    low.record(
+        node,
+        tile,
+        (low.ident_of(node.children[0]), low.ident_of(node.children[1])),
+        call_start,
+        let_start,
+        gate,
+    )
+    return tile
 
 
-def _emit_compare(low: Lowering, expr: Compare, gate: str) -> Tile:
-    left = _emit(low, expr.left, gate)
+def _emit_compare(low: Lowering, node: TNode, gate: str) -> Tile:
+    expr = node.expr
+    assert isinstance(expr, Compare)
+    left = _emit(low, node.children[0], gate)
+    call_start, let_start = len(low.calls), len(low.lines)
     right_active = _right_active(low, gate, left)
-    right = _emit(low, expr.right, right_active)
+    right = _emit(low, node.children[1], right_active)
     dtype = expr.left.dtype
     bits = low.temp("_cmp")
     op = expr.op
@@ -761,13 +3573,25 @@ def _emit_compare(low: Lowering, expr: Compare, gate: str) -> Tile:
     low.add(f"    let {valid} = {left.valid} & {right.valid};")
     right_ovf = _gate_ovf(low, right.ovf, right_active)
     ovf = _or_ovf(low, left.ovf, right_ovf)
-    return Tile(dtype=DataType.BOOL, bits=bits, valid=valid, ovf=ovf)
+    tile = Tile(dtype=DataType.BOOL, bits=bits, valid=valid, ovf=ovf)
+    low.record(
+        node,
+        tile,
+        (low.ident_of(node.children[0]), low.ident_of(node.children[1])),
+        call_start,
+        let_start,
+        gate,
+    )
+    return tile
 
 
-def _emit_arith(low: Lowering, expr: Arith, gate: str) -> Tile:
-    left = _emit(low, expr.left, gate)
+def _emit_arith(low: Lowering, node: TNode, gate: str) -> Tile:
+    expr = node.expr
+    assert isinstance(expr, Arith)
+    left = _emit(low, node.children[0], gate)
+    call_start, let_start = len(low.calls), len(low.lines)
     right_active = _right_active(low, gate, left)
-    right = _emit(low, expr.right, right_active)
+    right = _emit(low, node.children[1], right_active)
     ty = "i32" if expr.dtype is DataType.INT32 else "i64"
     valid = low.temp("_av")
     out = low.temp("_vals")
@@ -792,43 +3616,57 @@ def _emit_arith(low: Lowering, expr: Arith, gate: str) -> Tile:
     # Restore the NULL-union valid mask (gate only affects overflow reporting).
     live = low.temp("_live")
     low.add(f"    let {live} = {left.valid} & {right.valid};")
-    return Tile(dtype=expr.dtype, vals=out, valid=live, ovf=ovf)
+    tile = Tile(dtype=expr.dtype, vals=out, valid=live, ovf=ovf)
+    low.record(
+        node,
+        tile,
+        (low.ident_of(node.children[0]), low.ident_of(node.children[1])),
+        call_start,
+        let_start,
+        gate,
+    )
+    return tile
 
 
-def _emit_case(low: Lowering, expr: CaseWhen, gate: str) -> Tile:
-    """CASE with EXT-04 active-mask overflow:
+def _emit_case(low: Lowering, node: TNode, gate: str) -> Tile:
+    """CASE with EXT-04 active-mask overflow, in SSA so crate names stay linear.
 
     ``active & (condition_err | (take & then_err) | (~take & else_err))``
     where ``take = cond_bits & cond_valid`` and
-    ``active_next = active & ~take``.
+    ``active_next = active & ~take``. Each arm binds a fresh immutable
+    overflow / valid / taken / values name; proofs never see `let mut`
+    accumulators (those are not `known.{name}.result` in the crate).
     """
+    expr = node.expr
+    assert isinstance(expr, CaseWhen)
+    kids = node.children
+    start_calls, start_lines = len(low.calls), len(low.lines)
     ty = {
         DataType.BOOL: None,
         DataType.INT32: "i32",
         DataType.INT64: "i64",
     }[expr.dtype]
-    taken = low.temp("_taken")
-    out_valid = low.temp("_cv")
-    out_ovf = low.temp("_ovf")
-    low.add(f"    let mut {taken}: u8 = 0u8;")
-    low.add(f"    let mut {out_valid}: u8 = 0u8;")
-    low.add(f"    let mut {out_ovf}: u8 = 0u8;")
+    taken = "0u8"
+    out_valid = "0u8"
+    out_ovf = "0u8"
     if expr.dtype is DataType.BOOL:
-        out_bits = low.temp("_bits")
-        low.add(f"    let mut {out_bits}: u8 = 0u8;")
+        out_bits = "0u8"
         out_vals = None
     else:
         out_vals = low.temp("_vals")
-        low.add(f"    let mut {out_vals}: [{ty}; 8] = [0; 8];")
+        low.add(f"    let {out_vals}: [{ty}; 8] = [0; 8];")
         out_bits = None
 
     def take_arm(live: str, arm: Tile) -> None:
+        nonlocal taken, out_valid, out_ovf, out_vals, out_bits
         not_live = low.temp("_nl")
         low.add(f"    let {not_live} = 255u8 - {live};")
         if arm.is_bool:
+            nxt_bits = low.temp("_bits")
             low.add(
-                f"    {out_bits} = ({live} & {arm.bits}) | ({not_live} & {out_bits});"
+                f"    let {nxt_bits} = ({live} & {arm.bits}) | ({not_live} & {out_bits});"
             )
+            out_bits = nxt_bits
         else:
             sel, post = SELECT_FN[expr.dtype]
             low.note(sel, post)
@@ -837,20 +3675,24 @@ def _emit_case(low: Lowering, expr: CaseWhen, gate: str) -> Tile:
             low.add(
                 f"    rattle_simd_lib::{sel}(&mut {tmp}, {live}, &{arm.vals}, &{out_vals});"
             )
-            low.add(f"    {out_vals} = {tmp};")
+            out_vals = tmp
+        nxt_valid = low.temp("_cv")
         low.add(
-            f"    {out_valid} = ({live} & {arm.valid}) | ({not_live} & {out_valid});"
+            f"    let {nxt_valid} = ({live} & {arm.valid}) | ({not_live} & {out_valid});"
         )
-        low.add(f"    {taken} = {taken} | {live};")
+        out_valid = nxt_valid
+        nxt_taken = low.temp("_taken")
+        low.add(f"    let {nxt_taken} = {taken} | {live};")
+        taken = nxt_taken
 
-    for cond_expr, value_expr in expr.branches:
+    for index, (_cond_expr, _value_expr) in enumerate(expr.branches):
         # active for this WHEN = gate & ~already_taken (multi-WHEN short-circuit).
         live_cond = low.temp("_lc")
         low.add(f"    let {live_cond} = {gate} & (255u8 - {taken});")
-        cond = _emit(low, cond_expr, live_cond)
+        cond = _emit(low, kids[2 * index], live_cond)
         take = low.temp("_take")
         low.add(f"    let {take} = {cond.bits} & {cond.valid} & {live_cond};")
-        value = _emit(low, value_expr, take)
+        value = _emit(low, kids[2 * index + 1], take)
         # EXT-04: active & (condition_err | (take & then_err) | (~take & rest)).
         cond_err = low.temp("_ext04_condition_err")
         low.note("tile_effective_overflow", "tile_effective_overflow_post", result=cond_err)
@@ -865,24 +3707,28 @@ def _emit_case(low: Lowering, expr: CaseWhen, gate: str) -> Tile:
             f"    let {take_then} = rattle_simd_lib::v_select_overflow("
             f"{take}, {then_err}, 0u8);"
         )
-        low.add(f"    {out_ovf} = {out_ovf} | {cond_err} | {take_then};")
+        out_ovf = _or_ovf(low, out_ovf, cond_err, take_then)
         take_arm(take, value)
 
     if expr.otherwise is not None:
         live_else = low.temp("_else")
         low.add(f"    let {live_else} = {gate} & (255u8 - {taken});")
-        otherwise = _emit(low, expr.otherwise, live_else)
+        otherwise = _emit(low, kids[2 * len(expr.branches)], live_else)
         else_err = _gate_ovf(low, otherwise.ovf, live_else)
-        low.add(f"    {out_ovf} = {out_ovf} | {else_err};")
+        out_ovf = _or_ovf(low, out_ovf, else_err)
         take_arm(live_else, otherwise)
     else:
         live_else = low.temp("_miss")
         low.add(f"    let {live_else} = {gate} & (255u8 - {taken});")
         not_live = low.temp("_nl")
         low.add(f"    let {not_live} = 255u8 - {live_else};")
-        low.add(f"    {out_valid} = {not_live} & {out_valid};")
+        nxt_valid = low.temp("_cv")
+        low.add(f"    let {nxt_valid} = {not_live} & {out_valid};")
+        out_valid = nxt_valid
         if expr.dtype is DataType.BOOL:
-            low.add(f"    {out_bits} = {not_live} & {out_bits};")
+            nxt_bits = low.temp("_bits")
+            low.add(f"    let {nxt_bits} = {not_live} & {out_bits};")
+            out_bits = nxt_bits
         else:
             zeros = low.temp("_z")
             sel, post = SELECT_FN[expr.dtype]
@@ -893,11 +3739,15 @@ def _emit_case(low: Lowering, expr: CaseWhen, gate: str) -> Tile:
             low.add(
                 f"    rattle_simd_lib::{sel}(&mut {tmp}, {live_else}, &{zeros}, &{out_vals});"
             )
-            low.add(f"    {out_vals} = {tmp};")
+            out_vals = tmp
 
     if expr.dtype is DataType.BOOL:
-        return Tile(dtype=DataType.BOOL, bits=out_bits, valid=out_valid, ovf=out_ovf)
-    return Tile(dtype=expr.dtype, vals=out_vals, valid=out_valid, ovf=out_ovf)
+        tile = Tile(dtype=DataType.BOOL, bits=out_bits, valid=out_valid, ovf=out_ovf)
+    else:
+        tile = Tile(dtype=expr.dtype, vals=out_vals, valid=out_valid, ovf=out_ovf)
+    child_idents = tuple(low.ident_of(child) for child in kids)
+    low.record(node, tile, child_idents, start_calls, start_lines, gate)
+    return tile
 
 
 def _int_lit(value: int, dtype: DataType) -> str:
@@ -1083,11 +3933,18 @@ def mutate_drop_condition_err(source: str) -> str:
 
     before, tile, after = _eval_tile8_region(source)
     mutated, n = re.subn(
-        r" = (\w+) \| (\w+_ext04_condition_err) \| ",
-        r" = \1 | ",
+        r" = (\w+_ext04_condition_err) \| ",
+        " = ",
         tile,
         count=1,
     )
+    if n != 1 or mutated == tile:
+        mutated, n = re.subn(
+            r" = (\w+) \| (\w+_ext04_condition_err) \| ",
+            r" = \1 | ",
+            tile,
+            count=1,
+        )
     if n != 1 or mutated == tile:
         mutated, n = re.subn(
             r" \| (\w+_ext04_condition_err) \| ",

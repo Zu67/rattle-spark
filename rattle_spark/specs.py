@@ -188,7 +188,7 @@ read_u32-returns known =
   ]
 
 pub load_i32-returns {𝓁} : load_i32-returns-goal {𝓁}
-unfolding window
+unfolding window i32_at le32
 load_i32-returns known =
   let wide : length (drop known.args.at (take (known.args.at + 4) known.args.bytes.now)) ≡ 4 =
     window-length known.args.bytes.now known.args.at 4 known.requires in
@@ -208,7 +208,7 @@ load_i32-returns known =
   ]
 
 pub load_i64-returns {𝓁} : load_i64-returns-goal {𝓁}
-unfolding window
+unfolding window i64_at le64
 load_i64-returns known =
   let wide : length (drop known.args.at (take (known.args.at + 8) known.args.bytes.now)) ≡ 8 =
     window-length known.args.bytes.now known.args.at 8 known.requires in
@@ -828,6 +828,10 @@ class _Spec:
         self.lines.append("")
 
     def _opaque_root(self, name: str) -> bool:
+        # Root `e0_*` stay opaque so `run_batch-loop-chunk-preserved` elaborates
+        # in size independent of IR depth (unfold `eval_tile8_post`, not `e0_*`).
+        if name in ("e0_null", "e0_val", "e0_over"):
+            return True
         for index in self.plan.helper_indices:
             ident = self.plan.ident(index)
             if name in (f"{ident}_null", f"{ident}_val", f"{ident}_over"):
@@ -869,13 +873,13 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         "abbrev pub le32 : List ℕ → ℕ → ℕ",
         "le32 bytes at = of_little_endian (byte_at bytes at ∷ byte_at bytes (at + 1) ∷ byte_at bytes (at + 2) ∷ byte_at bytes (at + 3) ∷ [])",
         "",
-        "abbrev pub i32_at : List ℕ → ℕ → ℤ",
+        "unfoldable pub i32_at : List ℕ → ℕ → ℤ",
         "i32_at bytes at = signed 32 (le32 bytes at)",
         "",
         "abbrev pub le64 : List ℕ → ℕ → ℕ",
         "le64 bytes at = of_little_endian (byte_at bytes at ∷ byte_at bytes (at + 1) ∷ byte_at bytes (at + 2) ∷ byte_at bytes (at + 3) ∷ byte_at bytes (at + 4) ∷ byte_at bytes (at + 5) ∷ byte_at bytes (at + 6) ∷ byte_at bytes (at + 7) ∷ [])",
         "",
-        "abbrev pub i64_at : List ℕ → ℕ → ℤ",
+        "unfoldable pub i64_at : List ℕ → ℕ → ℤ",
         "i64_at bytes at = signed 64 (le64 bytes at)",
         "",
         "abbrev pub with_bit : List ℕ → ℕ → List ℕ",
@@ -887,13 +891,13 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         "abbrev pub put_bytes : List ℕ → ℕ → List ℕ → List ℕ",
         "put_bytes bytes at chunk = take at bytes ++ chunk ++ drop (at + length chunk) bytes",
         "",
-        "abbrev pub put_i32 : List ℕ → ℕ → ℤ → List ℕ",
+        "unfoldable pub put_i32 : List ℕ → ℕ → ℤ → List ℕ",
         "put_i32 bytes at value = put_bytes bytes at (little_endian 4 (unsigned 32 value))",
         "",
-        "abbrev pub put_i64 : List ℕ → ℕ → ℤ → List ℕ",
+        "unfoldable pub put_i64 : List ℕ → ℕ → ℤ → List ℕ",
         "put_i64 bytes at value = put_bytes bytes at (little_endian 8 (unsigned 64 value))",
         "",
-        "abbrev pub put_bool : List ℕ → ℕ → Bool → List ℕ",
+        "unfoldable pub put_bool : List ℕ → ℕ → Bool → List ℕ",
         "put_bool bytes at value = put_bytes bytes at (cond value (1 ∷ []) (0 ∷ []))",
         "",
         "abbrev pub window : List ℕ → ℕ → ℕ → List ℕ",
@@ -963,7 +967,7 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
     args = " ".join(arg_names)
     row_ty = "Bool" if out_dtype is DataType.BOOL else "ℤ"
     lines += [
-        "abbrev pub row_over : List ℕ → ℕ → Type 0",
+        "unfoldable pub row_over : List ℕ → ℕ → Type 0",
         f"row_over bytes row = {over_name} {args}",
         "",
         "abbrev pub row_null : List ℕ → ℕ → Bool",
@@ -985,7 +989,7 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         "abbrev pub no_overflow : List ℕ → Type 0",
         "no_overflow bytes = (row : ℕ) → (ltb row (nrows_of bytes) ≡ true) → ¬ row_over bytes row",
         "",
-        "abbrev pub no_overflow_before : List ℕ → ℕ → Type 0",
+        "unfoldable pub no_overflow_before : List ℕ → ℕ → Type 0",
         "no_overflow_before bytes row = (j : ℕ) → (ltb j row ≡ true) → ¬ row_over bytes j",
         "",
     ]
@@ -1004,7 +1008,7 @@ def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str
         "abbrev pub row_bytes : List ℕ → ℕ → List ℕ",
         f"row_bytes bytes row = cond (row_null bytes row) ({zeros}) ({payload})",
         "",
-        "abbrev pub values_upto : List ℕ → ℕ → List ℕ",
+        "unfoldable pub values_upto : List ℕ → ℕ → List ℕ",
         "values_upto bytes zero = []",
         "values_upto bytes (suc row) = values_upto bytes row ++ row_bytes bytes row",
         "",
@@ -1098,6 +1102,7 @@ row-width bytes row =
         fn = plan.helper_fn(node.index)
         helper_goals.extend([f"{fn}-returns-goal", f"{fn}-returns-then-overflow-goal"])
         helper_goals.extend(_err_goal_names(fn, plan.helper_call_count(node.index)))
+    helper_goals.extend(_err_goal_names("eval_row", plan.helper_call_count(0)))
     if uses_simd(project, variant):
         helper_goals.append("eval_tile8-returns-goal")
     if helper_goals:
@@ -1129,18 +1134,17 @@ row-width bytes row =
         "    run_batch-returns-goal, run_batch-returns-in-Err-goal,",
         "    " + ",\n    ".join(loop_goals.split(", ")) + ",",
     )
-    text += "\n" + generate_loop_proofs(project, variant)
     if uses_simd(project, variant):
         from rattle_spark.simd_lowering import generate_eval_tile8
 
-        _src, used_posts = generate_eval_tile8(project)
+        _src, used_posts = generate_eval_tile8(project, spec_project=spec_project)
         text = text.replace(
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n",
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n"
-            "from native.Bits use bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-two-pow-sub-one, bit_or-lt-two-pow\n"
+            "from native.Bits use bit_not, bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-two-pow-sub-one, bit_or-lt-two-pow\n"
             "from native.List use get_elem?\n"
             "from std.Option use some\n"
-            "from RattleGenerated.Prelude use ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌\n"
+            "from RattleGenerated.Prelude use ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌&&◌, ◌||◌\n"
             "from Rattle.rattle_simd_lib.specs use\n"
             "    lane_z, eqb_z, fits_i32, fits_i64, kleene_and_val, kleene_and_valid,\n"
             "    kleene_or_val, kleene_or_valid,\n"
@@ -1152,6 +1156,8 @@ row-width bytes row =
             "    v_select_overflow_post, tile_effective_overflow_post,\n"
             "    v_kleene_and_post, v_kleene_or_post, v_kleene_not_post, bit_at\n",
         )
+    text += "\n" + generate_loop_proofs(project, variant)
+    if uses_simd(project, variant):
         text += generate_tile8_proof(
             project, used_posts=used_posts, extra_unfold=spec_names
         )
@@ -1179,11 +1185,12 @@ def _returns_proofs(plan: HelperPlan, spec_plan: HelperPlan | None = None) -> st
         for suffix in suffixes:
             chunks.append(f"pub {fn}-{suffix} {{𝓁}} : {fn}-{suffix}-goal {{𝓁}}\n")
             chunks.append(f"unfolding {opened}\n")
-            chunks.append(f"{fn}-{suffix} known = grind\n\n")
+            tactic = "grind_qf" if "in-Err" in suffix else "grind"
+            chunks.append(f"{fn}-{suffix} known = {tactic}\n\n")
 
     for node in plan.extra_helpers():
         emit(plan.helper_fn(node.index), node.index, plan.helper_call_count(node.index))
-    emit("eval_row", 0)
+    emit("eval_row", 0, plan.helper_call_count(0))
     return "".join(chunks)
 
 
