@@ -244,6 +244,9 @@ def _emit_fn(
     header = f"fn {name}({param_list}) -> Result<(bool, {ret}), u8>"
     if contracts:
         header += f"\n    ensures {{ {ensures} }}"
+    # Keep helper/`eval_row` bodies inlinable into `run_batch`. `run_batch`
+    # itself stays `#[inline(never)]` so F-069 can objdump the symbol.
+    header = f"#[inline(always)]\n{header}"
     return f"""{header}
 {{
     let mut overflow = false;
@@ -860,15 +863,20 @@ def _harness(
     row_loop = _run_loop(project, out_dtype, variant)
     bit_is_set_body = """    let byte = read_byte(bytes, start + index / 8);
     (byte & (1u8 << (index % 8))) != 0"""
+    # Proof-preserving: force-inline the codec helpers into `run_batch` so
+    # LLVM -O3 can fold `load_i32`/`store_i32` into movl / vector moves.
+    # Contracts, `prove!` sites, and `run_batch` `#[inline(never)]` (F-069)
+    # are unchanged. `main` stays unconfined I/O.
+    always = "#[inline(always)]\n"
     return f"""
-fn read_byte(bytes: &[u8], at: usize) -> u8
+{always}fn read_byte(bytes: &[u8], at: usize) -> u8
     requires {{ at < length bytes.now }}
     ensures {{ result ≡ specs.byte_at bytes.now at }}
 {{
     *unsafe {{ core::slice::RefSlice::get_unchecked(bytes, at) }}
 }}
 
-fn window4(bytes: &[u8], at: usize) -> &[u8]
+{always}fn window4(bytes: &[u8], at: usize) -> &[u8]
     requires {{ at + 4 ≤ length bytes.now }}
     ensures {{ result.now ≡ specs.window bytes.now at 4 }}
 {{
@@ -878,7 +886,7 @@ fn window4(bytes: &[u8], at: usize) -> &[u8]
     unsafe {{ core::slice::RefSlice::split_at_unchecked(rest, 4) }}.0
 }}
 
-fn window8(bytes: &[u8], at: usize) -> &[u8]
+{always}fn window8(bytes: &[u8], at: usize) -> &[u8]
     requires {{ at + 8 ≤ length bytes.now }}
     ensures {{ result.now ≡ specs.window bytes.now at 8 }}
 {{
@@ -888,7 +896,7 @@ fn window8(bytes: &[u8], at: usize) -> &[u8]
     unsafe {{ core::slice::RefSlice::split_at_unchecked(rest, 8) }}.0
 }}
 
-fn read_u32(bytes: &[u8], at: usize) -> u32
+{always}fn read_u32(bytes: &[u8], at: usize) -> u32
     requires {{ at + 4 ≤ length bytes.now }}
     ensures {{ result ≡ specs.le32 bytes.now at }}
 {{
@@ -899,7 +907,7 @@ fn read_u32(bytes: &[u8], at: usize) -> u32
     }}
 }}
 
-fn load_i32(bytes: &[u8], at: usize) -> i32
+{always}fn load_i32(bytes: &[u8], at: usize) -> i32
     requires {{ at + 4 ≤ length bytes.now }}
     ensures {{ result ≡ specs.i32_at bytes.now at }}
 {{
@@ -910,7 +918,7 @@ fn load_i32(bytes: &[u8], at: usize) -> i32
     }}
 }}
 
-fn load_i64(bytes: &[u8], at: usize) -> i64
+{always}fn load_i64(bytes: &[u8], at: usize) -> i64
     requires {{ at + 8 ≤ length bytes.now }}
     ensures {{ result ≡ specs.i64_at bytes.now at }}
 {{
@@ -921,7 +929,7 @@ fn load_i64(bytes: &[u8], at: usize) -> i64
     }}
 }}
 
-fn store_i32(out: &mut [u8], at: usize, value: i32)
+{always}fn store_i32(out: &mut [u8], at: usize, value: i32)
     requires {{ at + 4 ≤ length out.old }}
     ensures {{ out.new ≡ specs.put_i32 out.old at value }}
 {{
@@ -934,7 +942,7 @@ fn store_i32(out: &mut [u8], at: usize, value: i32)
     slot.copy_from_slice(&word);
 }}
 
-fn store_i64(out: &mut [u8], at: usize, value: i64)
+{always}fn store_i64(out: &mut [u8], at: usize, value: i64)
     requires {{ at + 8 ≤ length out.old }}
     ensures {{ out.new ≡ specs.put_i64 out.old at value }}
 {{
@@ -947,28 +955,28 @@ fn store_i64(out: &mut [u8], at: usize, value: i64)
     slot.copy_from_slice(&word);
 }}
 
-fn store_bool(out: &mut [u8], at: usize, value: bool)
+{always}fn store_bool(out: &mut [u8], at: usize, value: bool)
     requires {{ at < length out.old }}
     ensures {{ out.new ≡ specs.put_bool out.old at value }}
 {{
     *unsafe {{ core::slice::MutSlice::get_unchecked_mut(out, at) }} = if value {{ 1u8 }} else {{ 0u8 }};
 }}
 
-fn load_bool(bytes: &[u8], at: usize) -> bool
+{always}fn load_bool(bytes: &[u8], at: usize) -> bool
     requires {{ at < length bytes.now }}
     ensures {{ result ≡ not (eqb (specs.byte_at bytes.now at) 0) }}
 {{
     read_byte(bytes, at) != 0
 }}
 
-fn bit_is_set(bytes: &[u8], start: usize, index: usize) -> bool
+{always}fn bit_is_set(bytes: &[u8], start: usize, index: usize) -> bool
     requires {{ start + index / 8 < length bytes.now }}
     ensures {{ result ≡ specs.bit_set bytes.now start index }}
 {{
 {bit_is_set_body}
 }}
 
-fn set_bit(bytes: &mut [u8], index: usize)
+{always}fn set_bit(bytes: &mut [u8], index: usize)
     requires {{ index / 8 < length bytes.old }}
     ensures {{ bytes.new ≡ specs.with_bit bytes.old index }}
 {{
@@ -977,14 +985,14 @@ fn set_bit(bytes: &mut [u8], index: usize)
     *cell |= 1u8 << (index % 8);
 }}
 
-fn put_byte(out: &mut [u8], at: usize, value: u8)
+{always}fn put_byte(out: &mut [u8], at: usize, value: u8)
     requires {{ at < length out.old }}
     ensures {{ out.new ≡ specs.put_byte out.old at value }}
 {{
     *unsafe {{ core::slice::MutSlice::get_unchecked_mut(out, at) }} = value;
 }}
 
-fn write_header(out: &mut [u8], nrows: u32)
+{always}fn write_header(out: &mut [u8], nrows: u32)
     requires {{ 13 ≤ length out.old }}
     ensures {{ out.new ≡ specs.stamp_header out.old nrows }}
 {{
@@ -1046,12 +1054,57 @@ fn run_batch(bytes: &[u8]) -> Result<Vec<u8>, u8>
 }}
 
 fn main() -> u8 {{
+    // Unconfined I/O driver. Not in the `run_batch` / `eval_row` contract.
+    // One-shot:   <kernel> <in.rsk1> <out.rso1>
+    // Persistent: <kernel> --worker <req.fifo> <resp.fifo>
+    //   each request is a full RSK1 blob (EOF-delimited on the FIFO);
+    //   QUIT (4 bytes) ends the loop. `run_batch` is the proved kernel.
     let mut args = std::env::args();
     let _ = args.next();
     let input_path = match args.next() {{
         Some(path) => path,
         None => return 2,
     }};
+    if input_path == "--worker" {{
+        let req_path = match args.next() {{
+            Some(path) => path,
+            None => return 2,
+        }};
+        let resp_path = match args.next() {{
+            Some(path) => path,
+            None => return 2,
+        }};
+        let mut alive = true;
+        while alive {{
+            let bytes = match std::fs::read(&req_path) {{
+                Ok(bytes) => bytes,
+                Err(_) => return 3,
+            }};
+            let quit = bytes.len() == 4
+                && bytes.get(0) == Some(&b'Q')
+                && bytes.get(1) == Some(&b'U')
+                && bytes.get(2) == Some(&b'I')
+                && bytes.get(3) == Some(&b'T');
+            if quit {{
+                alive = false;
+            }} else {{
+                match run_batch(&bytes) {{
+                    Err(code) => {{
+                        return code;
+                    }}
+                    Ok(encoded) => {{
+                        match std::fs::write(&resp_path, &encoded) {{
+                            Ok(()) => {{}}
+                            Err(_) => {{
+                                return 3;
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+        return 0;
+    }}
     let output_path = match args.next() {{
         Some(path) => path,
         None => return 2,

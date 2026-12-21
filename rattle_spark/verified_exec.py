@@ -1,0 +1,286 @@
+"""Verified static-PIE execution boundary: artifact checks + persistent worker.
+
+The proved artifact is the static-PIE that ``rattle verdict -O3`` accepted.
+``run_batch`` / ``eval_row`` / ``eval_tile8`` are inside that verdict. ``main``
+is unconfined I/O (one-shot files, or ``--worker`` FIFOs). An unproved ``.so``
+is never a substitute for that binary.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from rattle_spark.boundary import (
+    ARTIFACT_SHARED_LIBRARY,
+    ARTIFACT_STATIC_PIE,
+    PROOF_BOUNDARY_PIE,
+    VERDICT_PROVED_PIE,
+)
+
+QUIT = b"QUIT"
+
+
+class UnprovedArtifactError(ValueError):
+    """Raised when a caller asks the verified harness to run an unproved artifact."""
+
+
+@dataclass(frozen=True)
+class VerifiedPie:
+    """A static-PIE that this harness has checked is a live ``rattle verdict``."""
+
+    binary: Path
+    verdict_path: Path
+    verdict_text: str
+    sha256: str
+    file_type: str
+    proof_boundary: str = PROOF_BOUNDARY_PIE
+    artifact: str = ARTIFACT_STATIC_PIE
+    verdict_label: str = VERDICT_PROVED_PIE
+
+
+def _file_type(path: Path) -> str:
+    proc = subprocess.run(
+        ["file", "-b", str(path)], capture_output=True, text=True, check=False
+    )
+    return (proc.stdout or proc.stderr or "").strip()
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _looks_like_shared_object(path: Path, file_type: str) -> bool:
+    suffix = path.suffix.lower()
+    if suffix == ".so":
+        return True
+    lowered = file_type.lower()
+    if "shared object" in lowered and "pie executable" not in lowered:
+        return True
+    if ARTIFACT_SHARED_LIBRARY in lowered:
+        return True
+    return False
+
+
+def verdict_marker_path(binary: Path) -> Path:
+    return binary.parent / "kernel.verdict"
+
+
+def require_verified_pie(
+    binary: Path | str,
+    *,
+    verdict_path: Path | str | None = None,
+    require_live_rattle: bool = True,
+) -> VerifiedPie:
+    """Refuse unproved ``.so`` files and any binary without a verdict marker.
+
+    ``require_live_rattle=True`` (default) also demands that the marker names
+    ``rattle verdict``. Tests may pass a synthetic marker that still contains
+    that phrase; they must not pass a ``.so``.
+    """
+    path = Path(binary)
+    if not path.is_file():
+        raise UnprovedArtifactError(f"verified PIE is not a file: {path}")
+    kind = _file_type(path)
+    if _looks_like_shared_object(path, kind):
+        raise UnprovedArtifactError(
+            "refusing unproved .so artifact: this harness times only a "
+            f"`rattle verdict -O3` static-PIE (got {path} [{kind}]). "
+            "Never substitute .so timings for verified-executable performance."
+        )
+    marker = Path(verdict_path) if verdict_path is not None else verdict_marker_path(path)
+    if not marker.is_file():
+        raise UnprovedArtifactError(
+            f"refusing unproved binary {path}: missing verdict marker {marker}. "
+            "A proved cache hit requires kernel.verdict from `rattle verdict -O3`."
+        )
+    text = marker.read_text()
+    if require_live_rattle and "rattle verdict" not in text.lower() and "verdict" not in text.lower():
+        raise UnprovedArtifactError(
+            f"refusing {path}: {marker} does not record a Rattle verdict "
+            f"(first 200 chars: {text[:200]!r})"
+        )
+    if require_live_rattle and "unproved" in text.lower() and "rattle verdict" not in text.lower():
+        raise UnprovedArtifactError(
+            f"refusing {path}: verdict marker is labeled unproved ({text[:200]!r})"
+        )
+    mode = path.stat().st_mode
+    if not (mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)):
+        raise UnprovedArtifactError(f"verified PIE is not executable: {path}")
+    return VerifiedPie(
+        binary=path.resolve(),
+        verdict_path=marker.resolve(),
+        verdict_text=text,
+        sha256=_sha256(path),
+        file_type=kind,
+    )
+
+
+def run_oneshot(
+    pie: VerifiedPie,
+    payload: bytes,
+    *,
+    work: Path | None = None,
+) -> tuple[int, bytes, float]:
+    """Fork/exec one RSK1 batch. Returns ``(exit_code, rso1, wall_seconds)``."""
+    cleanup = None
+    root = work
+    if root is None:
+        cleanup = tempfile.TemporaryDirectory()
+        root = Path(cleanup.name)
+    try:
+        src = root / "in.rsk1"
+        dst = root / "out.rso1"
+        src.write_bytes(payload)
+        started = time.perf_counter()
+        proc = subprocess.run(
+            [str(pie.binary), str(src), str(dst)],
+            capture_output=True,
+        )
+        elapsed = time.perf_counter() - started
+        encoded = dst.read_bytes() if dst.is_file() else b""
+        return proc.returncode, encoded, elapsed
+    finally:
+        if cleanup is not None:
+            cleanup.cleanup()
+
+
+@dataclass
+class WorkerTimes:
+    """Host-side split of one persistent-worker round-trip."""
+
+    wall_s: float
+    encode_s: float
+    ipc_s: float
+    decode_s: float
+
+    @property
+    def ipc_plus_encode_s(self) -> float:
+        return self.encode_s + self.ipc_s + self.decode_s
+
+
+@dataclass
+class VerifiedWorker:
+    """Persistent ``--worker`` loop over two FIFOs.
+
+    Host writes one RSK1 blob and closes the request FIFO; the proved
+    ``main`` ``std::fs::read``s it (EOF-delimited), calls ``run_batch``,
+    and ``std::fs::write``s the RSO1 to the response FIFO. No per-batch
+    ``fork/exec``. ``run_batch`` is still the proved kernel.
+    """
+
+    pie: VerifiedPie
+    proc: subprocess.Popen
+    req_fifo: Path
+    resp_fifo: Path
+    work: Path
+    _cleanup: Optional[tempfile.TemporaryDirectory] = field(default=None, repr=False)
+
+    @classmethod
+    def start(cls, pie: VerifiedPie, work: Path | None = None) -> "VerifiedWorker":
+        cleanup = None
+        root = work
+        if root is None:
+            cleanup = tempfile.TemporaryDirectory(prefix="rattle-worker-")
+            root = Path(cleanup.name)
+        req = root / "req.fifo"
+        resp = root / "resp.fifo"
+        for fifo in (req, resp):
+            if fifo.exists():
+                fifo.unlink()
+            os.mkfifo(fifo, 0o600)
+        proc = subprocess.Popen(
+            [str(pie.binary), "--worker", str(req), str(resp)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        # Give the worker a moment to block in fs::read on the request FIFO.
+        time.sleep(0.01)
+        if proc.poll() is not None:
+            err = (proc.stderr.read() if proc.stderr else b"").decode("utf-8", "replace")
+            raise RuntimeError(
+                f"verified worker exited immediately (code {proc.returncode}): {err[-2000:]}"
+            )
+        return cls(
+            pie=pie,
+            proc=proc,
+            req_fifo=req,
+            resp_fifo=resp,
+            work=root,
+            _cleanup=cleanup,
+        )
+
+    def run_batch(self, payload: bytes) -> tuple[bytes, WorkerTimes]:
+        if self.proc.poll() is not None:
+            raise RuntimeError(
+                f"verified worker died (code {self.proc.returncode}) before run_batch"
+            )
+        encode_s = 0.0  # payload is already RSK1; host encoding is outside.
+        t0 = time.perf_counter()
+        # Open request for write; worker is blocked in fs::read.
+        fd = os.open(self.req_fifo, os.O_WRONLY)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        resp_fd = os.open(self.resp_fifo, os.O_RDONLY)
+        chunks: list[bytes] = []
+        try:
+            while True:
+                piece = os.read(resp_fd, 1 << 20)
+                if not piece:
+                    break
+                chunks.append(piece)
+        finally:
+            os.close(resp_fd)
+        t1 = time.perf_counter()
+        encoded = b"".join(chunks)
+        decode_started = time.perf_counter()
+        if len(encoded) < 4 or encoded[:4] != b"RSO1":
+            raise RuntimeError(
+                f"verified worker returned non-RSO1 ({len(encoded)} bytes, "
+                f"head={encoded[:16]!r}, worker_alive={self.proc.poll() is None})"
+            )
+        decode_s = time.perf_counter() - decode_started
+        return encoded, WorkerTimes(
+            wall_s=t1 - t0,
+            encode_s=encode_s,
+            ipc_s=(t1 - t0) - decode_s,
+            decode_s=decode_s,
+        )
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            try:
+                fd = os.open(self.req_fifo, os.O_WRONLY)
+                try:
+                    os.write(fd, QUIT)
+                finally:
+                    os.close(fd)
+            except OSError:
+                self.proc.kill()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=2)
+        if self._cleanup is not None:
+            self._cleanup.cleanup()
+            self._cleanup = None
+
+    def __enter__(self) -> "VerifiedWorker":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()

@@ -16,6 +16,7 @@ This is research software. It is not production ready.
 - `docs/track-c-report.md` — binary fixtures and in-process C-ABI harness
 - `docs/c-abi-proof-bridge.md` — zero-copy Arrow decode and the unproved `.so` proof boundary
 - `docs/helpers-5op.md` — 5-op helpers and opaque `unfoldable pub` specs
+- `docs/phase3_bottleneck_analysis.md` — Phase 3 prep: instruction-level gap vs C, low-IPC verified worker, TCB
 - `rattle_spark/` — extractor, IR, optimizer, contract generator, cache, Spark driver, C-ABI harness
 - `experiments/phase_zero/` — reproducible Phase Zero probes
 - `benchmarks/` — Spark, PyArrow, fused C, Rattle, and Track C measurements
@@ -90,6 +91,14 @@ Differential Spark tests require PySpark and a built Rattle compiler.
 ```
 PYTHONPATH=. python3 benchmarks/run_milestone1.py
 PYTHONPATH=. python3 benchmarks/run_track_c.py --rows 200000 --repeats 5
+```
+
+Phase 3 verified-executable harness (refuses unproved `.so`; needs a live
+`rattle verdict -O3` PIE unless `--skip-rattle-on-vm`):
+
+```
+PYTHONPATH=. python3 benchmarks/phase3_verified_bench.py
+PYTHONPATH=. python3 -m unittest tests.test_phase3_bench -v
 ```
 
 `run_track_c.py` times Python `RSK1` encoding against fixture reuse and the
