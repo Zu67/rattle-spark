@@ -134,7 +134,7 @@ def _differential(status: dict) -> None:
             return str(v)
         print(f"{str(row):<20} {_fmt(ir):<12} {_fmt(py):<12} {node_val:<12} {gcc_val:<12}")
     print()
-    print("python3 oracle: executed (arbitrary-precision int + i32 Fits check)")
+    print("python3 oracle: executed (fixed-width checked subset reference, not CPython arbitrary-precision)")
     print("node oracle:", "executed (BigInt checked i32)" if node_ran else "NOT INSTALLED — skipped")
     print("gcc/clang oracle:", "executed (int64_t checked i32)" if gcc_ran else "NOT INSTALLED — skipped")
     print("rattle compiler:", "present" if status.get("rattle_bin") else "NOT PRESENT — not executed")

@@ -66,19 +66,20 @@ PYTHON_SEMANTICS = LanguageSemantics(
         "SQL 3-valued NULL",
     ),
     notes=(
-        "Python ints are arbitrary-precision. This frontend lowers them to a "
-        "fixed i32/i64 width with CHECKED overflow (trap, never wrap). "
-        "Floor division is rejected because it differs from C/SQL truncating "
-        "division. Dynamic None, Optional[T], T | None, and nullable=True are "
-        "rejected (F-097): CPython `None == None` is True and `None + 1` "
-        "raises TypeError, which is not SQL 3VL."
+        "This frontend is a fixed-width checked subset of Python, not "
+        "arbitrary-precision CPython. ``int`` is lowered to i32/i64 with "
+        "CHECKED overflow (trap, never wrap). Floor division is rejected "
+        "because it differs from C/SQL truncating division. Dynamic None, "
+        "Optional[T], T | None, and nullable=True are rejected (F-097): "
+        "CPython `None == None` is True and `None + 1` raises TypeError, "
+        "which is not SQL 3VL."
     ),
 )
 
 JS_SEMANTICS = LanguageSemantics(
     language="javascript",
     integer_widths=("i32", "i64"),
-    overflow=OverflowMode.WRAPPING,
+    overflow=OverflowMode.CHECKED,
     nullable=False,
     three_valued_null=False,
     equality="=== / !== only",
@@ -103,11 +104,12 @@ JS_SEMANTICS = LanguageSemantics(
         "SQL 3-valued NULL",
     ),
     notes=(
-        "Default i32 mode is WRAPPING and matches Node.js Int32Array / "
-        "Math.imul / `x|0` two's-complement 32-bit arithmetic. Checked "
-        "i32/i64 is an explicit opt-in (`overflow=CHECKED`): the Node "
-        "oracle uses BigInt to detect overflow; JS Number cannot represent "
-        "all i64 values. Loose `==`/`!=` are rejected. i64 WRAPPING is "
+        "Default i32 mode is CHECKED (trap on overflow). Wrapping is an "
+        "explicit opt-in (`overflow=\"wrapping\"` / OverflowMode.WRAPPING) "
+        "matching Node.js Int32Array / Math.imul / `x|0`. The default is "
+        "differentially tested against plain Node Number (no `|0` wrapper): "
+        "non-overflowing inputs match, overflowing inputs trap rather than "
+        "silently wrap. Loose `==`/`!=` are rejected. i64 WRAPPING is "
         "rejected (JS has no i64 wrap without BigInt). nullable=True is "
         "rejected (F-097); JS null/undefined are not SQL 3VL."
     ),

@@ -4,8 +4,8 @@ SQL names ``ANSI`` / ``LEGACY`` are preserved for Spark/SQL frontends.
 Language-independent names ``CHECKED`` / ``WRAPPING`` are the same *integer*
 overflow behaviors (trap vs two's-complement wrap) but are **not** a silent
 substitution of SQL 3-valued NULL or SQL LEGACY wrapping into another
-language. Frontends must pick a mode explicitly; C-like and Python default
-to ``CHECKED`` and must never be lowered with ``LEGACY``.
+language. Frontends must pick a mode explicitly; Python, JS/TS, and C-like
+default to ``CHECKED`` and must never be lowered with ``LEGACY``.
 """
 
 from __future__ import annotations

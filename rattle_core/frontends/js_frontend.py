@@ -8,8 +8,9 @@ Supported:
   ternary ``?:``, ``if``/``else`` returns, pure local ``let``/``const``
   assignments, ``+ - *`` unary ``-``, ``=== !== < <= > >=``, ``&& || !``.
 
-i32 default overflow is WRAPPING (Node ``Math.imul`` / ``x|0``). Checked
-i32/i64 is explicit. Loose ``==``/``!=`` are rejected.
+i32 default overflow is CHECKED (trap). Wrapping is an explicit opt-in
+(``overflow="wrapping"`` / ``OverflowMode.WRAPPING``) matching Node
+``Math.imul`` / ``x|0``. Loose ``==``/``!=`` are rejected.
 """
 
 from __future__ import annotations
@@ -51,17 +52,20 @@ class _Tok:
 def compile_js(
     source: str,
     *,
-    overflow: Optional[OverflowMode] = None,
+    overflow: Optional[OverflowMode | str] = None,
     width: Optional[str] = None,
     nullable: bool = False,
 ) -> FrontendResult:
-    """Lower a typed JS/TS function. ``overflow`` defaults to WRAPPING for i32.
+    """Lower a typed JS/TS function. ``overflow`` defaults to CHECKED for i32.
 
-    Pass ``OverflowMode.CHECKED`` for safe-int mode (Node oracle uses BigInt).
-    i64 + WRAPPING is rejected. ``nullable=True`` is rejected (F-097).
+    Wrapping requires an explicit opt-in (``overflow="wrapping"`` or
+    ``OverflowMode.WRAPPING``). i64 + WRAPPING is rejected.
+    ``nullable=True`` is rejected (F-097).
     """
     if nullable:
         raise refuse_sql_three_valued_null(LANG, "nullable=True")
+    if overflow is not None and not isinstance(overflow, OverflowMode):
+        overflow = OverflowMode(overflow)
     tokens = _lex(source)
     parser = _JSParser(tokens, source, overflow=overflow, force_width=width)
     expr, inputs, ovf, wname = parser.parse_program()
@@ -184,7 +188,7 @@ class _JSParser:
         self.i = 0
         self.overflow_opt = overflow
         self.force_width = force_width
-        self.overflow = OverflowMode.WRAPPING
+        self.overflow = OverflowMode.CHECKED
         self.env: dict[str, Expr] = {}
         self.assigned: set[str] = set()
         self.params: set[str] = set()
@@ -247,9 +251,7 @@ class _JSParser:
         else:
             self.dtype = DataType.INT32
         if self.overflow_opt is None:
-            self.overflow = (
-                OverflowMode.WRAPPING if self.dtype is DataType.INT32 else OverflowMode.CHECKED
-            )
+            self.overflow = OverflowMode.CHECKED
         else:
             self.overflow = self.overflow_opt
         if self.overflow is OverflowMode.LEGACY:

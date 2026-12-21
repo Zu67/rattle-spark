@@ -49,6 +49,7 @@ def tool_status() -> dict[str, object]:
 
 
 def python_checked(op: str, left: int, right: int, dtype: DataType) -> object:
+    """Fixed-width checked arithmetic. Not arbitrary-precision CPython."""
     if op == "add":
         raw = left + right
     elif op == "sub":
@@ -82,6 +83,28 @@ def eval_or_overflow(project: Project, row: tuple) -> object:
         return out[0][0]
     except OverflowError_:
         return OVERFLOW
+
+
+def node_plain_number(expr_js: str, a: int, b: int) -> Optional[int]:
+    """Evaluate a JS expression with real Node ``Number`` (no ``|0`` wrap).
+
+    Used as the oracle for the JS/TS CHECKED default: non-overflowing i32
+    results match IEEE Number, overflowing results must trap in the frontend
+    rather than silently wrap.
+    """
+    node = shutil.which("node")
+    if node is None:
+        return None
+    script = f"""
+const a = {a};
+const b = {b};
+const r = ({expr_js});
+process.stdout.write(String(r));
+"""
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr)
+    return int(float(proc.stdout)) if "." in proc.stdout else int(proc.stdout)
 
 
 def node_i32_wrapping(expr_js: str, a: int, b: int) -> Optional[int]:
@@ -174,6 +197,12 @@ int main(void) {{
 
 
 def calculate_python_ref(a: int, b: int, dtype: DataType = DataType.INT32) -> object:
+    """Fixed-width checked reference model for the ``calculate`` workload.
+
+    This is **not** arbitrary-precision CPython. Arithmetic uses
+    ``python_checked`` (Fits against ``dtype``) and returns the OVERFLOW
+    sentinel when the result does not fit the configured width.
+    """
     if a > 100:
         t = python_checked("mul", a, 3, dtype)
         if t is OVERFLOW:

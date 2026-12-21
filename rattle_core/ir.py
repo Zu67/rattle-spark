@@ -5,6 +5,7 @@ IR version: rattle-spark-ir/1 (frozen; SQL and experimental frontends share it).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Iterable, Optional, Sequence, Union
 
@@ -347,19 +348,85 @@ def replace_children(expr: Expr, children: Sequence[Expr]) -> Expr:
     raise TypeError(type(expr))
 
 
-def normalize_canonical(text: str) -> str:
-    """Rewrite SQL overflow tokens to language-independent names.
+def _semantic_overflow(mode: OverflowMode) -> OverflowMode:
+    return OverflowMode.WRAPPING if mode.wraps else OverflowMode.CHECKED
 
-    ``ansi`` → ``checked``, ``legacy`` → ``wrapping``. Column names, literals,
-    and IR version are unchanged. Used for cross-language structural
-    equivalence; ``Project.canonical()`` itself stays byte-stable for SQL.
+
+def _normalize_overflow_expr(expr: Expr) -> Expr:
+    """Rewrite overflow-mode fields only; names and literals stay intact."""
+    kids = expr.children()
+    rebuilt = (
+        replace_children(expr, [_normalize_overflow_expr(child) for child in kids])
+        if kids
+        else expr
+    )
+    if isinstance(rebuilt, Arith):
+        return Arith(
+            dtype=rebuilt.dtype,
+            nullable=rebuilt.nullable,
+            op=rebuilt.op,
+            left=rebuilt.left,
+            right=rebuilt.right,
+            overflow=_semantic_overflow(expr.overflow),
+        )
+    if isinstance(rebuilt, Cast):
+        return Cast(
+            dtype=rebuilt.dtype,
+            nullable=rebuilt.nullable,
+            child=rebuilt.child,
+            overflow=_semantic_overflow(expr.overflow),
+        )
+    return rebuilt
+
+
+def normalize_canonical(text: str) -> str:
+    """Rewrite overflow tokens in canonical text, never column names.
+
+    Prefer ``semantic_canonical(project)``, which walks overflow fields on
+    the tree. This helper only rewrites the Project header, ``arith:op:``,
+    and ``cast:dtype:`` overflow slots so a column named ``ansi`` is not
+    rewritten to ``checked``.
     """
-    return text.replace("ansi", "checked").replace("legacy", "wrapping")
+
+    def _mode(match: re.Match[str]) -> str:
+        token = match.group("mode")
+        mapped = "wrapping" if token == "legacy" else "checked"
+        return f"{match.group('prefix')}{mapped}{match.group('suffix')}"
+
+    text = re.sub(
+        r"(?P<prefix>rattle-spark-ir/1\|)(?P<mode>ansi|legacy)(?P<suffix>\|)",
+        _mode,
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"(?P<prefix>arith:[a-z]+:)(?P<mode>ansi|legacy)(?P<suffix>\()",
+        _mode,
+        text,
+    )
+    text = re.sub(
+        r"(?P<prefix>cast:[a-z0-9]+:)(?P<mode>ansi|legacy)(?P<suffix>\()",
+        _mode,
+        text,
+    )
+    return text
 
 
 def semantic_canonical(project: Project) -> str:
-    """Canonical IR with overflow modes normalized to checked/wrapping."""
-    return normalize_canonical(project.canonical())
+    """Canonical IR with overflow-mode positions normalized to checked/wrapping.
+
+    Only ``Project.overflow``, ``Arith.overflow``, and ``Cast.overflow`` are
+    rewritten. Column names, output names, and literals stay intact, so a
+    column named ``ansi`` does not collide with ``OverflowMode.CHECKED``.
+    """
+    normalized = Project(
+        inputs=project.inputs,
+        outputs=tuple(
+            (name, _normalize_overflow_expr(expr)) for name, expr in project.outputs
+        ),
+        overflow=_semantic_overflow(project.overflow),
+    )
+    return normalized.canonical()
 
 
 def ir_equivalent(left: Project, right: Project) -> bool:

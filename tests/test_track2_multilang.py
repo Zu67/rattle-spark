@@ -16,6 +16,7 @@ from rattle_core.frontends.native import (
     gcc_checked_i32,
     node_checked,
     node_i32_wrapping,
+    node_plain_number,
     python_wrapping,
     tool_status,
 )
@@ -112,6 +113,12 @@ def add(a: int, b: int) -> int:
 """
         proj = compile_python_project(src, width="i64")
         self.assertEqual(proj.inputs[0].dtype, DataType.INT64)
+
+    def test_js_i32_default_is_checked(self):
+        result = compile_js("function add(a: i32, b: i32): i32 { return a + b; }")
+        self.assertIs(result.overflow, OverflowMode.CHECKED)
+        self.assertIs(result.semantics.overflow, OverflowMode.CHECKED)
+        self.assertEqual(eval_or_overflow(result.project, (INT32_MAX, 1)), OVERFLOW)
 
     def test_js_function_and_arrow(self):
         fn = compile_js_project(
@@ -400,12 +407,31 @@ class OverflowNullabilityTests(unittest.TestCase):
         # a = 100 is else branch: 100 - 0, no overflow
         self.assertEqual(eval_or_overflow(proj, (100, 0)), 100)
 
-    def test_js_wrapping_i32_matches_python_wrap(self):
+    def test_js_wrapping_i32_opt_in(self):
         src = "function add(a: i32, b: i32): i32 { return a + b; }"
-        proj = compile_js_project(src)  # default WRAPPING for i32
+        proj = compile_js_project(src, overflow="wrapping")
         wrapped = eval_project(proj, [(INT32_MAX, 1)])[0][0]
         self.assertEqual(wrapped, python_wrapping("add", INT32_MAX, 1, DataType.INT32))
         self.assertEqual(wrapped, INT32_MIN)
+
+    def test_semantic_canonical_does_not_rewrite_column_named_ansi(self):
+        src = "def f(ansi: int) -> int:\n    return ansi + 1"
+        py = compile_python_project(src, width="i32")
+        sql = compile_sql_project(
+            "ansi + 1", (("ansi", "i32", False),), overflow=OverflowMode.ANSI
+        )
+        py_canon = semantic_canonical(py)
+        sql_canon = semantic_canonical(sql)
+        self.assertIn("col:0:ansi:", py_canon)
+        self.assertIn("col:0:ansi:", sql_canon)
+        self.assertNotIn("col:0:checked:", py_canon)
+        self.assertIn("arith:add:checked", py_canon)
+        self.assertIn("arith:add:checked", sql_canon)
+        self.assertTrue(py_canon.startswith("rattle-spark-ir/1|checked|"))
+        self.assertTrue(sql_canon.startswith("rattle-spark-ir/1|checked|"))
+        self.assertTrue(ir_equivalent(py, sql))
+        # Blind string replace would also smash the input list ``ansi:int32``.
+        self.assertIn("in[ansi:int32:0]", py_canon)
 
     def test_python_assignment_overflow_is_eager(self):
         src = """
@@ -502,6 +528,30 @@ class DifferentialTests(unittest.TestCase):
             )
 
     @unittest.skipUnless(TOOLS.get("node"), "node not installed on this VM")
+    def test_js_default_checked_matches_plain_node(self):
+        """Default JS i32 is CHECKED: match real Node on in-range, trap on overflow.
+
+        The Node oracle is plain ``Number`` arithmetic with no ``| 0`` wrapper.
+        """
+        add_src = "function add(a: i32, b: i32): i32 { return a + b; }"
+        add = compile_js(add_src)
+        self.assertIs(add.overflow, OverflowMode.CHECKED)
+        for a, b in ((1, 2), (100, 200), (-10, 3), (INT32_MAX, 0)):
+            self.assertEqual(
+                eval_project(add.project, [(a, b)])[0][0],
+                node_plain_number("a + b", a, b),
+                (a, b),
+            )
+        self.assertEqual(eval_or_overflow(add.project, (INT32_MAX, 1)), OVERFLOW)
+        node_sum = node_plain_number("a + b", INT32_MAX, 1)
+        self.assertEqual(node_sum, INT32_MAX + 1)
+        self.assertNotEqual(node_sum, INT32_MIN)
+        mul_src = "function mul(a: i32, b: i32): i32 { return a * b; }"
+        mul = compile_js_project(mul_src)
+        self.assertEqual(eval_or_overflow(mul, (65536, 65536)), OVERFLOW)
+        self.assertEqual(node_plain_number("a * b", 65536, 65536), 65536 * 65536)
+
+    @unittest.skipUnless(TOOLS.get("node"), "node not installed on this VM")
     def test_node_checked_calculate(self):
         proj = compile_js_project(
             CALCULATE.javascript, overflow=OverflowMode.CHECKED
@@ -517,7 +567,7 @@ class DifferentialTests(unittest.TestCase):
     @unittest.skipUnless(TOOLS.get("node"), "node not installed on this VM")
     def test_node_wrapping_add(self):
         src = "function add(a: i32, b: i32): i32 { return a + b; }"
-        proj = compile_js_project(src)
+        proj = compile_js_project(src, overflow=OverflowMode.WRAPPING)
         for a, b in ((1, 2), (INT32_MAX, 1), (INT32_MIN, -1)):
             self.assertEqual(
                 eval_project(proj, [(a, b)])[0][0],

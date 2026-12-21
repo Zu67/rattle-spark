@@ -1,4 +1,7 @@
-"""Python AST frontend. Lowers a typed function subset into rattle_core IR.
+"""Fixed-width checked subset of Python → rattle_core IR.
+
+This is **not** arbitrary-precision CPython. ``int`` is lowered to a
+configured i32/i64 width with CHECKED overflow (trap, never wrap).
 
 Supported:
   typed ``def`` with ``int``/``bool`` (and optional explicit ``i32``/``i64``
@@ -53,11 +56,11 @@ def compile_python(
     overflow: OverflowMode = OverflowMode.CHECKED,
     nullable: bool = False,
 ) -> FrontendResult:
-    """Lower a typed Python function to a ``Project``.
+    """Lower a typed function in the fixed-width checked subset of Python.
 
-    ``width`` is ``i32`` or ``i64`` and applies to every ``int`` annotation.
-    ``overflow`` must be ``CHECKED``; ``LEGACY``/``WRAPPING`` are rejected so
-    Python's arbitrary-precision ints are never silently wrapped.
+    This is not CPython's arbitrary-precision ``int``: ``width`` is ``i32``
+    or ``i64`` and applies to every ``int`` annotation, and overflow traps.
+    ``overflow`` must be ``CHECKED``; ``LEGACY``/``WRAPPING`` are rejected.
     ``nullable=True``, ``Optional[T]``, and ``T | None`` are rejected (F-097):
     they are not CPython ``None`` semantics and must not become SQL 3VL.
     """
@@ -67,8 +70,8 @@ def compile_python(
         raise SemanticsError(
             LANG,
             "overflow-wrapping",
-            "Python lowering is checked-overflow only. Refusing SQL LEGACY / "
-            "WRAPPING so arbitrary-precision ints are never silently wrapped.",
+            "Python lowering is a fixed-width checked subset (not CPython "
+            "arbitrary-precision). Refusing SQL LEGACY / WRAPPING.",
         )
     if overflow is OverflowMode.ANSI:
         # ANSI is SQL's name for the same trap behavior. Frontends must not

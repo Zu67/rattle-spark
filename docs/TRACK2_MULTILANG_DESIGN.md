@@ -1,10 +1,11 @@
-# Track 2: Multi-language verified compiler core
+# Track 2: Multi-Language Compiler Core (rattle_core) — Design & Semantics (Pending Live Rattle Verdict)
 
 This document is the feasibility assessment and semantics contract for
 `rattle_core/` plus three experimental frontends (Python, JS/TS, C-like)
 and a Spark-free SQL expression frontend used for cross-language IR
 equivalence. It does **not** claim a Rattle verdict, a benchmark, or a
-Spark measurement unless the corresponding tool actually ran.
+Spark measurement unless the corresponding tool actually ran. Live
+`rattle verdict` proofs for Track 2 have **not** run.
 
 Reproduce:
 
@@ -60,14 +61,16 @@ What is **not** claimed:
 Overflow names `ANSI`/`LEGACY` are SQL. Language-independent names are
 `CHECKED`/`WRAPPING`. Codegen treats `ANSI≡CHECKED` (trap) and
 `LEGACY≡WRAPPING` (two's-complement wrap). Cross-language IR comparison
-uses `semantic_canonical()`, which rewrites `ansi→checked` and
-`legacy→wrapping`. Frontends **reject** using SQL `LEGACY` as a silent
-default for Python or C.
+uses `semantic_canonical()`, which rewrites overflow-mode *positions*
+(`Project` / `Arith` / `Cast`) `ansi→checked` and `legacy→wrapping`.
+Column names are not rewritten: a column named `ansi` does not collide
+with `checked`. Frontends **reject** using SQL `LEGACY` as a silent
+default for Python, JS, or C.
 
 | | Python | JS/TS | C-like | SQL (Milestone 1) |
 |---|---|---|---|---|
-| Widths | `int` → configured `i64`/`i32` | explicit `i32`/`i64` | `int32_t`/`int64_t` | `INT`/`BIGINT` |
-| Overflow | **CHECKED only** (Python ints are unbounded; wrapping would lie) | i32 default **WRAPPING** (`Math.imul` / `x\|0`); explicit **CHECKED** i32/i64; **i64 WRAPPING rejected** | **CHECKED** (signed overflow is UB; never SQL LEGACY wrap) | ANSI trap / LEGACY wrap |
+| Widths | `int` → configured `i64`/`i32` (**fixed-width checked subset of Python**, not CPython arbitrary-precision) | explicit `i32`/`i64` | `int32_t`/`int64_t` | `INT`/`BIGINT` |
+| Overflow | **CHECKED only** (fixed-width trap; wrapping would lie) | i32 default **CHECKED** (trap); explicit **WRAPPING** opt-in (`overflow="wrapping"`, `Math.imul` / `x\|0`); **i64 WRAPPING rejected** | **CHECKED** (signed overflow is UB; never SQL LEGACY wrap) | ANSI trap / LEGACY wrap |
 | NULL | reject dynamic `None`, `Optional[T]`, `T \| None`, and `nullable=True` (**F-097**) | reject `null`/`undefined` and `nullable=True` (**F-097**) | reject `NULL` and `nullable=True` (**F-097**) | Kleene 3VL when columns are nullable |
 | Equality | `==` / `!=` same type | **`===` / `!==` only** | `==` / `!=` same width | `=` / `<>` (3VL) |
 | Rejected | `/` `//` `%` float str loops mutation calls untyped params chained cmp Optional SQL 3VL | loose `==` `!=` `/` `%` BigInt objects closures loops `++` `--` `nullable=True` | pointers arrays unsigned `/` `%` shifts mixed-width side effects loops `NULL` bare `int` `nullable=True` | `/` `%` strings floats joins aggs |
@@ -82,10 +85,13 @@ frontends raise `SemanticsError` (`sql-3vl-null`) instead of lowering
 Optional/None onto SQL NULL. SQL 3VL remains available only on the SQL
 frontend when the schema marks columns nullable.
 
-JS i32 wrapping was differentially tested against Node. JS checked i32 uses
-a Node **BigInt** oracle (JS `Number` is not an i64/i32-checked model).
-C checked i32 was differentially tested against gcc using `int64_t`
-widening, not `-fwrapv`.
+JS i32 **CHECKED** (the default) was differentially tested against **plain
+Node.js `Number`** with no `|0` wrapper: in-range results match, overflow
+(e.g. `2147483647 + 1`, `65536 * 65536`) traps rather than silently wrapping.
+JS i32 **WRAPPING** is an explicit opt-in and was tested against Node
+`x|0` / `Math.imul`. JS checked i64 uses a Node **BigInt** oracle (JS
+`Number` is not an i64-checked model). C checked i32 was differentially
+tested against gcc using `int64_t` widening, not `-fwrapv`.
 
 ## TCB and proof boundary
 
@@ -110,12 +116,12 @@ Shared core = `rattle_core/*.py` excluding `rattle_core/frontends/`.
 
 | Unit | Physical LOC | reuse% = 100 × shared / (shared + unit) |
 |---|---:|---:|
-| shared `rattle_core/` | 13936 | — |
-| Python frontend | 471 | 96.73% |
-| JS/TS frontend | 567 | 96.09% |
-| C-like frontend | 517 | 96.42% |
-| SQL subset frontend | 411 | 97.14% |
-| python+js+c | 1555 | **89.96% overall** |
+| shared `rattle_core/` | 14060 | — |
+| Python frontend | 474 | 96.74% |
+| JS/TS frontend | 569 | 96.11% |
+| C-like frontend | 517 | 96.45% |
+| SQL subset frontend | 411 | 97.16% |
+| python+js+c | 1560 | **90.01% overall** |
 
 Re-run `python3 scripts/demo_multilang.py` for the live table if files move.
 
@@ -126,7 +132,7 @@ Recorded by `rattle_core.frontends.native.tool_status` and the demo:
 | Tool | Present | Executed |
 |---|---|---|
 | `python3` | yes | yes (frontends, IR eval, tests, demo) |
-| `node` | yes (`/exec-daemon/node`) | yes (checked BigInt + wrapping `\|0` oracles) |
+| `node` | yes (`/exec-daemon/node`) | yes (plain Number CHECKED oracle, wrapping `\|0`, BigInt) |
 | `gcc` | yes (`/usr/bin/gcc`) | yes (checked i32 oracle) |
 | `rattle` | **no** | **not executed** |
 | `pyspark` | **no** | **not executed** |
