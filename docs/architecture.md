@@ -2,9 +2,11 @@
 
 ## Pipeline
 
-1. Spark analyzes a SQL query.
-2. The driver freezes a snapshot of the analyzed Catalyst tree, then extracts
-   a `rattle-spark-ir/1` projection or falls back to Spark.
+1. Spark analyzes and optimizes a SQL query.
+2. The driver freezes a snapshot of the optimized Catalyst tree
+   (`QueryExecution.optimizedPlan()`), then extracts a `rattle-spark-ir/1`
+   projection or falls back to Spark. Filter, Join, Sort, Limit, Range, and
+   other non-leaf operators in that plan still fail closed.
 3. An independent checker interprets the frozen Catalyst snapshot and the
    extracted IR on a bounded domain (NULL, signs, type bounds, and every
    compare threshold), comparing every output's name and value. This is a

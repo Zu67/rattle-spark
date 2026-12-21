@@ -1,5 +1,6 @@
-"""Frozen snapshot of an analyzed Catalyst expression tree.
+"""Frozen snapshot of an optimized Catalyst expression tree.
 
+Live Spark executes `QueryExecution.optimizedPlan()`, not `analyzed()`.
 The snapshot stores Spark class names (`GreaterThan`, `And`, `CaseWhen`, ...)
 and is independent of `rattle-spark-ir/1`. A checker interprets this tree
 with Spark 4.3 semantics and compares that interpretation to the extracted IR.
@@ -63,7 +64,7 @@ class CatalystField:
 
 @dataclass(frozen=True)
 class CatalystNode:
-    """One analyzed Catalyst expression, frozen without IR operator names."""
+    """One optimized Catalyst expression, frozen without IR operator names."""
 
     cls: str
     dtype: str
@@ -101,7 +102,7 @@ class CatalystNode:
 
 @dataclass(frozen=True)
 class CatalystSnapshot:
-    """Frozen analyzed projection, captured before IR extraction."""
+    """Frozen optimized projection, captured before IR extraction."""
 
     overflow: OverflowMode
     inputs: tuple[CatalystField, ...]
@@ -145,10 +146,12 @@ def spark_dtype_name(java_type: Any) -> str:
     return name
 
 
-# Analyzed leaf scan relations the extractor may project over. Range,
+# Optimized leaf scan relations the extractor may project over. Range,
 # OneRowRelation, and UnresolvedRelation are intentionally absent: Range is
 # not a table scan this pipeline can load, OneRowRelation is SELECT without
-# FROM, and analyzed() never yields UnresolvedRelation.
+# FROM, and optimizedPlan() never yields UnresolvedRelation. ConvertToLocalRelation
+# may replace Project(LocalRelation) with a *result* LocalRelation at the root;
+# freeze_plan still requires a Project root, so that collapse fails closed.
 LEAF_SCAN_RELATIONS = frozenset(
     {
         "LocalRelation",
@@ -176,14 +179,16 @@ def strip_aliases(node: Any) -> Any:
 
 
 def require_leaf_relation(child: Any) -> Any:
-    """Reject Project children that are not analyzed leaf scans.
+    """Reject Project children that are not optimized leaf scans.
 
-    Filter, Join, Sort, Limit, computed nested Project, and similar operators
-    must not be dropped: extracting only the outer projection would silently
-    compute over the wrong row set. Spark VALUES / temp-view analysis inserts
+    Filter, Join, Sort, Limit, computed nested Project, Range, and similar
+    operators must not be dropped: extracting only the outer projection would
+    silently compute over the wrong row set. The allowlist is the same for
+    analyzed and optimized trees. Spark VALUES / temp-view analysis inserts
     identity and CAST-attribute Projects under View; those passthrough
     wrappers are peeled so a real LocalRelation (or other allowlisted scan)
-    can be recognized without hiding a Filter.
+    can be recognized without hiding a Filter. Empty Projects (column pruning
+    that dropped every attribute) are not passthrough and fail closed.
 
     Schema is still taken from `child` itself. This function only checks that
     the descendant scan is a leaf.
@@ -235,9 +240,13 @@ def _is_passthrough_expr(expr: Any) -> bool:
     return cls == "AttributeReference"
 
 
+def optimized_plan(frame: Any) -> Any:
+    """Return the logical plan live Spark executes (`QueryExecution.optimizedPlan`)."""
+    return frame._jdf.queryExecution().optimizedPlan()
+
+
 def freeze_sql(spark: Any, sql: str, overflow: OverflowMode) -> CatalystSnapshot:
-    analyzed = spark.sql(sql)._jdf.queryExecution().analyzed()
-    snapshot = freeze_plan(analyzed, overflow)
+    snapshot = freeze_plan(optimized_plan(spark.sql(sql)), overflow)
     return CatalystSnapshot(
         overflow=snapshot.overflow,
         inputs=snapshot.inputs,
@@ -247,7 +256,7 @@ def freeze_sql(spark: Any, sql: str, overflow: OverflowMode) -> CatalystSnapshot
 
 
 def freeze_plan(plan: Any, overflow: OverflowMode) -> CatalystSnapshot:
-    """Walk the analyzed Catalyst plan and freeze class names, not IR operators."""
+    """Walk the optimized Catalyst plan and freeze class names, not IR operators."""
     node = strip_aliases(plan)
     if simple_name(node) != "Project":
         raise Unsupported(f"plan root is {simple_name(node)}, not Project")

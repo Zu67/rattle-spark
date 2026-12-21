@@ -19,7 +19,7 @@ The driver accepts a Spark SQL projection, extracts a typed IR, applies
 optimizer rewrites, and generates a specialized Rattle program. The example
 CASE query, NULL rows, and ANSI overflow failures ran through that path.
 
-Before extraction, the driver freezes the analyzed Catalyst tree as Spark
+Before extraction, the driver freezes the optimized Catalyst tree as Spark
 class names (`GreaterThan`, `And`, `CaseWhen`, ...). An independent
 interpreter of that snapshot is checked against the extracted IR on a
 bounded domain. The checker rejects the three known escape classes with
