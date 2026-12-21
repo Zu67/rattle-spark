@@ -8,10 +8,17 @@ the original pre-optimization root spec.
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
-from rattle_spark.compile import contract_bundle, run_theorem
+from rattle_spark.compile import (
+    CacheEntry,
+    _run_theorem_entry,
+    contract_bundle,
+    run_theorem,
+)
 from rattle_spark.helpers import (
     aligned_plans,
     all_expression_spec_names,
@@ -40,6 +47,39 @@ def _theorem_ready() -> bool:
     homes = [Path(env)] if env else []
     homes.append(Path.home() / ".rattle")
     return any((home / "bin" / "rattle-run").is_file() for home in homes)
+
+
+_ELABORATION_MARKERS = (
+    "has no field",
+    "no field",
+    "projects from",
+    "syntax",
+    "parse",
+    "elaborat",
+    "not in scope",
+    "expected",
+    "unknown",
+    "unbound",
+)
+_FUNCTIONAL_MARKERS = (
+    "FAIL_THEOREM",
+    "grind` found no proof",
+    "grind_qf` finds no proof",
+    "has goals that its tactic doesn't prove",
+)
+
+
+def mutation_killed(
+    orig_ok: bool, orig_log: str, mut_ok: bool, mut_log: str
+) -> bool:
+    """A kill needs the original proved and the mutant failing a functional
+    proof obligation. Parse/elaboration failures never count as kills."""
+    if not orig_ok or mut_ok:
+        return False
+    lowered = mut_log.lower()
+    if any(marker in lowered for marker in _ELABORATION_MARKERS):
+        return False
+    return any(marker in mut_log for marker in _FUNCTIONAL_MARKERS)
 
 
 class F036OriginBindingTests(unittest.TestCase):
@@ -117,26 +157,90 @@ class F036OriginBindingTests(unittest.TestCase):
             aligned_plans(post.outputs[0][1], pre.outputs[0][1])
         self.assertIn("F-025: helper roots", str(ctx.exception))
 
+    def _prove_in_fresh_dir(self, post, pre, source_text, specs_text=None):
+        """Prove source_text in its own work dir; return (ok, log, dir)."""
+        work = Path(tempfile.mkdtemp(prefix="f036-mutation-"))
+        self.addCleanup(shutil.rmtree, work, True)
+        ok, log, _seconds = run_theorem(
+            post, source_text=source_text, work=work, spec_project=pre
+        )
+        entry_dir = next(p for p in work.iterdir() if p.is_dir())
+        if specs_text is not None:
+            (entry_dir / "specs" / "Lib.antt").write_text(specs_text)
+            ok, log, _seconds = _run_theorem_entry(
+                CacheEntry(key=entry_dir.name, directory=entry_dir)
+            )
+        return ok, log, entry_dir
+
     def test_unsound_helper_mutation_rejected_when_rattle_available(self):
         if not _theorem_ready():
             self.skipTest("Rattle toolchain is not ready")
         pre = add_chain_with_constant_fold(12)
         post = optimize(pre).project
         source, specs, _proofs, _inv = contract_bundle(post, spec_project=pre)
+
+        # 1. The unmodified 12-term fold must prove.
+        ok, log, orig_dir = self._prove_in_fresh_dir(post, pre, source)
+        self.assertTrue(ok, log[-2000:])
+
+        # 2. Mutate only the helper body, in a separate work dir, with
+        # byte-identical specs and proofs.
         mutated = _mutate_first_helper(source)
         self.assertNotEqual(source, mutated)
         self.assertIn("Ok((false, 0i32))", mutated)
         self.assertIn("pos 1", specs)
-        ok, log, _seconds = run_theorem(
-            post, source_text=mutated, spec_project=pre
-        )
+        mut_ok, mut_log, mut_dir = self._prove_in_fresh_dir(post, pre, mutated)
+        self.assertNotEqual(orig_dir, mut_dir)
+        for rel in ("specs/Lib.antt", "proofs/Lib.antt", "proofs/Invariants.antt"):
+            self.assertEqual(
+                (orig_dir / rel).read_bytes(),
+                (mut_dir / rel).read_bytes(),
+                rel,
+            )
+        orig_lines = (orig_dir / "src" / "main.rt").read_text().splitlines()
+        mut_lines = (mut_dir / "src" / "main.rt").read_text().splitlines()
+        self.assertEqual(len(orig_lines), len(mut_lines))
+        changed = [(a, b) for a, b in zip(orig_lines, mut_lines) if a != b]
+        self.assertTrue(changed)
+        for _a, b in changed:
+            self.assertIn("Ok((false, 0i32))", b)
+
+        # 3. A kill needs the original to pass and the mutant to fail a
+        # functional proof obligation, never a parse/elaboration error.
+        self.assertFalse(mut_ok, mut_log[-2000:])
+        self.assertTrue(mutation_killed(ok, log, mut_ok, mut_log), mut_log[-2000:])
+
+    def test_kill_check_rejects_missing_contract_field_in_both(self):
+        """Negative control (a): an elaboration error is not a kill."""
+        if not _theorem_ready():
+            self.skipTest("Rattle toolchain is not ready")
+        pre = add_chain_with_constant_fold(12)
+        post = optimize(pre).project
+        source, specs, _proofs, _inv = contract_bundle(post, spec_project=pre)
+        mutated = _mutate_first_helper(source)
+        needle = "((e0_over in_0_null"
+        self.assertIn(needle, specs)
+        broken = specs.replace(needle, "((e0_over.missing_field in_0_null", 1)
+        ok, log, _d = self._prove_in_fresh_dir(post, pre, source, broken)
+        mut_ok, mut_log, _d2 = self._prove_in_fresh_dir(post, pre, mutated, broken)
         self.assertFalse(ok, log[-2000:])
-        self.assertTrue(
-            "FAIL_THEOREM" in log
-            or "grind found no proof" in log
-            or "found 1 error" in log,
-            log[-2000:],
-        )
+        self.assertFalse(mut_ok, mut_log[-2000:])
+        self.assertFalse(mutation_killed(ok, log, mut_ok, mut_log))
+        # Even if the original had passed, an elaboration failure is not a kill.
+        self.assertFalse(mutation_killed(True, "", mut_ok, mut_log))
+
+    def test_kill_check_rejects_unchanged_mutant(self):
+        """Negative control (b): an unchanged mutant is not a kill."""
+        if not _theorem_ready():
+            self.skipTest("Rattle toolchain is not ready")
+        pre = add_chain_with_constant_fold(12)
+        post = optimize(pre).project
+        source, _specs, _proofs, _inv = contract_bundle(post, spec_project=pre)
+        ok, log, _d = self._prove_in_fresh_dir(post, pre, source)
+        same_ok, same_log, _d2 = self._prove_in_fresh_dir(post, pre, source)
+        self.assertTrue(ok, log[-2000:])
+        self.assertTrue(same_ok, same_log[-2000:])
+        self.assertFalse(mutation_killed(ok, log, same_ok, same_log))
 
 
 class F036EvalTests(unittest.TestCase):

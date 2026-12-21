@@ -120,13 +120,171 @@ def column_spec_imports(project: Project) -> str:
     return ", ".join(parts)
 
 
-def loop_goal_imports(variant: KernelVariant) -> str:
+def _reject_goal_names(project: Project) -> list[str]:
+    """Early-return goals of run_batch (each returns Err(4) on malformed input)."""
+    n = len(project.inputs)
+    names = ["blen-lt12", "magic_3-ne49", f"ncols-ne{n}", "not-blen"]
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        names.append(f"{ident}_tag-ne{TYPE_CODE_FOR[field.dtype]}")
+        names.append(f"{ident}_end-blen")
+        if index < n - 1:
+            names.append(f"not-{ident}_end-blen")
+    return [f"run_batch-returns-then-{name}" for name in names]
+
+
+_REJECT_TRIPLE = """  let notformed : well_formed known.args.bytes.now ≡ false =
+    grind only (bad) in
+  ( (λ _. refl)
+  , (λ wf _. absurd (grind only (notformed, wf)))
+  , (λ wf _. absurd (grind only (notformed, wf)))
+  )
+"""
+
+_REJECT_COUNTED = """  let counted : known.nrows.result ≡ nrows_of known.args.bytes.now =
+    grind_qf only (known.nrows.is, known.read_u32.ensures.value) in
+"""
+
+
+def _reject_head(goal: str) -> str:
+    return (
+        f"pub {goal} {{𝓁}} : {goal}-goal {{𝓁}}\n"
+        "unfolding batch_agrees well_formed\n"
+        f"{goal} known =\n"
+    )
+
+
+def _reject_header(goal: str, hyps: str) -> str:
+    return (
+        _reject_head(goal)
+        + "  let bad : header_ok known.args.bytes.now ≡ false =\n"
+        + "    unfold header_ok in\n"
+        + f"    grind only ({hyps}) in\n"
+        + _REJECT_TRIPLE
+    )
+
+
+def _reject_column(
+    project: Project, goal: str, index: int, hyps: list[str], bound_upto: int
+) -> str:
+    """bound_upto is the last column whose offset lets are in scope."""
+    offsets: list[str] = []
+    for j in range(bound_upto + 1):
+        pj = col_ident(j)
+        offsets.extend(
+            [f"known.{pj}_valid.is", f"known.{pj}_vals.is", f"known.{pj}_end.is"]
+        )
+    all_hyps = ", ".join(
+        [*hyps, *offsets, "known.vlen.is", "counted", "known.len-blen.ensures.value"]
+    )
+    return (
+        _reject_head(goal)
+        + _REJECT_COUNTED
+        + f"  let bad : c{index}_ok known.args.bytes.now ≡ false =\n"
+        + f"    unfold c{index}_ok byte_at in\n"
+        + f"    grind only ({all_hyps}) in\n"
+        + _REJECT_TRIPLE
+    )
+
+
+def _reject_magic() -> str:
+    def leaf(indent: str, fact: str, i: int) -> str:
+        return (
+            f"{indent}let bad : header_ok known.args.bytes.now ≡ false =\n"
+            f"{indent}  unfold header_ok in\n"
+            f"{indent}  grind only ({fact}, known.read_byte-magic_{i}.ensures.value) in\n"
+            + "".join(indent + line[2:] + "\n" for line in _REJECT_TRIPLE.splitlines())
+        )
+
+    goal = "run_batch-returns-then-magic_3-ne49"
+    return (
+        _reject_head(goal)
+        + "  elim known.after-if-magic_0-ne82-2.branch [\n"
+        + "    inl w2 ↦ elim w2.after-if-magic_0-ne82-3.branch [\n"
+        + "      inl w3 ↦ elim w3.after-if-magic_0-ne82-4.branch [\n"
+        + "      inl w4 ↦\n"
+        + leaf("      ", "w4.if-magic_0-ne82.is", 0)
+        + "    | inr w4 ↦\n"
+        + leaf("      ", "w4.if-magic_1-ne83.is", 1)
+        + "    ]\n"
+        + "  | inr w3 ↦\n"
+        + leaf("    ", "w3.if-magic_2-ne75.is", 2)
+        + "  ]\n"
+        + "  | inr w2 ↦\n"
+        + leaf("    ", "w2.if-magic_3-ne49.is", 3)
+        + "  ]\n"
+    )
+
+
+def _reject_proofs(project: Project) -> str:
+    """Prove every early return Err(4) of run_batch shows well_formed false."""
+    n = len(project.inputs)
+    out = [
+        _reject_header(
+            "run_batch-returns-then-blen-lt12",
+            "known.if-blen-lt12.is, known.len-blen.ensures.value",
+        ),
+        _reject_magic(),
+        _reject_header(
+            f"run_batch-returns-then-ncols-ne{n}",
+            f"known.if-ncols-ne{n}.is, known.ncols.is, known.read_u32-2.ensures.value",
+        ),
+        _reject_column(
+            project,
+            "run_batch-returns-then-not-blen",
+            0,
+            ["known.if-not-blen.is"],
+            -1,
+        ),
+    ]
+    for index, field in enumerate(project.inputs):
+        ident = col_ident(index)
+        code = TYPE_CODE_FOR[field.dtype]
+        out.append(
+            _reject_column(
+                project,
+                f"run_batch-returns-then-{ident}_tag-ne{code}",
+                index,
+                [
+                    f"known.if-{ident}_tag-ne{code}.is",
+                    f"known.read_byte-{ident}_tag.ensures.value",
+                ],
+                index - 1,
+            )
+        )
+        out.append(
+            _reject_column(
+                project,
+                f"run_batch-returns-then-{ident}_end-blen",
+                index,
+                [f"known.if-{ident}_end-blen.is"],
+                index,
+            )
+        )
+        if index < n - 1:
+            out.append(
+                _reject_column(
+                    project,
+                    f"run_batch-returns-then-not-{ident}_end-blen",
+                    index + 1,
+                    [f"known.if-not-{ident}_end-blen.is"],
+                    index,
+                )
+            )
+    return "\n".join(out)
+
+
+def loop_goal_imports(
+    variant: KernelVariant, project: Project | None = None
+) -> str:
     names = [
         "run_batch-loop-row-init-goal",
         "run_batch-loop-row-preserved-goal",
         "run_batch-returns-goal",
         "run_batch-returns-in-Err-goal",
     ]
+    if not variant.chunked and not variant.unroll and project is not None:
+        names.extend(f"{goal}-goal" for goal in _reject_goal_names(project))
     if variant.chunked:
         names[0:0] = [
             "run_batch-loop-chunk-init-goal",
@@ -138,6 +296,8 @@ def loop_goal_imports(variant: KernelVariant) -> str:
                     "run_batch-returns-then-out_ovf-ne0-goal",
                 ]
             )
+            if project is not None:
+                names.extend(f"{goal}-goal" for goal in _reject_goal_names(project))
         else:
             names.extend(
                 [
@@ -152,6 +312,8 @@ def loop_goal_imports(variant: KernelVariant) -> str:
                     f"run_batch-{SPARSE_INNER}-init-goal",
                     f"run_batch-{SPARSE_INNER}-preserved-goal",
                 ]
+            if project is not None:
+                names.extend(f"{goal}-goal" for goal in _reject_goal_names(project))
     return ", ".join(names)
 
 
@@ -226,6 +388,7 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
     sparse: _Loop | None = None
     if variant.simd:
         parts.append(_chunk_lemmas())
+        parts.append(_bool_pack_lemmas(project))
         parts.append(_chunk_init(project, out.width))
         row_loop = _Loop(
             name="loop-row",
@@ -265,6 +428,7 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
             )
         )
         parts.append(_returns(row_loop, out.width, chunked=True))
+        parts.append(_reject_proofs(project))
         return "\n".join(parts)
     if variant.chunked:
         parts.append(_chunk_lemmas())
@@ -355,6 +519,8 @@ def generate_loop_proofs(project: Project, variant: KernelVariant) -> str:
     parts.append(_row_preserved(project, out, row_loop))
     parts.append(_returns_in_err(project, variant, dense, sparse, row_loop))
     parts.append(_returns(row_loop, out.width, chunked=variant.chunked))
+    if not variant.unroll:
+        parts.append(_reject_proofs(project))
     return "\n".join(parts)
 
 
@@ -395,6 +561,135 @@ ones-bit (suc (suc (suc (suc (suc (suc (suc zero))))))) bound = refl
 ones-bit (suc (suc (suc (suc (suc (suc (suc (suc k)))))))) bound = grind
 
 """
+
+
+def _bool_pack_lemmas(project: Project) -> str:
+    """F-078: bit k of a BOOL column's packed tile byte is that lane's value.
+
+    in_N_bits is the bit_or of (if in_N_bj { 2^j } else { 0 }); each
+    bit-digit-j reads one such digit and bit-pack8 reads digit k < 8.
+    """
+    if not any(field.dtype is DataType.BOOL for field in project.inputs):
+        return ""
+    out = [
+        "\npub bit-digit-0 : (b : Bool) (i : ℕ) → test_bit (cond b 1 0) i ≡ (b && eqb i 0)",
+        "bit-digit-0 true i = one-test_bit i",
+        "bit-digit-0 false i = zero-test_bit i",
+        "",
+    ]
+    for p in range(1, 8):
+        out += [
+            f"pub bit-digit-{p} : (b : Bool) (i : ℕ) → test_bit (cond b {2 ** p} 0) i ≡ (b && eqb i {p})",
+            f"bit-digit-{p} true i = test_bit-two-pow {p} i",
+            f"bit-digit-{p} false i = zero-test_bit i",
+            "",
+        ]
+    out += [
+        "pub bit-pack8 :",
+        "    (d0 d1 d2 d3 d4 d5 d6 d7 : ℕ) (b0 b1 b2 b3 b4 b5 b6 b7 : Bool)",
+        "    → d0 ≡ cond b0 1 0 → d1 ≡ cond b1 2 0 → d2 ≡ cond b2 4 0 → d3 ≡ cond b3 8 0",
+        "    → d4 ≡ cond b4 16 0 → d5 ≡ cond b5 32 0 → d6 ≡ cond b6 64 0 → d7 ≡ cond b7 128 0",
+        "    → (k : ℕ) → k < 8",
+        "    → test_bit (bit_or (bit_or (bit_or (bit_or (bit_or (bit_or (bit_or d0 d1) d2) d3) d4) d5) d6) d7) k",
+        "      ≡ cond (eqb k 0) b0 (cond (eqb k 1) b1 (cond (eqb k 2) b2 (cond (eqb k 3) b3",
+        "        (cond (eqb k 4) b4 (cond (eqb k 5) b5 (cond (eqb k 6) b6 b7))))))",
+    ]
+    args = "d0 d1 d2 d3 d4 d5 d6 d7 b0 b1 b2 b3 b4 b5 b6 b7 e0 e1 e2 e3 e4 e5 e6 e7"
+    tactic = "simp (" + ", ".join(["test_bit-bit_or"] + [f"bit-digit-{p}" for p in range(8)]) + ") grind"
+    rewrite = "rw (e0, e1, e2, e3, e4, e5, e6, e7)"
+    out.append(f"bit-pack8 {args} zero hk = {rewrite} ({tactic})")
+    for i in range(1, 8):
+        pat = "suc (" * (i - 1) + "suc zero" + ")" * (i - 1)
+        out.append(f"bit-pack8 {args} ({pat}) hk = {rewrite} ({tactic})")
+    out.append(
+        f"bit-pack8 {args} (suc (suc (suc (suc (suc (suc (suc (suc k)))))))) hk ="
+        " absurd (grind only (hk))"
+    )
+    return "\n".join(out) + "\n"
+
+
+_BOOL_POW = (1, 2, 4, 8, 16, 32, 64, 128)
+
+
+def _bool_digit_lets(project: Project, indent: str) -> str:
+    """Each packed BOOL digit is cond loaded (2^j) 0 (F-078)."""
+    lines: list[str] = []
+    for index, field in enumerate(project.inputs):
+        if field.dtype is not DataType.BOOL:
+            continue
+        name = col_ident(index)
+        for j, power in enumerate(_BOOL_POW):
+            lines.append(
+                f"{indent}let {name}_d{j} : known.if-{name}_b{j}.value ≡"
+                f" cond known.load_bool-{name}_b{j}.result {power} 0 =\n"
+                f"{indent}  elim known.if-{name}_b{j}.branch [\n"
+                f"{indent}    inl hb ↦ grind only (hb.value-is, hb.if-{name}_b{j}.is) |\n"
+                f"{indent}    inr hb ↦ grind only (hb.value-is, hb.if-{name}_b{j}.is)\n"
+                f"{indent}  ] in"
+            )
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _bool_pack_app(name: str, k: str, hk: str) -> str:
+    digits = " ".join(f"known.if-{name}_b{j}.value" for j in range(8))
+    loads = " ".join(f"known.load_bool-{name}_b{j}.result" for j in range(8))
+    facts = " ".join(f"{name}_d{j}" for j in range(8))
+    return f"bit-pack8 {digits} {loads} {facts} {k} {hk}"
+
+
+def _bool_val_const(
+    project: Project, index: int, lane: int, tag: str, hk: str, indent: str
+) -> str:
+    """tile_bit in_N_bits lane = cN_val row_lane at a constant lane."""
+    name = col_ident(index)
+    lhs = f"tile_bit known.{name}_bits.result {lane}"
+    rhs = f"c{index}_val known.args.bytes.now row_{tag}"
+    load = f"known.load_bool-{name}_b{lane}.ensures.value"
+    tail = f"{name}_place, counted, quot_{tag}, rem_{tag}, chunk_lt, nchunks_is, {hk}"
+    return (
+        f"{indent}let {name}_val_{tag} : {lhs} ≡ {rhs} =\n"
+        f"{indent}  rw (known.{name}_bits.is) (\n"
+        f"{indent}  {_bool_pack_app(name, str(lane), hk)}\n"
+        f"{indent}  ∙ grind only ({load}, {tail})) in"
+    )
+
+
+def _bool_val_var(
+    project: Project, index: int, k: str, hk: str, indent: str
+) -> str:
+    """Same at a variable lane k < 8, by by_lane8 over the eight lanes."""
+    name = col_ident(index)
+    inner = indent + "    "
+    lines = [
+        f"{indent}let {name}_val_k : tile_bit known.{name}_bits.result {k} ≡"
+        f" c{index}_val known.args.bytes.now row_k =",
+    ]
+    cases = []
+    for lane in range(8):
+        lhk = f"lane{lane}_lt"
+        load = f"known.load_bool-{name}_b{lane}.ensures.value"
+        lines += [
+            f"{inner}let {name}_q{lane} : (8 * known.loop-chunk.chunk + {lane}) / 8"
+            f" ≡ known.loop-chunk.chunk = chunk-quot known.loop-chunk.chunk {lane} {lhk} in",
+            f"{inner}let {name}_r{lane} : (8 * known.loop-chunk.chunk + {lane}) % 8"
+            f" ≡ {lane} = chunk-rem known.loop-chunk.chunk {lane} {lhk} in",
+            f"{inner}let {name}_p{lane} : tile_bit known.{name}_bits.result {lane} ≡"
+            f" c{index}_val known.args.bytes.now (8 * known.loop-chunk.chunk + {lane}) =",
+            f"{inner}  rw (known.{name}_bits.is) (",
+            f"{inner}  {_bool_pack_app(name, str(lane), lhk)}",
+            f"{inner}  ∙ grind only ({load}, {name}_place, counted, {name}_q{lane},"
+            f" {name}_r{lane}, chunk_lt, nchunks_is, {lhk})) in",
+        ]
+        cases.append(f"{name}_p{lane}")
+    pred = (
+        f"λ n. tile_bit known.{name}_bits.result n ≡"
+        f" c{index}_val known.args.bytes.now (8 * known.loop-chunk.chunk + n)"
+    )
+    lines.append(
+        f"{inner}by_lane8 {{P = {pred}}} {' '.join(cases)} {k} {hk}"
+    )
+    lines[-1] += " in"
+    return "\n".join(lines)
 
 
 def _place_lemmas(project: Project) -> str:
@@ -519,12 +814,7 @@ def _simd_null_at(
             f"{pad}  grind only ({name}_bit_{tag}) in"
         )
         if field.dtype is DataType.BOOL:
-            lines.append(
-                f"{pad}let {name}_val_{tag} : tile_bit known.{name}_bits.result {k} ≡"
-                f" c{index}_val known.args.bytes.now row_{tag} =\n"
-                f"{pad}  grind only ({name}_null_{tag}, {_simd_load_hyps(project)},"
-                f" {name}_place, counted, quot_{tag}, rem_{tag}, chunk_lt, nchunks_is, {hk}) in"
-            )
+            lines.append(_bool_val_const(project, index, int(k), tag, hk, pad))
     return "\n".join(lines) + "\n"
 
 
@@ -562,12 +852,7 @@ def _simd_lane_glue(
             f"        grind only ({name}_bit) in"
         )
         if field.dtype is DataType.BOOL:
-            lines.append(
-                f"      let {name}_val_k : tile_bit known.{name}_bits.result {k} ≡"
-                f" c{index}_val known.args.bytes.now row_k =\n"
-                f"        grind only ({name}_null_k, {_simd_load_hyps(project)},"
-                f" {name}_place, counted, quot_k, rem_k, chunk_lt, nchunks_is, {hk}) in"
-            )
+            lines.append(_bool_val_var(project, index, k, hk, "      "))
         else:
             built = _simd_built_tile(field, name)
             comps = " ".join(
@@ -1117,16 +1402,14 @@ def _and_true_lets(parts: list[tuple[str, str]], name: str, indent: str = "  ") 
 
 def _type_code_if_hyp(fields, index: int) -> str:
     code = TYPE_CODE_FOR[fields[index].dtype]
-    prior = sum(1 for field in fields[:index] if TYPE_CODE_FOR[field.dtype] == code)
     # Crate drops the `u8` suffix and the hyphen after `ne`: `if-read_byte-ne1`.
-    base = f"known.if-read_byte-ne{code}"
-    return base if prior == 0 else f"{base}-{prior + 1}"
+    base = f"known.if-{col_ident(index)}_tag-ne{code}"
+    return base
 
 
 def _col_ok_hyps(project: Project, index: int) -> str:
     ident = col_ident(index)
-    rb_n = 5 + index
-    rb = "known.read_byte" if rb_n == 1 else f"known.read_byte-{rb_n}"
+    rb = f"known.read_byte-{ident}_tag"
     hyps = [
         f"known.{ident}_valid.is",
         f"known.{ident}_vals.is",
@@ -1134,15 +1417,22 @@ def _col_ok_hyps(project: Project, index: int) -> str:
         "known.vlen.is",
         "counted",
         f"{rb}.ensures.value",
-        f"known.if-{ident}_end-len.is",
+        f"known.if-{ident}_end-blen.is",
         f"{_type_code_if_hyp(project.inputs, index)}.is",
     ]
+    hyps.append("known.len-blen.ensures.value")
+    hyps.append("known.nrows.is")
+    hyps.append("known.read_u32.ensures.value")
     if index == 0:
-        hyps.append("known.if-not-len.is")
+        hyps.append("known.if-not-blen.is")
     else:
         prev = col_ident(index - 1)
-        hyps.append(f"known.{prev}_end.is")
-        hyps.append(f"known.if-not-{prev}_end-len.is")
+        hyps.append(f"known.if-not-{prev}_end-blen.is")
+        for j in range(index):
+            pj = col_ident(j)
+            hyps.append(f"known.{pj}_valid.is")
+            hyps.append(f"known.{pj}_vals.is")
+            hyps.append(f"known.{pj}_end.is")
     return ", ".join(hyps)
 
 
@@ -1151,7 +1441,7 @@ def _formed_init_lets(project: Project, indent: str = "  ") -> str:
     n = len(project.inputs)
     hdr_hyps = ", ".join(
         [
-            "known.if-len-lt12.is",
+            "known.if-blen-lt12.is",
             "known.read_byte.ensures.value",
             "known.read_byte-2.ensures.value",
             "known.read_byte-3.ensures.value",
@@ -1170,7 +1460,7 @@ def _formed_init_lets(project: Project, indent: str = "  ") -> str:
     lines = [
         f"{indent}let hdr_ok : header_ok known.args.bytes.now ≡ true =",
         f"{indent}  unfold header_ok in",
-        f"{indent}  grind_qf only ({hdr_hyps}) in",
+        f"{indent}  grind only (known.if-magic_0-ne82.is, known.if-magic_1-ne83.is, known.if-magic_2-ne75.is, known.if-magic_3-ne49.is, known.read_byte-magic_0.ensures.value, known.read_byte-magic_1.ensures.value, known.read_byte-magic_2.ensures.value, known.read_byte-magic_3.ensures.value, known.if-blen-lt12.is, known.len-blen.ensures.value, known.ncols.is, known.read_u32-2.ensures.value, known.if-ncols-ne{n}.is) in",
     ]
     parts: list[tuple[str, str]] = [("header_ok known.args.bytes.now", "hdr_ok")]
     for index in range(n):
@@ -1178,8 +1468,7 @@ def _formed_init_lets(project: Project, indent: str = "  ") -> str:
         lines.append(
             f"{indent}let {hyp} : c{index}_ok known.args.bytes.now ≡ true ="
         )
-        lines.append(f"{indent}  unfold c{index}_ok in")
-        lines.append(f"{indent}  grind_qf only ({_col_ok_hyps(project, index)}) in")
+        lines.append(f"{indent}  unfold c{index}_ok byte_at in\n{indent}  grind only ({_col_ok_hyps(project, index)}, known.len-blen.ensures.value) in")
         parts.append((f"c{index}_ok known.args.bytes.now", hyp))
     lines.append(_and_true_lets(parts, "formed", indent).rstrip("\n"))
     return "\n".join(lines) + "\n"
@@ -1862,7 +2151,7 @@ run_batch-loop-chunk-preserved known =
   let written_bits : take (vlen known.nrows.result) (drop 13 known.borrow-as_mut_slice-2.new)
       ≡ set (validity_upto known.args.bytes.now (8 * known.loop-chunk.chunk)) known.loop-chunk.chunk known.eval_tile8-out_valid.result.0 =
     grind only (moved, prev) in
-{lane_facts}  let valid_bits : (k : ℕ) → k < 8 →
+{_bool_digit_lets(project, '  ')}{lane_facts}  let valid_bits : (k : ℕ) → k < 8 →
       test_bit known.eval_tile8-out_valid.result.0 k
         ≡ cond (row_null known.args.bytes.now (8 * known.loop-chunk.chunk + k)) false true =
     by_lane8 {{P = λ n. test_bit known.eval_tile8-out_valid.result.0 n
@@ -2032,7 +2321,7 @@ run_batch-loop-i-preserved known =
   let ovf0 : {_simd_ovf_result(out)} ≡ 0 =
     grind only (known.if-out_ovf-ne0.is) in
   let post = known.eval_tile8-out_valid.ensures.value known.loop-i.i i_lt in
-{glue}  let payload : row_bytes known.args.bytes.now known.row.result ≡ {stored_term} =
+{_bool_digit_lets(project, '      ')}{glue}  let payload : row_bytes known.args.bytes.now known.row.result ≡ {stored_term} =
     elim post [
       inl hit ↦ absurd (grind only (hit.0, ovf0, zero-test_bit known.loop-i.i))
     | inr miss ↦ grind only (
@@ -2171,7 +2460,7 @@ run_batch-returns-then-out_ovf-ne0 known =
         grind only (counted, chunk_lt, nchunks_is, hk, mul8-lt known.loop-chunk.chunk k known.nrows.result) in
       let not_row : ¬ row_over known.args.bytes.now row =
         quiet row below in
-{glue}      elim post [
+{_bool_digit_lets(project, '      ')}{glue}      elim post [
         inl hit ↦ absurd (not_row (
           simd_row_over known.args.bytes.now row
             {" ".join(_simd_lane_tile_args(project, "k"))} hit.1 {" ".join(_simd_k_glue_eqs(project))}))

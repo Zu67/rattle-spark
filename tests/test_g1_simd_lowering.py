@@ -696,7 +696,7 @@ class SimdVerdictTests(unittest.TestCase):
                 r"<[^>]*eval_tile8[\s\S]{0,4000}core::panicking::abort",
             )
             present = [m for m in SIMD_MNEMONICS if re.search(rf"\b{m}\b", dump)]
-            calls = re.findall(r"callq?\s+\S*(v_add|v_sub|v_mul|v_cmp|v_select|v_kleene)", dump)
+            calls = re.findall(r"callq?\s+(?:[0-9a-f]+\s+)?<?\S*(v_add|v_sub|v_mul|v_cmp|v_select|v_kleene)", dump)
             self.assertTrue(
                 present or calls,
                 f"run_batch (or inlined eval_tile8) must call SIMD primitives for {pre.canonical()[:80]}",

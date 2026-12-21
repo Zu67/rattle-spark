@@ -841,16 +841,17 @@ def _harness(
         ident = col_ident(index)
         width = {DataType.BOOL: 1, DataType.INT32: 4, DataType.INT64: 8}[field.dtype]
         parse_columns.append(
-            f"""    if !({at_expr} < bytes.len()) {{
+            f"""    if !({at_expr} < blen) {{
         return Err(4);
     }}
-    if read_byte(bytes, {at_expr}) != {_type_code(field.dtype)}u8 {{
+    let {ident}_tag = read_byte(bytes, {at_expr});
+    if {ident}_tag != {_type_code(field.dtype)}u8 {{
         return Err(4);
     }}
     let {ident}_valid = {at_expr} + 1;
     let {ident}_vals = {ident}_valid + vlen;
     let {ident}_end = {ident}_vals + nrows * {width};
-    if {ident}_end > bytes.len() {{
+    if {ident}_end > blen {{
         return Err(4);
     }}"""
         )
@@ -1014,13 +1015,19 @@ fn overflow_bytes() -> Vec<u8>
     err
 }}
 
+#[inline(never)]
 fn run_batch(bytes: &[u8]) -> Result<Vec<u8>, u8>
     ensures {{ specs.batch_agrees result bytes.now }}
 {{
-    if bytes.len() < 12 {{
+    let blen = bytes.len();
+    if blen < 12 {{
         return Err(4);
     }}
-    if read_byte(bytes, 0) != b'R' || read_byte(bytes, 1) != b'S' || read_byte(bytes, 2) != b'K' || read_byte(bytes, 3) != b'1' {{
+    let magic_0 = read_byte(bytes, 0);
+    let magic_1 = read_byte(bytes, 1);
+    let magic_2 = read_byte(bytes, 2);
+    let magic_3 = read_byte(bytes, 3);
+    if magic_0 != b'R' || magic_1 != b'S' || magic_2 != b'K' || magic_3 != b'1' {{
         return Err(4);
     }}
     let nrows = read_u32(bytes, 4) as usize;

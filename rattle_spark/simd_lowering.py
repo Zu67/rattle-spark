@@ -681,6 +681,10 @@ def _lt256_prf(term: str) -> str:
     known = re.fullmatch(r"known\.([A-Za-z0-9_./-]+)\.result", t)
     if known:
         return f"known.{known.group(1)}.range"
+    proj = re.fullmatch(r"known\.([A-Za-z0-9_./-]+)\.result\.([01])", t)
+    if proj:
+        # Tuple-valued SIMD calls (kleene and/or) carry per-field ranges.
+        return f"known.{proj.group(1)}.range-field-{proj.group(2)}"
     if t.startswith("bit_and "):
         args = _split_antt_args(t[len("bit_and "):])
         if len(args) >= 2:
@@ -697,9 +701,10 @@ def _lt256_prf(term: str) -> str:
         inner = t[len("255 - "):].strip()
         return f"(sub255_lt256 {inner} {_lt256_prf(inner)})"
     if t.startswith("known.args."):
-        # u8 arguments are ℕ; the `< 256` witness lives on `known.ranges.args`.
+        # u8 arguments are ℕ; the `< 256` witness is the `known.ranges` field
+        # named after the argument (`known.ranges.in_0_valid`).
         name = t[len("known.args."):].split(".", 1)[0]
-        return f"known.ranges.args.{name}"
+        return f"known.ranges.{name}"
     if t.startswith("known."):
         return f"{t}.range"
     return "lt256_255"
@@ -921,8 +926,8 @@ def _quiet_zero_facts(step: NodeStep) -> str:
     for name in step.lets:
         if name.endswith(("_ovf", "_take", "_govf", "_ext04")):
             names.append(f"known.{name}.is")
-    for child in step.child_idents:
-        names.append(f"n{_node_idx(child)}_ovf")
+    # Do not list n{child}_ovf here: these facts are used inside
+    # elim n{child}_ovf, where the matched variable may not be named.
     return ", ".join(names)
 
 
@@ -1922,6 +1927,37 @@ def _arith_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
     lit8_part = ", ".join(_lit8_apps(step))
     lit8_part = f", {lit8_part}" if lit8_part else ""
     unfold = _unfold_local(unfold_posts)
+    fits_lets = ""
+    close_tactic = (
+        f"rw (sym (tile_lane_z _ k)) (grind only (\n"
+        f"          lv, rv, nsk, nrn, hvL, hvR, tile_lane_z _ k"
+        f"{lit8_part}{width_part}{post_part}))"
+    )
+    expr = step.expr
+    if (
+        isinstance(expr, Arith)
+        and expr.overflow is not OverflowMode.LEGACY
+        and expr.dtype in (DataType.INT32, DataType.INT64)
+    ):
+        bits = 32 if expr.dtype is DataType.INT32 else 64
+        op_sym = {"add": "+ℤ", "sub": "-ℤ", "mul": "*ℤ"}.get(expr.op)
+        if op_sym is not None:
+            lc, rc = step.child_idents[:2]
+            sum_tm = f"(({lc}_val {args}) {op_sym} ({rc}_val {args}))"
+            fits_lets = (
+                f"let fitsok : Fits {bits} {sum_tm} =\n"
+                f"          elim (bool_dec (fits_i{bits} {sum_tm})) [\n"
+                f"            inl fy ↦ fits{bits}_of_true {sum_tm} fy\n"
+                f"          | inr fn ↦ absurd (nover (inr (nsk, inr (nrn, fits{bits}_of_false {sum_tm} fn))))\n"
+                f"          ] in\n"
+                f"        let wf = wrapped_fits{bits} {sum_tm} fitsok in\n"
+                f"        "
+            )
+            close_tactic = (
+                f"rw (sym (tile_lane_z _ k)) (grind only (\n"
+                f"          lv, rv, nsk, nrn, hvL, hvR, tile_lane_z _ k"
+                f"{lit8_part}, wf{post_part}))"
+            )
     return (
         f"λ nover hvalid.\n"
         f"        {unfold}"
@@ -1945,9 +1981,8 @@ def _arith_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         f"        let lv = {l_val} in\n"
         f"        let rv = {r_val} in\n"
         f"        unfold {step.ident}_val in\n"
-        f"        rw (sym (tile_lane_z _ k)) (grind_qf only (\n"
-        f"          lv, rv, nsk, nrn, hvL, hvR, tile_lane_z _ k"
-        f"{lit8_part}{width_part}{post_part}))"
+        f"        {fits_lets}"
+        f"{close_tactic}"
     )
 
 
@@ -2001,6 +2036,17 @@ def _compare_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
         if name.endswith(("_lt", "_eq", "_gt"))
     ]
     or_is = ", ".join(f"known.{name}.is" for name in or_lets)
+    neq_lets = [
+        f"{calls[i].fn}-{calls[i].result}"
+        for i in step.call_idxs
+        if calls[i].post == "v_cmp_eq_post" and calls[i].result
+    ]
+    neq_part = ""
+    if isinstance(step.expr, Compare) and step.expr.op == "neq":
+        neq_part = "".join(
+            f", bit_not8_law known.{name}.result k known.{name}.range hk"
+            for name in neq_lets
+        )
     part_rw = ", ".join(f"known.{name}.is" for name in part_lets)
     or_part = f", {or_is}, test_bit-bit_or _ _ k" if or_lets else ""
     part_part = f", {part_rw}" if part_rw else ""
@@ -2010,7 +2056,7 @@ def _compare_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
     close = (
         f"h{hid}.1 k hk, lv, rv, nsk, nrn, hvL, hvR,\n"
         f"          bit_at_eq _ k, tile_lane_z _ k{lit8_part}{extra_part}"
-        f"{or_part}{part_part}"
+        f"{or_part}{part_part}{neq_part}"
     )
     composite = isinstance(step.expr, Compare) and step.expr.op in ("le", "ge")
     if composite:
@@ -2040,7 +2086,7 @@ def _compare_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
             f"        let lv = {l_val} in\n"
             f"        let rv = {r_val} in\n"
             f"        unfold {step.ident}_val in\n"
-            f"        rw (sym (bit_at_eq _ k)) (grind_qf only ({close}))"
+            f"        rw (sym (bit_at_eq _ k)) (grind only ({close}))"
         )
     return (
         f"λ nover hvalid.\n"
@@ -2065,7 +2111,7 @@ def _compare_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
         f"        let lv = {l_val} in\n"
         f"        let rv = {r_val} in\n"
         f"        unfold {step.ident}_val in\n"
-        f"        rw (sym (bit_at_eq _ k)) (grind_qf only ({close}))"
+        f"        rw (sym (bit_at_eq _ k)) (grind only ({close}))"
     )
 
 
@@ -2188,6 +2234,31 @@ def _case_ovf_tactic(
         if name.endswith(("_take", "_lc", "_else", "_tt", "_govf", "_ext04"))
     )
     act_qf = "grind_qf only (hk, test_bit-two-pow-sub-one 8 k)"
+    # A nested CASE is active only on its parent's mask (active_t), so a
+    # taken WHEN (or the ELSE) shows the active bit through the take/else
+    # masks, which are subsets of active_t. A top-level CASE is active on
+    # 255, where the 255-bit fact alone closes it.
+    act_masks = ", ".join(
+        f"known.{name}.is" for name in step.lets
+        if name.endswith(("_take", "_lc", "_else", "_taken"))
+    )
+
+    def then_act_qf(t_fact: str) -> str:
+        if active_t.strip() == "255":
+            return act_qf
+        return (
+            f"grind only (hk, {t_fact}, test_bit-bit_and _ _ k,"
+            f" test_bit-two-pow-sub-one 8 k, {act_masks})"
+        )
+
+    def else_act_qf(else_hyps: str) -> str:
+        if active_t.strip() == "255":
+            return act_qf
+        hyps = ", ".join(p for p in (else_hyps, act_masks) if p)
+        return (
+            f"grind only (hk, {hyps}, test_bit-bit_and _ _ k,"
+            " test_bit-two-pow-sub-one 8 k)"
+        )
     groups = _case_ovf_groups(step, calls)
 
     def qf(*parts: str) -> str:
@@ -2243,10 +2314,18 @@ def _case_ovf_tactic(
                 return prev
         return prev
 
-    def live_true_lets(j: int, pad: str, fact: str) -> str:
+    def live_true_lets(
+        j: int, pad: str, fact: str, live_src: str | None = None
+    ) -> str:
         lc = _lc_of_take(j)
         if lc is None:
             return ""
+        if live_src and active_t.strip() != "255":
+            return (
+                f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
+                f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
+                f"(grind only (hk, {live_src}, test_bit-two-pow-sub-one 8 k, {act_masks})) in\n"
+            )
         if j == 0:
             return (
                 f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
@@ -2271,12 +2350,21 @@ def _case_ovf_tactic(
             f"taken_sets known.{acc}.result k hk known.{acc}.range {fact}_acc)) in\n"
         )
 
-    def skip_lets(index: int, pad: str) -> tuple[str, list[str]]:
+    def skip_lets(index: int, pad: str, live_src: str | None = None) -> tuple[str, list[str]]:
         names: list[str] = []
         lines: list[str] = []
         for j in range(index):
             live = f"lv{index}_{j}"
             live_block = live_true_lets(j, pad, live)
+            lc_j = _lc_of_take(j)
+            if live_block and live_src and lc_j is not None and active_t.strip() != "255":
+                # Nested CASE: this node's active bit (live_src) gives the
+                # WHEN live-mask bit, since the mask is active & ~earlier takes.
+                live_block = (
+                    f"{pad}let {live} : test_bit known.{lc_j}.result k ≡ true =\n"
+                    f"{pad}  rw (known.{lc_j}.is, test_bit-bit_and _ _ k) "
+                    f"(grind only (hk, {live_src}, test_bit-two-pow-sub-one 8 k, {act_masks})) in\n"
+                )
             if live_block:
                 lines.append(live_block.rstrip("\n"))
             fact = f"sk{index}_{j}"
@@ -2303,10 +2391,12 @@ def _case_ovf_tactic(
         return block + taken_let + pad + wrap_skips(inner, index, names)
 
     def intro_else(pad: str) -> str:
-        block, names = skip_lets(n_when, pad)
+        block, names = skip_lets(
+            n_when, pad, None if active_t.strip() == "255" else "eact"
+        )
         return block + pad + wrap_skips("hit.2", n_when, names)
 
-    def else_on_lets(pad: str) -> tuple[str, str]:
+    def else_on_lets(pad: str, hit: str | None = None) -> tuple[str, str]:
         """Prove the ELSE mask bit from skipped WHEN take-bits (`n0`..)."""
         lines: list[str] = []
         last_false: str | None = None
@@ -2332,6 +2422,15 @@ def _case_ovf_tactic(
                 last_false, last_taken, n = fact, name, n + 1
             elif name.endswith("_else") and last_false and last_taken:
                 fact = f"eelse_{n}"
+                if hit is not None and active_t.strip() != "255":
+                    # Nested CASE: the ELSE child's overflow hit already carries
+                    # its active bit, the ELSE mask bit.
+                    lines.append(
+                        f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
+                        f"{pad}  {hit}.1 in"
+                    )
+                    else_fact, n = fact, n + 1
+                    break
                 lines.append(
                     f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
                     f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
@@ -2344,7 +2443,7 @@ def _case_ovf_tactic(
         block = ("\n".join(lines) + "\n") if lines else ""
         return block, else_fact
 
-    def deny_over(index: int, t_fact: str) -> str:
+    def deny_over(index: int, t_fact: str, live_src: str | None = None) -> str:
         """¬root_over by eliminating the nested CASE coproduct along this path."""
 
         def rec(d: int, scrut: str) -> str:
@@ -2352,6 +2451,19 @@ def _case_ovf_tactic(
                 if else_idx is None:
                     return f"grind_qf only ({scrut})"
                 eblock, efact = else_on_lets("            ")
+                if live_src and efact and active_t.strip() != "255":
+                    eblock_orig = eblock
+                    em = re.search(r"known\.(\w+)\.result k ≡ true", eblock)
+                    if em:
+                        eblock = (
+                            f"            let {efact} : test_bit known.{em.group(1)}.result k ≡ true =\n"
+                            f"              rw (known.{em.group(1)}.is, test_bit-bit_and _ _ k) "
+                            f"(grind only (hk, {live_src}, test_bit-two-pow-sub-one 8 k,"
+                            f" {act_masks}, {', '.join(f'taken_sets known.{m}.result k hk known.{m}.range {f}' for f, m in re.findall(r'let (etk_\d+) : test_bit known\.(\w+)\.result k ≡ false', eblock_orig))}, {', '.join(f'n{j}' for j in range(n_when))})) in\n"
+                        )
+                        cut = eblock_orig.rfind(f"let {efact} :")
+                        if cut >= 0:
+                            eblock = eblock_orig[:cut] + eblock.lstrip()
                 nelse_close = (
                     f"grind_qf only (nelse, {scrut})"
                     if efact
@@ -2371,8 +2483,23 @@ def _case_ovf_tactic(
                 )
             c_name, r_name, th_name, sk_name = f"c{d}", f"r{d}", f"th{d}", f"sk{d}"
             live_abs = f"lvabs{d}"
-            live_abs_block = live_true_lets(d, "            ", live_abs)
-            if live_abs_block:
+            live_abs_block = live_true_lets(d, "            ", live_abs, live_src)
+            if live_abs_block and active_t.strip() != "255":
+                # Nested CASE: the WHEN live mask is a subset of the parent
+                # mask, so it may be false here; the condition's own overflow
+                # witness c{d} is what gets refuted.
+                cond_absurd = (
+                    f"elim cmiss{d}.1 [\n"
+                    f"          inl na ↦ unfold e{cond_idxs[d]}_over in elim {c_name} [\n"
+                    f"          | inl hl ↦ elim hl [ ]\n"
+                    f"          | inr hr ↦ elim hr.1 [ ]\n"
+                    f"          ]\n"
+                    f"        | inr ncond ↦ grind_qf only (ncond, {c_name})\n"
+                    f"        ]"
+                )
+            elif live_abs_block:
+                # Top-level CASE: the WHEN live mask bit is true (active is
+                # 255), which contradicts `na` (live-mask bit false).
                 cond_absurd = (
                     f"elim cmiss{d}.1 [\n"
                     f"          inl na ↦\n"
@@ -2391,7 +2518,7 @@ def _case_ovf_tactic(
             if d < index:
                 inner = rec(d + 1, f"{sk_name}.1")
                 live_name = f"lvdeny{d}"
-                live_block = live_true_lets(d, "            ", live_name)
+                live_block = live_true_lets(d, "            ", live_name, live_src)
                 cidx = cond_idxs[d] if d < len(cond_idxs) else None
                 conds = (
                     f", n{cidx}_val, n{cidx}_valid, cmiss{d}"
@@ -2528,21 +2655,34 @@ def _case_ovf_tactic(
                 return (
                     f"{pad}inr (\n"
                     f"{miss_false(n_when, 'n0', pad + '  ')},\n"
-                    f"{pad}    inr ({deny_over(n_when, 'n0')}))"
+                    + ((f"{pad}    elim (bool_dec (test_bit {active_t} k)) [\n{pad}      inl dact ↦ inr ({deny_over(n_when, 'n0', 'dact')} )\n{pad}    | inr doff ↦ inl doff\n{pad}    ] )") if active_t.strip() != '255' else f"{pad}    inr ({deny_over(n_when, 'n0')}))")
                 )
             else_block, else_on = else_on_lets(pad + "    ")
             else_hyps = else_on
             return (
                 f"{pad}elim n{else_idx}_ovf [\n"
-                f"{pad}  inl hit ↦ inl (\n"
-                f"{else_block}"
-                f"{pad}    rw ({rw_head}) ({qf('hk', 'hit.0', else_hyps, post_rws, extra_hit)}),\n"
-                f"{pad}    {act_qf},\n"
-                f"{intro_else(pad + '    ')})\n"
+                f"{pad}  inl hit ↦\n"
+                + f"{else_on_lets(pad + '    ', 'hit')[0]}"
+                + (
+                    ""
+                    if active_t.strip() == "255" or not else_hyps
+                    else (
+                        f"{pad}    let eact : test_bit {active_t} k ≡ true =\n"
+                        f"{pad}      {else_act_qf(else_hyps)} in\n"
+                    )
+                )
+                + f"{pad}    inl (\n"
+                + f"{pad}    rw ({rw_head}) ({qf('hk', 'hit.0', else_hyps, post_rws, extra_hit)}),\n"
+                + (
+                    f"{pad}    {act_qf},\n"
+                    if active_t.strip() == "255" or not else_hyps
+                    else f"{pad}    eact,\n"
+                )
+                + f"{intro_else(pad + '    ')})\n"
                 f"{pad}| inr miss ↦ inr (\n"
                 f"{miss_false(n_when, 'miss.0', pad + '  ')},\n"
-                f"{pad}    inr ({deny_over(n_when, 'miss')}))\n"
-                f"{pad}]"
+                + ((f"{pad}    elim (bool_dec (test_bit {active_t} k)) [\n{pad}      inl dact ↦ inr ({deny_over(n_when, 'miss', 'dact')} )\n{pad}    | inr doff ↦ inl doff\n{pad}    ] )") if active_t.strip() != '255' else f"{pad}    inr ({deny_over(n_when, 'miss')}))\n")
+                + f"{pad}]"
             )
         name = takes[index]
         then_idx = then_idxs[index] if index < len(then_idxs) else None
@@ -2572,12 +2712,12 @@ def _case_ovf_tactic(
                 f"{pad2}elim n{then_idx}_ovf [\n"
                 f"{pad2}  inl hit ↦ inl (\n"
                 f"{pad2}    rw ({rw_head}) ({qf('hk', t_fact, 'hit.0', post_rws, extra_hit)}),\n"
-                f"{pad2}    {act_qf},\n"
+                f"{pad2}    {then_act_qf(t_fact)},\n"
                 f"{intro_then(index, t_fact, pad2 + '    ')})\n"
                 f"{pad2}| inr miss ↦ inr (\n"
                 f"{miss_false(index, t_fact, pad2 + '  ')},\n"
-                f"{pad2}    inr ({deny_over(index, t_fact)}))\n"
-                f"{pad2}]"
+                + ((f"{pad2}    elim (bool_dec (test_bit {active_t} k)) [\n{pad2}      inl dact ↦ inr ({deny_over(index, t_fact, 'dact')} )\n{pad2}    | inr doff ↦ inl doff\n{pad2}    ] )") if active_t.strip() != '255' else f"{pad2}    inr ({deny_over(index, t_fact)}))\n")
+                + f"{pad2}]"
             )
         skipped = nest(index + 1, depth + 1)
         take_split = (
@@ -2600,14 +2740,36 @@ def _case_ovf_tactic(
         cond_err_h = ""
         if index < len(groups) and groups[index]:
             cond_err_h = f"h{groups[index][0]}.1 k hk"
+        # EXT-04 condition_err is tile_effective_overflow(cond.ovf, lc). When the
+        # WHEN condition can overflow (e.g. `(a + b) < c`), a hit is reachable:
+        # it sets the condition_err bit, hence this CASE's overflow bit, and it
+        # carries the condition's overflow witness, the first summand of the
+        # CASE overflow coproduct (after skipping earlier WHENs).
+        chit_block, chit_names = skip_lets(index, pad + "    ")
+        cond_err_posts = ", ".join(
+            proj
+            for gi in range(min(index, len(groups) - 1) + 1)
+            if gi < len(groups)
+            for i in groups[gi]
+            for proj in _post_projections(f"h{i}", calls[i].post, "ovf")
+        )
+        if active_t.strip() == "255":
+            chit_act = act_qf
+        else:
+            chit_act = (
+                f"grind only (hk, chit{index}.1, test_bit-bit_and _ _ k,"
+                f" test_bit-two-pow-sub-one 8 k, {act_masks})"
+            )
+        chit_branch = (
+            f"{chit_block}"
+            f"{pad}    inl (\n"
+            f"{pad}    rw ({rw_head}) ({qf('hk', f'chit{index}.0', f'chit{index}.1', 'bit_at_eq _ k', cond_err_posts, extra_hit)}),\n"
+            f"{pad}    {chit_act},\n"
+            f"{pad}    {wrap_skips(f'inl chit{index}.2', index, chit_names)})"
+        )
         return (
             f"{pad}elim n{cond_idx}_ovf [\n"
-            f"{pad}  inl chit{index} ↦ inl (\n"
-            f"{live_hit}"
-            f"{pad}    rw ({rw_head}) ({qf('hk', f'chit{index}.0', live_hyp, cond_err_h, post_rws, extra_hit)}),\n"
-            f"{pad}    {act_qf},\n"
-            f"{skip_block}"
-            f"{pad}    {cond_intro})\n"
+            f"{pad}  inl chit{index} ↦\n{chit_branch}\n"
             f"{pad}| inr cmiss{index} ↦\n"
             f"{take_split}\n"
             f"{pad}]"
@@ -2647,7 +2809,15 @@ def _lc_before_take(step: NodeStep, take_name: str) -> str | None:
     return prev
 
 
-def _live_true_for_take(step: NodeStep, j: int, pad: str, fact: str) -> tuple[str, str]:
+def _live_true_for_take(
+    step: NodeStep,
+    j: int,
+    pad: str,
+    fact: str,
+    n_fact: str | None = None,
+    want_live_from_hvalid: bool = False,
+    active_hyp: str | None = None,
+) -> tuple[str, str]:
     """Prove this WHEN's live/active bit is true (prior takes off, or first WHEN)."""
     takes = [name for name in step.lets if name.endswith("_take")]
     if j >= len(takes):
@@ -2655,7 +2825,46 @@ def _live_true_for_take(step: NodeStep, j: int, pad: str, fact: str) -> tuple[st
     lc = _lc_before_take(step, takes[j])
     if lc is None:
         return "", ""
+    nested = getattr(step, "active", None) not in (None, 255, "255", "255u8")
+    if nested and n_fact is None and active_hyp and not want_live_from_hvalid:
+        # Nested CASE, validity lemma: `hactive` says this node's active-mask
+        # bit is true, and the first WHEN live mask is active & 255.
+        masks = ", ".join(
+            f"known.{name}.is" for name in step.lets
+            if name.endswith(("_lc", "_else", "_taken"))
+        )
+        block = (
+            f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
+            f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
+            f"(grind only (hk, {active_hyp}, test_bit-two-pow-sub-one 8 k"
+            f"{', ' + masks if masks else ''})) in\n"
+        )
+        return block, fact
+    if nested and n_fact is None and want_live_from_hvalid:
+        cvs = [name for name in step.lets if name.endswith("_cv")]
+        if cvs:
+            masks = ", ".join(
+                f"known.{name}.is" for name in step.lets
+                if name.endswith(("_cv", "_nl", "_else", "_take", "_lc", "_taken"))
+            )
+            lc0 = _lc_before_take(step, takes[j]) if j < len(takes) else None
+            if lc0 is not None:
+                block = (
+                    f"{pad}let {fact} : test_bit known.{lc0}.result k ≡ true =\n"
+                    f"{pad}  grind only (hk, hvalid, test_bit-bit_or _ _ k, "
+                    f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, {masks}) in\n"
+                )
+                return block, fact
     if j == 0:
+        if nested and n_fact is not None:
+            # Nested CASE: the live mask is a subset of the parent mask, so it
+            # is true wherever this WHEN's take bit is true.
+            block = (
+                f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
+                f"{pad}  grind only (hk, {n_fact}, known.{takes[j]}.is, "
+                f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k) in\n"
+            )
+            return block, fact
         block = (
             f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
             f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
@@ -2692,12 +2901,22 @@ def _spec_taken_let(
     args: str,
     pad: str,
     cond_idx: int | None,
+    with_hvalid: bool = False,
+    active_hyp: str | None = None,
 ) -> str:
     """Relate SIMD `_take` bit `n_fact` to spec `{ident}_b{j}_taken`."""
     takes = [name for name in step.lets if name.endswith("_take")]
     take = takes[j]
     rhs = "true" if want_true else "false"
-    live_block, live_f = _live_true_for_take(step, j, pad, f"{fact}_lv")
+    live_block, live_f = _live_true_for_take(
+        step,
+        j,
+        pad,
+        f"{fact}_lv",
+        n_fact if want_true else None,
+        want_live_from_hvalid=(not want_true) and with_hvalid,
+        active_hyp=active_hyp,
+    )
     live = f", {live_f}" if live_f else ""
     header = (
         f"{live_block}"
@@ -2969,6 +3188,7 @@ def _case_hv_else(
     step: NodeStep,
     else_valid_term: str,
     pad: str,
+    live_src: str | None = None,
 ) -> tuple[str, str, str | None]:
     """When every WHEN take is false, prove ELSE mask true and `out_cv ≡ else_valid`.
 
@@ -3003,13 +3223,27 @@ def _case_hv_else(
             last_taken_false, last_taken_name, n = fact, name, n + 1
         elif name.endswith("_else") and last_taken_false and last_taken_name:
             fact = f"eelse_{n}"
-            lines.append(
-                f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
-                f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
-                f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
-                f"taken_sets known.{last_taken_name}.result k hk "
-                f"known.{last_taken_name}.range {last_taken_false})) in"
-            )
+            if live_src:
+                masks = ", ".join(
+                    f"known.{nm}.is" for nm in step.lets
+                    if nm.endswith(("_cv", "_nl", "_else", "_take", "_lc", "_taken"))
+                )
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                    f"(grind only (hk, {live_src}, test_bit-bit_and _ _ k, "
+                    f"test_bit-two-pow-sub-one 8 k, "
+                    f"taken_sets known.{last_taken_name}.result k hk "
+                    f"known.{last_taken_name}.range {last_taken_false}, {masks})) in"
+                )
+            else:
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
+                    f"taken_sets known.{last_taken_name}.result k hk "
+                    f"known.{last_taken_name}.range {last_taken_false})) in"
+                )
             else_true, else_name, n = fact, name, n + 1
         elif name.endswith("_nl") and else_true and else_name and else_nl is None:
             fact = f"enl_{n}"
@@ -3065,7 +3299,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 cj = cond_idxs[j] if j < len(cond_idxs) else None
                 skip_lets.append(
                     _spec_taken_let(
-                        step, j, sk, f"nv{j}", False, args, "          ", cj
+                        step, j, sk, f"nv{j}", False, args, "          ", cj, True
                     )
                 )
                 skip_names.append(sk)
@@ -3074,7 +3308,12 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 intro = f"inr (inr ({sk}, {intro}))"
             skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
             else_block, else_true, cv_eq = _case_hv_else(
-                step, else_valid_term, "          "
+                step,
+                else_valid_term,
+                "          ",
+                "nv0_sk_lv"
+                if step.active not in (None, 255, "255", "255u8") and skip_names
+                else None,
             )
             else_leaf = _node_leaf(else_idx)
             nelse = (
@@ -3094,11 +3333,17 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 apply = f"n{else_idx}_val"
             else:
                 apply = f"n{else_idx}_val vnelse hv_else"
+            bridge_block, bridge_rw = ("", "")
+            if else_idx is not None and not else_leaf and cv_eq:
+                bridge_block, bridge_rw = _nested_else_val_bridge(
+                    step, else_idx, else_valid_term, else_true, args
+                )
             return (
-                f"{skip_block}{nelse}{else_block}{hv_else}"
+                f"{skip_block}{nelse}{else_block}{hv_else}{bridge_block}"
                 f"          unfold v_select_post in\n"
                 f"          rw ({sel_rws}, bit_at_eq _ k, {else_true}"
-                f"{', ' + ', '.join(skip_names) if skip_names else ''}) ({apply})"
+                f"{', ' + ', '.join(skip_names) if skip_names else ''}"
+                f"{_nested_child_lane(else_idx)}{bridge_rw}) ({apply})"
             )
         t_fact, n_fact = f"tv{index}", f"nv{index}"
         then_idx = then_idxs[index] if index < len(then_idxs) else None
@@ -3127,7 +3372,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             cj = cond_idxs[j] if j < len(cond_idxs) else None
             skip_lets.append(
                 _spec_taken_let(
-                    step, j, sk, f"nv{j}", False, args, "          ", cj
+                    step, j, sk, f"nv{j}", False, args, "          ", cj, True
                 )
             )
             skip_names.append(sk)
@@ -3154,7 +3399,8 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             f"          unfold v_select_post in\n"
             f"          rw ({sel_rws}, bit_at_eq _ k, {t_fact}, {tk}"
             f"{', ' + off_hyps if off_hyps else ''}"
-            f"{', ' + ', '.join(skip_names) if skip_names else ''}) "
+            f"{', ' + ', '.join(skip_names) if skip_names else ''}"
+            f"{_nested_child_lane(then_idx)}) "
             f"({then_app})\n"
             f"      | inr {n_fact} ↦ {nest(index + 1)}\n"
             f"      ]"
@@ -3167,10 +3413,68 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
     return f"λ nover hvalid.\n      {nest(0)}"
 
 
+def _nested_case(step: NodeStep) -> bool:
+    """A CASE whose lane active mask is not the constant 255."""
+    return isinstance(step.expr, CaseWhen) and getattr(step, "active", None) not in (
+        None,
+        255,
+        "255",
+        "255u8",
+    )
+
+
+def _nested_child_lane(idx: int | None) -> str:
+    """A nested CASE child's `n*_val` concludes `tile_lane …`; the parent's
+    goal is stated with `lane_z …`, so rewrite with `tile_lane_z`."""
+    for st in getattr(generate_eval_tile8, "last_steps", []):
+        if idx is not None and _node_idx(st.ident) == idx and _nested_case(st):
+            return ", sym (tile_lane_z _ k)"
+    return ""
+
+
+def _step_by_idx(idx: int | None) -> NodeStep | None:
+    for st in getattr(generate_eval_tile8, "last_steps", []):
+        if idx is not None and _node_idx(st.ident) == idx:
+            return st
+    return None
+
+
+def _nested_else_val_bridge(
+    step: NodeStep, else_idx: int | None, else_valid_term: str, else_true: str, args: str
+) -> tuple[str, str]:
+    """Bridge `{case}_else_val` (which is `cond (child_null) 0 child_b0_val` for a
+    nested CASE child) to the child's `eN_b0_val`, using the child's validity
+    on this active ELSE lane: a valid lane is not null."""
+    st = _step_by_idx(else_idx)
+    if st is None or not _nested_case(st):
+        return "", ""
+    cv = else_valid_term if else_valid_term.startswith("known.") else f"known.{else_valid_term}.result"
+    cid = st.ident
+    block = (
+        f"          let n{else_idx}_cv_eq : test_bit {cv} k ≡ cond ({cid}_b0_null {args}) false true =\n"
+        f"            n{else_idx}_valid vnelse {else_true} in\n"
+        f"          let n{else_idx}_notnull : {cid}_b0_null {args} ≡ false =\n"
+        f"            grind_qf only (hv_else, n{else_idx}_cv_eq) in\n"
+        f"          let n{else_idx}_val_eq : {step.ident}_else_val {args} ≡ {cid}_b0_val {args} =\n"
+        f"            rw (n{else_idx}_notnull) refl in\n"
+    )
+    return block, f", n{else_idx}_val_eq"
+
+
+
+def _nested_child_valid(idx: int | None, child: str, active_fact: str) -> str:
+    """Pass the child's active bit when the child CASE is nested (see its lemma)."""
+    for st in getattr(generate_eval_tile8, "last_steps", []):
+        if idx is not None and _node_idx(st.ident) == idx and _nested_case(st):
+            return f"{child} {active_fact}"
+    return child
+
+
 def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
     """Split on WHEN take-bits; close validity from child `n*_valid` and `_cv` lets."""
     takes, then_idxs, cond_idxs, else_idx = _case_branch_idxs(step)
     n_when = len(takes)
+    nested_active_hyp = "hactive" if _nested_case(step) else None
 
     def nest(index: int) -> str:
         if index == n_when:
@@ -3188,7 +3492,7 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 cj = cond_idxs[j] if j < len(cond_idxs) else None
                 skip_lets.append(
                     _spec_taken_let(
-                        step, j, sk, f"nv{j}", False, args, "          ", cj
+                        step, j, sk, f"nv{j}", False, args, "          ", cj, active_hyp=nested_active_hyp,
                     )
                 )
                 skip_names.append(sk)
@@ -3197,7 +3501,7 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 intro = f"inr (inr ({sk}, {intro}))"
             skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
             hv_block, else_true, cv_eq = _case_hv_else(
-                step, else_valid_term, "          "
+                step, else_valid_term, "          ", nested_active_hyp
             )
             else_leaf = _node_leaf(else_idx)
             nelse = (
@@ -3210,6 +3514,7 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 if else_leaf or else_idx is None
                 else f"n{else_idx}_valid vnelse"
             )
+            child = _nested_child_valid(else_idx, child, else_true)
             cv_rw = cv_eq or "bit_at_eq _ k"
             sk_rw = (", " + ", ".join(skip_names)) if skip_names else ""
             return (
@@ -3238,7 +3543,7 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             cj = cond_idxs[j] if j < len(cond_idxs) else None
             skip_lets.append(
                 _spec_taken_let(
-                    step, j, sk, f"nv{j}", False, args, "          ", cj
+                    step, j, sk, f"nv{j}", False, args, "          ", cj, active_hyp=nested_active_hyp,
                 )
             )
             skip_names.append(sk)
@@ -3258,6 +3563,7 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             if _node_leaf(then_idx)
             else f"n{then_idx}_valid {nthen}"
         )
+        child = _nested_child_valid(then_idx, child, t_fact)
         return (
             f"elim (bool_dec (test_bit known.{takes[index]}.result k)) [\n"
             f"        inl {t_fact} ↦\n"
@@ -3271,6 +3577,10 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             f"      ]"
         )
 
+    if nested_active_hyp:
+        if not takes:
+            return f"λ nover hactive. grind_qf only (hk)"
+        return f"λ nover hactive.\n      {nest(0)}"
     if not takes:
         return f"λ nover. grind_qf only (hk)"
     return f"λ nover.\n      {nest(0)}"
@@ -3299,7 +3609,35 @@ def generate_tile8_proof(
     # Unfold SIMD posts + eval_tile8_post. Per-node `e{i}_*` stay `abbrev`
     # (they compute in that node's goal). Root `e0_*` are unfoldable: unfold
     # them only for non-CASE kernels (small cone). CASE n0 uses abbrev `e0_b0_*`.
-    unfold_root = {"e0_null", "e0_val", "e0_over"} if not isinstance(expr, CaseWhen) else set()
+    unfold_root = (
+        {"e0_null", "e0_val", "e0_over"}
+        if not isinstance(expr, CaseWhen)
+        else {
+            f"{e.ident}_{suffix}_over"
+            for e in steps
+            if isinstance(e.expr, CaseWhen)
+            for suffix in (
+                *(f"b{j}" for j in range(len(e.expr.branches))),
+                "else",
+            )
+        }
+        | {
+            # A nested CASE node's own `eN_over` abbreviates `eN_b0_over`, which
+            # its `n N_ovf` witness uses; the parent's ELSE coproduct names
+            # `eN_over`, so open it where the two meet.
+            f"{e.ident}_{suffix}"
+            for e in steps
+            if _nested_case(e)
+            for suffix in ("null", "val", "over")
+        }
+    )
+    if project.overflow is OverflowMode.LEGACY:
+        # LEGACY arith `_quiet_ovf_tactic` opens a child's `eN_over` locally and
+        # the witness `o` may be a nested arith coproduct; open every node's
+        # `eN_over` so `grind_qf` can see through it (deep LEGACY compound).
+        unfold_root = set(unfold_root) | {
+            f"{e.ident}_over" for e in steps if isinstance(e.expr, Arith)
+        }
     posts = " ".join(
         sorted(
             unfold_root
@@ -3357,6 +3695,17 @@ def generate_tile8_proof(
                 f"(¬ {over_tm}) → "
                 f"(test_bit {valid_t} k ≡ cond ({null_tm}) false true)"
             )
+            if _nested_case(step):
+                # A nested CASE writes its `_cv` through take/ELSE masks that
+                # are subsets of its active mask, so an inactive lane reads
+                # `_cv` = 0 whatever the spec says. Its validity lemma is
+                # therefore stated on active lanes only; every caller reaches
+                # it through a taken THEN or the selected ELSE, whose mask bit
+                # is the child's active bit.
+                valid_ty = (
+                    f"(¬ {over_tm}) → (test_bit {active_t} k ≡ true) → "
+                    f"(test_bit {valid_t} k ≡ cond ({null_tm}) false true)"
+                )
         ovf_posts = _kind_posts(step, calls, "ovf")
         val_posts = _kind_posts(step, calls, "val")
         valid_posts = _kind_posts(step, calls, "valid")
@@ -3371,10 +3720,10 @@ def generate_tile8_proof(
             ovf_tactic = arith_ovf
         elif isinstance(step.expr, CaseWhen):
             ovf_tactic = _case_ovf_tactic(step, calls, ovf_t, active_t, args)
-        elif isinstance(step.expr, (And, Or, Compare)) or (
-            isinstance(step.expr, Arith)
-            and step.expr.overflow is not OverflowMode.LEGACY
-        ):
+        elif ovf_t == "0" and isinstance(step.expr, Arith):
+            # LEGACY arith: the spec overflow is ⊥, refuted by the zero mask.
+            ovf_tactic = _quiet_ovf_tactic(step, args)
+        elif isinstance(step.expr, (And, Or, Compare, Arith)):
             ovf_tactic = _gated_right_ovf_tactic(
                 step, calls, ovf_t, active_t, args
             )

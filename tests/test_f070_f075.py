@@ -230,20 +230,26 @@ class F074WellFormedTreeTests(unittest.TestCase):
         self.assertIn("let c7_ok_prf : c7_ok known.args.bytes.now ≡ true", init)
         self.assertIn("and_true", init)
         self.assertNotRegex(init, r"let formed : well_formed[^\n]+ = grind in")
-        self.assertIn("known.if-len-lt12.is", init)
+        # run_batch binds `blen`, `magic_N` and `{col}_tag` once, so the crate
+        # names these early-return hypotheses after those bindings (F-074/F-084).
+        self.assertIn("known.if-blen-lt12.is", init)
+        self.assertNotIn("known.if-len-lt12.is", init)
         self.assertNotIn("known.if-bytes.len-lt12.is", init)
         self.assertIn("known.if-ncols-ne8.is", init)
         self.assertNotIn("known.if-ncols-ne-8.is", init)
-        self.assertIn("known.if-read_byte-ne82.is", init)
-        self.assertIn("known.if-read_byte-ne83.is", init)
-        self.assertIn("known.if-read_byte-ne75.is", init)
-        self.assertIn("known.if-read_byte-ne49.is", init)
-        self.assertIn("known.if-not-len.is", init)
+        self.assertIn("known.if-magic_0-ne82.is", init)
+        self.assertIn("known.if-magic_1-ne83.is", init)
+        self.assertIn("known.if-magic_2-ne75.is", init)
+        self.assertIn("known.if-magic_3-ne49.is", init)
+        self.assertNotIn("known.if-read_byte-ne", init)
+        self.assertIn("known.if-not-blen.is", init)
+        self.assertNotIn("known.if-not-len.is", init)
         self.assertNotIn("known.if-not-12usize", init)
-        self.assertIn("known.if-in_0_end-len.is", init)
+        self.assertIn("known.if-in_0_end-blen.is", init)
+        self.assertNotIn("known.if-in_0_end-len.is", init)
         self.assertNotIn("known.if-in_0_end-gt-bytes.len", init)
-        self.assertIn("known.if-read_byte-ne1.is", init)
-        self.assertIn("known.if-read_byte-ne1-2.is", init)
+        self.assertIn("known.if-in_0_tag-ne1.is", init)
+        self.assertIn("known.if-in_1_tag-ne1.is", init)
         self.assertNotIn("known.if-read_byte-ne-1u8", init)
 
     def test_eight_column_reference_eval(self):
@@ -319,6 +325,9 @@ class F078BoolSimdGlueTests(unittest.TestCase):
         for pre in (bool_and(), bool_or(), bool_and_gt_zero()):
             proofs = _simd_proofs(pre)
             self.assertIn(
+                "known.ranges.in_0_valid", proofs, pre.canonical()[:80]
+            )
+            self.assertNotIn(
                 "known.ranges.args.in_0_valid", proofs, pre.canonical()[:80]
             )
             self.assertNotIn("known.args.in_0_valid.range", proofs)
@@ -363,7 +372,7 @@ class F079IsNullSimdDepTests(unittest.TestCase):
         self.assertNotIn("wrapped_fits64", tile)
         self.assertNotIn("fits32_yes", tile)
         self.assertNotIn("zero_lane", tile)
-        self.assertIn("known.if-len-lt12.is", proofs)
+        self.assertIn("known.if-blen-lt12.is", proofs)
         self.assertNotIn("known.if-bytes.len-lt12.is", proofs)
 
     def test_isnull_reference_eval(self):
