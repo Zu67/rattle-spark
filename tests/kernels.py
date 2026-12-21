@@ -403,6 +403,201 @@ DEAD_CASE_KERNELS = {
 }
 
 
+def g1_case_gt100() -> Project:
+    """Milestone 1 CASE: `WHEN a > 100 THEN a + b WHEN a > 50 THEN a - b ELSE b`."""
+    a, b = col("a", 0), col("b", 1)
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=(
+            (
+                Compare(DataType.BOOL, True, "gt", a, lit(100)),
+                ansi_add(a, b),
+            ),
+            (
+                Compare(DataType.BOOL, True, "gt", a, lit(50)),
+                Arith(DataType.INT32, True, "sub", a, b, OverflowMode.ANSI),
+            ),
+        ),
+        otherwise=b,
+    )
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def g1_five_col_compound() -> Project:
+    """`CASE WHEN (a + b) < c AND d = e THEN a * 3 ELSE b - a END`."""
+    a, b, c_, d, e = (col(n, i) for i, n in enumerate("abcde"))
+    pred = And(
+        DataType.BOOL,
+        True,
+        Compare(DataType.BOOL, True, "lt", ansi_add(a, b), c_),
+        Compare(DataType.BOOL, True, "eq", d, e),
+    )
+    then = Arith(DataType.INT32, True, "mul", a, lit(3), OverflowMode.ANSI)
+    otherwise = Arith(DataType.INT32, True, "sub", b, a, OverflowMode.ANSI)
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=((pred, then),),
+        otherwise=otherwise,
+    )
+    return Project(
+        tuple(Field(n, DataType.INT32, True) for n in "abcde"),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def g1_int64_case_or_not() -> Project:
+    """INT64 `CASE WHEN NOT (a > b) OR (c = d) THEN a + e ELSE a - e END`."""
+    a, b, c_, d, e = (col(n, i, DataType.INT64) for i, n in enumerate("abcde"))
+    pred = Or(
+        DataType.BOOL,
+        True,
+        Not(
+            DataType.BOOL,
+            True,
+            Compare(DataType.BOOL, True, "gt", a, b),
+        ),
+        Compare(DataType.BOOL, True, "eq", c_, d),
+    )
+    then = Arith(DataType.INT64, True, "add", a, e, OverflowMode.ANSI)
+    otherwise = Arith(DataType.INT64, True, "sub", a, e, OverflowMode.ANSI)
+    expr = CaseWhen(
+        dtype=DataType.INT64,
+        nullable=True,
+        branches=((pred, then),),
+        otherwise=otherwise,
+    )
+    return Project(
+        tuple(Field(n, DataType.INT64, True) for n in "abcde"),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def ext04_live_condition_overflow(overflow: OverflowMode = OverflowMode.ANSI) -> Project:
+    """`CASE WHEN (a + b) < c THEN a ELSE c END` — live condition arithmetic."""
+    a, b, c_ = col("a", 0), col("b", 1), col("c", 2)
+    pred = Compare(
+        DataType.BOOL,
+        True,
+        "lt",
+        Arith(DataType.INT32, True, "add", a, b, overflow),
+        c_,
+    )
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=((pred, a),),
+        otherwise=c_,
+    )
+    return Project(
+        (
+            Field("a", DataType.INT32, True),
+            Field("b", DataType.INT32, True),
+            Field("c", DataType.INT32, True),
+        ),
+        (("result", expr),),
+        overflow,
+    )
+
+
+def ext04_shadowed_condition_overflow(
+    overflow: OverflowMode = OverflowMode.ANSI,
+) -> Project:
+    """`CASE WHEN a > 0 THEN a WHEN (a + b) < c THEN c ELSE b END`.
+
+    An overflowing second WHEN must not fire when the first WHEN is taken.
+    """
+    a, b, c_ = col("a", 0), col("b", 1), col("c", 2)
+    pred2 = Compare(
+        DataType.BOOL,
+        True,
+        "lt",
+        Arith(DataType.INT32, True, "add", a, b, overflow),
+        c_,
+    )
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=(
+            (Compare(DataType.BOOL, True, "gt", a, lit(0)), a),
+            (pred2, c_),
+        ),
+        otherwise=b,
+    )
+    return Project(
+        (
+            Field("a", DataType.INT32, True),
+            Field("b", DataType.INT32, True),
+            Field("c", DataType.INT32, True),
+        ),
+        (("result", expr),),
+        overflow,
+    )
+
+
+def ext05_left_null_right_add_overflow(
+    overflow: OverflowMode = OverflowMode.ANSI,
+) -> Project:
+    """`a - (b + 1)` — F-046: NULL left suppresses right-child ANSI overflow."""
+    a, b = col("a", 0), col("b", 1)
+    right = Arith(DataType.INT32, True, "add", b, lit(1), overflow)
+    expr = Arith(DataType.INT32, True, "sub", a, right, overflow)
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        overflow,
+    )
+
+
+def ext05_left_null_right_cmp_overflow(
+    overflow: OverflowMode = OverflowMode.ANSI,
+) -> Project:
+    """`a < (b + 1)` — F-046 compare form of right-child overflow."""
+    a, b = col("a", 0), col("b", 1)
+    right = Arith(DataType.INT32, True, "add", b, lit(1), overflow)
+    expr = Compare(DataType.BOOL, True, "lt", a, right)
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        overflow,
+    )
+
+
+def ext05_left_overflow_right_null_add(
+    overflow: OverflowMode = OverflowMode.ANSI,
+) -> Project:
+    """`(b + 1) - a` — left child overflows even when `a` is NULL."""
+    a, b = col("a", 0), col("b", 1)
+    left = Arith(DataType.INT32, True, "add", b, lit(1), overflow)
+    expr = Arith(DataType.INT32, True, "sub", left, a, overflow)
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        overflow,
+    )
+
+
+def ext05_left_overflow_right_null_cmp(
+    overflow: OverflowMode = OverflowMode.ANSI,
+) -> Project:
+    """`(b + 1) < a` — left-child overflow is live regardless of `a`."""
+    a, b = col("a", 0), col("b", 1)
+    left = Arith(DataType.INT32, True, "add", b, lit(1), overflow)
+    expr = Compare(DataType.BOOL, True, "lt", left, a)
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        overflow,
+    )
+
+
 MILESTONE_KERNELS = {
     "int32_ansi_add": int32_ansi_add,
     "milestone_case": milestone_case,
@@ -410,4 +605,7 @@ MILESTONE_KERNELS = {
     "bool_or": bool_or,
     "int64_ansi_add": int64_ansi_add,
     "int64_legacy_add": int64_legacy_add,
+    "g1_case_gt100": g1_case_gt100,
+    "g1_five_col_compound": g1_five_col_compound,
+    "g1_int64_case_or_not": g1_int64_case_or_not,
 }

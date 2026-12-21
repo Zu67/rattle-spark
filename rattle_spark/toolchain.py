@@ -7,12 +7,30 @@ from pathlib import Path
 
 PINNED_COMMIT = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 LIBRARY_CRATES = ("core", "os", "access", "heap", "global", "alloc", "std")
+RATTLEUP_HOME = Path.home() / ".rattle"
+RATTLEUP_ROOT = RATTLEUP_HOME / "toolchain" / "root"
+
+
+def rattle_home() -> Path | None:
+    env = os.environ.get("RATTLE_HOME")
+    if env:
+        path = Path(env)
+        if (path / "bin" / "rattle").is_file():
+            return path
+    if (RATTLEUP_HOME / "bin" / "rattle").is_file():
+        return RATTLEUP_HOME
+    return None
 
 
 def rattle_root() -> Path:
     env = os.environ.get("RATTLE_ROOT")
     if env:
         return Path(env)
+    if RATTLEUP_ROOT.is_dir() and (
+        (RATTLEUP_ROOT / "bazel-out/k8-fastbuild/bin/library/std/std.theorem").is_file()
+        or (RATTLEUP_ROOT / "logic").is_dir()
+    ):
+        return RATTLEUP_ROOT
     for candidate in (Path("/tmp/rattle/rattle"), Path("/opt/rattle/rattle")):
         if (candidate / "bootstrap.sh").is_file():
             return candidate
@@ -26,6 +44,9 @@ def rattle_bin() -> Path:
     env = os.environ.get("RATTLE_BIN")
     if env:
         return Path(env)
+    home = rattle_home()
+    if home is not None:
+        return home / "bin" / "rattle"
     built = rattle_root() / "build" / "rattle"
     if built.is_file():
         return built

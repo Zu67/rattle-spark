@@ -36,6 +36,13 @@ from rattle_spark.batch_proofs import (
     generate_loop_proofs,
     loop_goal_imports,
 )
+from rattle_spark.simd_lowering import (
+    effective_variant,
+    generate_tile8_proof,
+    generate_tile8_spec,
+    tile8_has_overflow_contract,
+    uses_simd,
+)
 from rattle_spark.types import DataType, OverflowMode
 from rattle_spark.variants import DEFAULT_VARIANT, KernelVariant
 
@@ -47,10 +54,10 @@ from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from native.List use
     drop, drop-append_of_le, drop-drop, drop-eq-get_or-cons, drop-length, drop-replicate, drop-set-add, drop-set_of_lt, drop-take, drop_left, get_or,
     take-append_of_le, take-replicate, take-set, take-set_of_le,
-    get_or-drop, get_or-take, length, length-append, length-drop, length-replicate, length-set, length-take_of_le,
+    get_or-drop, get_or-take, get_or-replicate, length, length-append, length-drop, length-replicate, length-set, length-take_of_le,
     replicate, set, set-eq-take-append-cons-drop, take, take-append-drop, take-take, take_left
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
-from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.core.specs.Numbers.Int use Fits, signed, unsigned, wrapped
 from Rattle.core.specs.Sequences.Slice use between
 from Rattle.kernel.crate.needs use
     eval_row-returns-goal, eval_row-returns-then-overflow-goal, load_i32-returns-goal, load_i64-returns-goal, read_u32-returns-goal,
@@ -65,7 +72,7 @@ from Rattle.kernel.specs use
     no_overflow, no_overflow_before, nrows_of, overflow_encoding, put_bool, put_bytes, put_i32, put_i64, row_null, row_val, some_overflow,
     row_bytes, row_over, stamp_header, success_encoding, validity_upto, values_upto, vlen, well_formed, window, with_bit
 from Prim.Native.Nat use ◌*◌
-from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, not, true, ltb, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
+from RattleGenerated.Prelude use List, Ok, Err, Result, Bool, ℤ, [], bit_and, bit_or, cond, eqb, false, not, true, ltb, pos, ◌∷◌, ◌++◌, ◌⊎◌, ◌≢◌
 from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
 from std.Logic use inl, inr
 from std.List use append-nil, append_assoc
@@ -501,7 +508,8 @@ def generate_specs(project: Project, impl_project: Project | None = None) -> str
     params = _params(project)
     _impl_plan, plan = aligned_plans(impl_expr, expr)
     lines = [
-        "from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌",
+        "from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌",
+        "from native.Bits use test_bit",
         "from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ, negsuc",
         "from RattleGenerated.Prelude use Bool, Err, Ok, Result, bit_and, bit_or, eqb, false, leb, ltb, true, not, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌≡◌, ◌⊎◌, ◌&&◌",
         "from Rattle.core.specs.Numbers.Int use Fits, signed, unsigned, wrapped",
@@ -538,6 +546,8 @@ def generate_specs(project: Project, impl_project: Project | None = None) -> str
     )
     lines.append("")
     lines.extend(_batch_specs(project, null_name, val_name, over_name))
+    lines.append("")
+    lines.append(generate_tile8_spec(project))
     return "\n".join(lines)
 
 
@@ -639,7 +649,9 @@ class _Spec:
                 tys,
                 "Type 0",
                 binders,
-                f"({left[2]} {binders}) ⊎ ({right[2]} {binders})",
+                # F-046: left-NULL skips right-child overflow (Spark left-to-right).
+                f"({left[2]} {binders}) ⊎ "
+                f"((({left[0]} {binders}) ≡ false) × ({right[2]} {binders}))",
             )
         elif isinstance(expr, Arith):
             self._arith(ident, expr, binders, tys)
@@ -717,8 +729,10 @@ class _Spec:
             tys,
             "Type 0",
             binders,
-            f"({left[2]} {binders}) ⊎ ({right[2]} {binders}) ⊎ "
-            f"((({left[0]} {binders}) ≡ false) × (({right[0]} {binders}) ≡ false) × ({over_extra}))",
+            # F-046: left_over ⊎ ((¬left_null) × (right_over ⊎ op_over)).
+            f"({left[2]} {binders}) ⊎ ((({left[0]} {binders}) ≡ false) × "
+            f"(({right[2]} {binders}) ⊎ "
+            f"((({right[0]} {binders}) ≡ false) × ({over_extra}))))",
         )
 
     def _cast(self, ident: str, expr: Cast, binders: str, tys: str) -> None:
@@ -1034,7 +1048,7 @@ def generate_proofs(
 ) -> str:
     """Specialize shared lemmas, then emit N-column / chunked loop proofs."""
     spec_project = spec_project or project
-    variant = _coerce_proof_variant(variant)
+    variant = effective_variant(project, _coerce_proof_variant(variant))
     text = PROOFS
     out = project.outputs[0][1].dtype
     if out is not DataType.INT32:
@@ -1085,6 +1099,8 @@ row-width bytes row =
         fn = plan.helper_fn(node.index)
         helper_goals.extend([f"{fn}-returns-goal", f"{fn}-returns-then-overflow-goal"])
         helper_goals.extend(_err_goal_names(fn, plan.helper_call_count(node.index)))
+    if uses_simd(project, variant) and tile8_has_overflow_contract(impl_expr):
+        helper_goals.append("eval_tile8-returns-goal")
     if helper_goals:
         text = text.replace(
             "    eval_row-returns-goal, eval_row-returns-then-overflow-goal, load_i32-returns-goal,",
@@ -1093,6 +1109,8 @@ row-width bytes row =
             + ", load_i32-returns-goal,",
         )
     spec_names = all_expression_spec_names(spec_plan)
+    if uses_simd(project, variant):
+        spec_names.extend(["eval_tile8_post", "tile_bit", "tile_lane"])
     col_imports = column_spec_imports(project)
     col_part = f"{col_imports}, " if col_imports else ""
     spec_line = (
@@ -1113,6 +1131,29 @@ row-width bytes row =
         "    " + ",\n    ".join(loop_goals.split(", ")) + ",",
     )
     text += "\n" + generate_loop_proofs(project, variant)
+    if uses_simd(project, variant) and tile8_has_overflow_contract(impl_expr):
+        from rattle_spark.simd_lowering import generate_eval_tile8
+
+        _src, used_posts = generate_eval_tile8(project)
+        text = text.replace(
+            "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n",
+            "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n"
+            "from native.Bits use bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow-sub-one, zero-test_bit\n"
+            "from RattleGenerated.Prelude use ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌\n"
+            "from Rattle.rattle_simd_lib.specs use\n"
+            "    lane_z, eqb_z, fits_i32, fits_i64, kleene_and_val, kleene_and_valid,\n"
+            "    kleene_or_val, kleene_or_valid,\n"
+            "    v_add_i32_checked_post, v_sub_i32_checked_post, v_mul_i32_checked_post,\n"
+            "    v_add_i64_checked_post, v_sub_i64_checked_post, v_mul_i64_checked_post,\n"
+            "    v_add_i32_wrapping_post, v_sub_i32_wrapping_post, v_mul_i32_wrapping_post,\n"
+            "    v_add_i64_wrapping_post, v_sub_i64_wrapping_post, v_mul_i64_wrapping_post,\n"
+            "    v_cmp_lt_post, v_cmp_gt_post, v_cmp_eq_post, v_select_post,\n"
+            "    v_select_overflow_post, tile_effective_overflow_post,\n"
+            "    v_kleene_and_post, v_kleene_or_post, v_kleene_not_post, bit_at\n",
+        )
+        text += generate_tile8_proof(
+            project, used_posts=used_posts, extra_unfold=spec_names
+        )
     text += _returns_proofs(plan, spec_plan)
     return text
 
@@ -1158,6 +1199,8 @@ def generate_invariants(
     the unread value tail is still zeros.
     """
     variant = _coerce_proof_variant(variant)
+    if project is not None:
+        variant = effective_variant(project, variant)
     if project is None:
         project = Project(
             (),

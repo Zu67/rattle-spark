@@ -1,0 +1,590 @@
+"""Milestone G1-B: automatic IR-to-SIMD-tile lowering + EXT-04."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from rattle_spark.codegen import generate_program
+from rattle_spark.codec import decode_output, encode_input
+from rattle_spark.compile import compile_project, contract_bundle, run_theorem
+from rattle_spark.evaluate import eval_project
+from rattle_spark.ir import Cast, CastNull, Column
+from rattle_spark.optimize import optimize
+from rattle_spark.simd_lib import SIMD_LIB_COMMIT, pinned_commit, vendor_root
+from rattle_spark.simd_lowering import (
+    EXT05_GATE_RIGHT_ON_LEFT_VALID,
+    can_lower_project,
+    effective_variant,
+    mutate_drop_condition_err,
+    mutate_eager_right_error,
+    mutate_simd_tile_op,
+    tile8_has_overflow_contract,
+    uses_simd,
+)
+from rattle_spark.specs import generate_specs
+from rattle_spark.superopt import (
+    poison_null_lane_values,
+    run_kernel_bytes,
+    run_negative_mutation,
+    theorem_failure_kind,
+)
+from rattle_spark.types import INT32_MAX, INT32_MIN, DataType, OverflowError_, OverflowMode, wrap_int
+from rattle_spark.variants import KernelVariant, SIMD_VARIANT, VARIANTS
+from tests.kernels import (
+    ext04_live_condition_overflow,
+    ext04_shadowed_condition_overflow,
+    ext05_left_null_right_add_overflow,
+    ext05_left_null_right_cmp_overflow,
+    ext05_left_overflow_right_null_add,
+    ext05_left_overflow_right_null_cmp,
+    g1_case_gt100,
+    g1_five_col_compound,
+    g1_int64_case_or_not,
+    int32_ansi_add,
+    milestone_case,
+)
+
+RATTLE = bool(
+    os.environ.get("RATTLE_HOME")
+    or os.environ.get("RATTLE_PROOF_EXECROOT")
+    or os.environ.get("RATTLE_ROOT")
+    or (Path.home() / ".rattle" / "bin" / "rattle-run").is_file()
+)
+
+EDGE_NROWS = (0, 1, 7, 8, 9, 15, 16, 17, 1000)
+EXT04_NROWS = (7, 8, 9)
+SIMD_MNEMONICS = (
+    "vpaddd",
+    "vpsubd",
+    "vpmulld",
+    "vpaddq",
+    "vpsubq",
+    "vpcmpltd",
+    "vpcmpgtd",
+    "vpcmpeqd",
+    "vpcmpeqq",
+    "vpblendmd",
+    "vpblendmq",
+)
+
+
+def _opt(pre):
+    return optimize(pre).project
+
+
+def _simd_source(pre):
+    return generate_program(_opt(pre), spec_project=pre, variant=SIMD_VARIANT)
+
+
+class VendorPinTests(unittest.TestCase):
+    def test_pinned_commit_matches_freeze(self):
+        self.assertEqual(pinned_commit(), SIMD_LIB_COMMIT)
+        self.assertEqual(pinned_commit(), "481730969a399ec31a7795ecdb02866b8e410abc")
+        root = vendor_root()
+        self.assertTrue((root / "src" / "lib.rt").is_file())
+        self.assertTrue((root / "proofs" / "Lib.antt").is_file())
+        self.assertTrue((root / "CONTRACT.md").is_file())
+
+    def test_vendor_has_no_escape_hatches(self):
+        word = re.compile(r"\b(axiom|admit|sorry|postulate|unsafe|trusted)\b")
+        for path in list(vendor_root().rglob("*.rt")) + list(vendor_root().rglob("*.antt")):
+            for line in path.read_text().splitlines():
+                stripped = line.split("--", 1)[0].split("//", 1)[0]
+                self.assertIsNone(word.search(stripped), f"{path}: {line}")
+
+
+class LoweringShapeTests(unittest.TestCase):
+    def test_four_queries_lower_to_eval_tile8(self):
+        for pre in (
+            g1_case_gt100(),
+            int32_ansi_add(),
+            g1_five_col_compound(),
+            g1_int64_case_or_not(),
+        ):
+            self.assertTrue(can_lower_project(pre), pre.canonical())
+            src = _simd_source(pre)
+            self.assertIn("fn eval_tile8(", src)
+            self.assertIn("rattle_simd_lib::", src)
+            self.assertIn("let nchunks = nrows / 8;", src)
+            self.assertIn("for row in (nchunks * 8)..nrows", src)
+            self.assertNotIn("RattleAssembly", src)
+            self.assertNotIn("axiom", src)
+            self.assertNotIn("admit", src)
+            self.assertNotIn("sorry", src)
+
+    def test_cast_falls_back_without_crashing(self):
+        from rattle_spark.ir import Project
+        from rattle_spark.types import DataType, Field
+
+        a = Column(dtype=DataType.INT32, nullable=True, name="a", index=0)
+        expr = Cast(
+            dtype=DataType.INT64,
+            nullable=True,
+            child=a,
+            overflow=OverflowMode.ANSI,
+        )
+        project = Project((Field("a", DataType.INT32, True),), (("result", expr),), OverflowMode.ANSI)
+        self.assertFalse(can_lower_project(project))
+        self.assertEqual(effective_variant(project, SIMD_VARIANT), KernelVariant.C_CHUNKED)
+        src = generate_program(project, variant=SIMD_VARIANT)
+        self.assertNotIn("fn eval_tile8(", src)
+        self.assertIn("simd-lowering: fallback C", src)
+
+    def test_castnull_falls_back(self):
+        from rattle_spark.ir import Project
+        from rattle_spark.types import DataType, Field
+
+        expr = CastNull(dtype=DataType.INT32, nullable=True)
+        project = Project((), (("result", expr),), OverflowMode.ANSI)
+        self.assertFalse(can_lower_project(project))
+        src = generate_program(project, variant=SIMD_VARIANT)
+        self.assertNotIn("fn eval_tile8(", src)
+
+    def test_root_agrees_frozen_across_simd(self):
+        pre = g1_five_col_compound()
+        expected = generate_specs(pre, impl_project=_opt(pre))
+        self.assertIn("abbrev pub agrees", expected)
+        self.assertIn("abbrev pub batch_agrees", expected)
+        self.assertIn("eval_tile8_post", expected)
+        for variant in (*VARIANTS, SIMD_VARIANT):
+            if variant.unroll:
+                continue
+            specs = contract_bundle(_opt(pre), spec_project=pre, variant=variant)[1]
+            self.assertEqual(specs, expected, variant.value)
+
+    def test_generated_proofs_import_simd_lib_not_assembly(self):
+        proofs = contract_bundle(
+            _opt(int32_ansi_add()),
+            spec_project=int32_ansi_add(),
+            variant=SIMD_VARIANT,
+        )[2]
+        self.assertIn("from Rattle.rattle_simd_lib.specs use", proofs)
+        self.assertNotIn("RattleAssembly", proofs)
+        self.assertIn("eval_tile8-returns", proofs)
+        self.assertNotIn("axiom", proofs)
+
+    def test_uses_simd_flag(self):
+        self.assertTrue(uses_simd(int32_ansi_add(), SIMD_VARIANT))
+        self.assertFalse(uses_simd(int32_ansi_add(), KernelVariant.C_CHUNKED))
+
+
+class Ext04LoweringTests(unittest.TestCase):
+    def test_case_emits_condition_err_union(self):
+        src = _simd_source(ext04_live_condition_overflow())
+        self.assertIn("_ext04_condition_err", src)
+        self.assertIn("tile_effective_overflow", src)
+        self.assertRegex(src, r"\| s\d+_ext04_condition_err \|")
+
+    def test_multi_when_advances_active_mask(self):
+        src = _simd_source(ext04_shadowed_condition_overflow())
+        self.assertIn("255u8 - ", src)
+        self.assertGreaterEqual(src.count("_ext04_condition_err"), 1)
+        self.assertIn("v_select_overflow", src)
+
+    def test_and_or_gate_right_operand(self):
+        src = _simd_source(g1_five_col_compound())
+        self.assertIn("_and_live", src)
+        self.assertIn("tile_effective_overflow", src)
+
+    def test_mutate_drop_condition_err_changes_source(self):
+        src = _simd_source(ext04_live_condition_overflow())
+        mutated = mutate_drop_condition_err(src)
+        self.assertNotEqual(mutated, src)
+        self.assertNotIn("| " + re.search(r"(s\d+_ext04_condition_err)", src).group(1) + " |", mutated)
+
+    def test_reference_live_condition_overflows(self):
+        pre = ext04_live_condition_overflow()
+        with self.assertRaises(OverflowError_):
+            eval_project(pre, [(INT32_MAX, 1, 0)])
+
+    def test_reference_shadowed_condition_does_not_overflow(self):
+        pre = ext04_shadowed_condition_overflow()
+        got = eval_project(pre, [(10, INT32_MAX, 0)])
+        self.assertEqual(got, [[10]])
+
+    def test_reference_legacy_wraps(self):
+        pre = ext04_live_condition_overflow(OverflowMode.LEGACY)
+        got = eval_project(pre, [(INT32_MAX, 1, 0)])
+        wrapped = INT32_MIN  # MAX+1 wraps
+        # (MAX+1) < 0 is true after wrap, so THEN a.
+        self.assertEqual(got, [[INT32_MAX]])
+        self.assertIsInstance(wrapped, int)
+
+
+class Ext05PlumbingTests(unittest.TestCase):
+    """F-046 / EXT-05: left-NULL gates right-child ANSI overflow."""
+
+    def test_overflow_contract_is_leaf_or_single_when(self):
+        self.assertTrue(tile8_has_overflow_contract(int32_ansi_add().outputs[0][1]))
+        self.assertTrue(
+            tile8_has_overflow_contract(ext04_live_condition_overflow().outputs[0][1])
+        )
+        self.assertFalse(
+            tile8_has_overflow_contract(ext04_shadowed_condition_overflow().outputs[0][1])
+        )
+        self.assertFalse(
+            tile8_has_overflow_contract(ext05_left_null_right_add_overflow().outputs[0][1])
+        )
+        self.assertFalse(tile8_has_overflow_contract(g1_case_gt100().outputs[0][1]))
+
+    def test_right_active_is_active_and_left_valid(self):
+        self.assertTrue(EXT05_GATE_RIGHT_ON_LEFT_VALID)
+        for pre in (
+            int32_ansi_add(),
+            ext05_left_null_right_add_overflow(),
+            ext05_left_null_right_cmp_overflow(),
+        ):
+            src = _simd_source(pre)
+            self.assertRegex(
+                src,
+                r"let s\d+_right_active = \S+ & \S+_valid;",
+                pre.canonical(),
+            )
+
+    def test_codegen_skips_right_child_when_left_null(self):
+        src = generate_program(
+            _opt(ext05_left_null_right_add_overflow()),
+            spec_project=ext05_left_null_right_add_overflow(),
+        )
+        self.assertIn("if !", src)
+        self.assertIn("checked_add", src)
+
+    def test_frozen_spec_gates_right_overflow_on_left_valid(self):
+        pre = ext05_left_null_right_add_overflow()
+        specs = generate_specs(pre, impl_project=_opt(pre))
+        self.assertIn("≡ false) × (", specs)
+        self.assertIn("e1_over", specs)
+
+    def test_spark_ground_truth_null_left_is_null(self):
+        # Confirmed Spark 4.0.1 (WSCG on and off): (NULL, INT_MAX).
+        self.assertEqual(
+            eval_project(ext05_left_null_right_add_overflow(), [(None, INT32_MAX)]),
+            [[None]],
+        )
+        self.assertEqual(
+            eval_project(ext05_left_null_right_cmp_overflow(), [(None, INT32_MAX)]),
+            [[None]],
+        )
+        self.assertEqual(
+            eval_project(
+                ext05_left_null_right_add_overflow(OverflowMode.LEGACY),
+                [(None, INT32_MAX)],
+            ),
+            [[None]],
+        )
+
+    def test_spark_ground_truth_left_overflow_still_faults(self):
+        with self.assertRaises(OverflowError_):
+            eval_project(ext05_left_overflow_right_null_add(), [(None, INT32_MAX)])
+        with self.assertRaises(OverflowError_):
+            eval_project(ext05_left_overflow_right_null_cmp(), [(None, INT32_MAX)])
+
+    def test_spark_ground_truth_valid_left_overflows(self):
+        for pre in (
+            ext05_left_null_right_add_overflow(),
+            ext05_left_null_right_cmp_overflow(),
+            ext05_left_overflow_right_null_add(),
+            ext05_left_overflow_right_null_cmp(),
+        ):
+            with self.assertRaises(OverflowError_):
+                eval_project(pre, [(0, INT32_MAX)])
+
+    def test_legacy_wraps_on_valid_left(self):
+        got = eval_project(
+            ext05_left_null_right_add_overflow(OverflowMode.LEGACY),
+            [(0, INT32_MAX)],
+        )
+        inner = wrap_int(INT32_MAX + 1, DataType.INT32)
+        expect = wrap_int(0 - inner, DataType.INT32)
+        self.assertEqual(got, [[expect]])
+
+    def test_mutate_eager_right_error_drops_left_valid(self):
+        src = _simd_source(ext05_left_null_right_add_overflow())
+        self.assertIn("255u8 & a_valid", src)
+        mutated = mutate_eager_right_error(src)
+        self.assertNotEqual(mutated, src)
+        self.assertNotIn("255u8 & a_valid", mutated)
+
+
+def _columns_from_rows(rows, width):
+    if not rows:
+        return [[] for _ in range(width)]
+    return [list(col) for col in zip(*rows)]
+
+
+def _expect(project, rows):
+    try:
+        got = eval_project(project, rows)
+    except OverflowError_:
+        return 1, []
+    return 0, [row[0] for row in got]
+
+
+def _run_compiled(compiled, fields, rows, poison=False):
+    columns = _columns_from_rows(rows, len(fields))
+    payload = encode_input(fields, columns)
+    if poison:
+        payload = poison_null_lane_values(payload)
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = run_kernel_bytes(compiled.binary, payload, Path(tmp))
+    return decode_output(raw)
+
+
+def _objdump_text(binary: Path) -> str:
+    return subprocess.check_output(["objdump", "-d", str(binary)], text=True)
+
+
+@unittest.skipUnless(RATTLE, "Rattle toolchain is required for G1-B theorems")
+class SimdTheoremTests(unittest.TestCase):
+    def _theorem(self, pre, work):
+        ok, log, seconds = run_theorem(
+            _opt(pre),
+            work=Path(work),
+            spec_project=pre,
+            variant=SIMD_VARIANT,
+        )
+        self.assertTrue(ok, log[-2500:])
+        self.assertGreater(seconds, 0.0)
+        return seconds
+
+    def test_int32_add_simd_theorem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._theorem(int32_ansi_add(), tmp)
+
+    def test_f032_mutated_add_is_proof_failure(self):
+        pre = int32_ansi_add()
+        source = _simd_source(pre)
+        mutated = mutate_simd_tile_op(source)
+        self.assertNotEqual(mutated, source)
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, log, seconds = run_theorem(
+                _opt(pre),
+                source_text=mutated,
+                work=Path(tmp),
+                spec_project=pre,
+                variant=SIMD_VARIANT,
+            )
+        self.assertFalse(ok)
+        self.assertEqual(theorem_failure_kind(ok, log, seconds), "proof")
+
+    def test_ext04_drop_condition_err_is_proof_failure(self):
+        pre = ext04_live_condition_overflow()
+        source = _simd_source(pre)
+        mutated = mutate_drop_condition_err(source)
+        self.assertNotEqual(mutated, source)
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, log, seconds = run_theorem(
+                _opt(pre),
+                source_text=mutated,
+                work=Path(tmp),
+                spec_project=pre,
+                variant=SIMD_VARIANT,
+            )
+        self.assertFalse(ok, log[-2000:])
+        self.assertEqual(theorem_failure_kind(ok, log, seconds), "proof")
+        self.assertGreater(seconds, 0.0)
+
+    def test_f046_eager_right_error_is_proof_failure(self):
+        pre = ext05_left_null_right_add_overflow()
+        source = _simd_source(pre)
+        mutated = mutate_eager_right_error(source)
+        self.assertNotEqual(mutated, source)
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, log, seconds = run_theorem(
+                _opt(pre),
+                source_text=mutated,
+                work=Path(tmp),
+                spec_project=pre,
+                variant=SIMD_VARIANT,
+            )
+        self.assertFalse(ok, log[-2000:])
+        self.assertEqual(theorem_failure_kind(ok, log, seconds), "proof")
+        self.assertGreater(seconds, 0.0)
+
+    def test_f046_sub_and_cmp_theorems(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._theorem(ext05_left_null_right_add_overflow(), tmp)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._theorem(ext05_left_null_right_cmp_overflow(), tmp)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._theorem(ext05_left_overflow_right_null_add(), tmp)
+
+
+@unittest.skipUnless(RATTLE, "Rattle toolchain is required for `rattle verdict -O3`")
+class SimdVerdictTests(unittest.TestCase):
+    def _verdict(self, pre):
+        compiled = compile_project(
+            _opt(pre), proved=True, spec_project=pre, variant=SIMD_VARIANT
+        )
+        self.assertTrue(compiled.proved, compiled.log[-2000:])
+        self.assertTrue(compiled.binary.is_file())
+        marker = compiled.binary.parent / "kernel.verdict"
+        self.assertTrue(marker.is_file(), compiled.verdict)
+        self.assertIn("rattle verdict -O3", marker.read_text())
+        return compiled
+
+    def test_four_query_verdicts(self):
+        for pre in (
+            g1_case_gt100(),
+            int32_ansi_add(),
+            g1_five_col_compound(),
+            g1_int64_case_or_not(),
+            ext04_live_condition_overflow(),
+            ext05_left_null_right_add_overflow(),
+        ):
+            compiled = self._verdict(pre)
+            dump = _objdump_text(compiled.binary)
+            # `core::panicking::abort` appears on the Vec OOM path
+            # (`alloc::vec::buffer::resize_or_abort`), not as an IR panic.
+            self.assertNotIn("vpcmpltuq", dump)
+            self.assertNotRegex(
+                dump,
+                r"<kernel::eval_tile8[\s\S]{0,4000}core::panicking::abort",
+            )
+            present = [m for m in SIMD_MNEMONICS if re.search(rf"\b{m}\b", dump)]
+            self.assertTrue(present, f"no SIMD mnemonics in {pre.canonical()[:80]}")
+
+
+@unittest.skipUnless(RATTLE, "Rattle toolchain is required for kernel execution")
+class SimdRuntimeTests(unittest.TestCase):
+    def test_edge_row_counts_match_reference(self):
+        pre = int32_ansi_add()
+        post = _opt(pre)
+        compiled = compile_project(post, proved=True, spec_project=pre, variant=SIMD_VARIANT)
+        self.assertTrue(compiled.proved)
+        for nrows in EDGE_NROWS:
+            rows = []
+            for i in range(nrows):
+                a = None if i % 3 == 0 else (i - 4)
+                b = None if i % 5 == 0 else (i + 1)
+                rows.append((a, b))
+            status, _dtype, values = _run_compiled(compiled, post.inputs, rows, poison=True)
+            expect_status, expect_vals = _expect(post, rows)
+            self.assertEqual(status, expect_status, nrows)
+            if status == 0:
+                self.assertEqual(values, expect_vals, nrows)
+
+    def test_ext04_nrows_7_8_9(self):
+        live = ext04_live_condition_overflow()
+        shadow = ext04_shadowed_condition_overflow()
+        legacy = ext04_live_condition_overflow(OverflowMode.LEGACY)
+        scalar_live = compile_project(
+            _opt(live), proved=True, spec_project=live, variant=KernelVariant.A_BASELINE
+        )
+        simd_live = compile_project(
+            _opt(live), proved=True, spec_project=live, variant=SIMD_VARIANT
+        )
+        simd_shadow = compile_project(
+            _opt(shadow), proved=True, spec_project=shadow, variant=SIMD_VARIANT
+        )
+        simd_legacy = compile_project(
+            _opt(legacy), proved=True, spec_project=legacy, variant=SIMD_VARIANT
+        )
+        live_fields = _opt(live).inputs
+        shadow_fields = _opt(shadow).inputs
+        legacy_fields = _opt(legacy).inputs
+        for nrows in EXT04_NROWS:
+            overflowing = []
+            shadowed = []
+            legacy_rows = []
+            for i in range(nrows):
+                if i % 2 == 0:
+                    overflowing.append((INT32_MAX, 1, 0))
+                    shadowed.append((10, INT32_MAX, 0))
+                    legacy_rows.append((INT32_MAX, 1, 0))
+                else:
+                    overflowing.append((1, 2, 10))
+                    shadowed.append((-3, 1, 10))
+                    legacy_rows.append((1, 2, 10))
+            live_ref = _expect(live, overflowing)
+            shadow_ref = _expect(shadow, shadowed)
+            legacy_ref = _expect(legacy, legacy_rows)
+            self.assertEqual(live_ref[0], 1, f"live condition must overflow at nrows={nrows}")
+            self.assertEqual(shadow_ref[0], 0, f"shadowed condition must not overflow at nrows={nrows}")
+            self.assertEqual(legacy_ref[0], 0, f"legacy must wrap at nrows={nrows}")
+            for compiled, fields, rows, expect in (
+                (scalar_live, live_fields, overflowing, live_ref),
+                (simd_live, live_fields, overflowing, live_ref),
+                (simd_shadow, shadow_fields, shadowed, shadow_ref),
+                (simd_legacy, legacy_fields, legacy_rows, legacy_ref),
+            ):
+                status, _dtype, values = _run_compiled(compiled, fields, rows, poison=True)
+                self.assertEqual(status, expect[0], (nrows, compiled.verdict, rows[:2]))
+                if status == 0:
+                    self.assertEqual(values, expect[1], nrows)
+
+    def test_f046_nrows_7_8_9(self):
+        cases = (
+            ("sub_right", ext05_left_null_right_add_overflow(), 0, None),
+            ("cmp_right", ext05_left_null_right_cmp_overflow(), 0, None),
+            ("sub_left", ext05_left_overflow_right_null_add(), 1, None),
+            ("cmp_left", ext05_left_overflow_right_null_cmp(), 1, None),
+            ("sub_legacy", ext05_left_null_right_add_overflow(OverflowMode.LEGACY), 0, None),
+        )
+        compiled = {}
+        for tag, pre, _status, _ in cases:
+            compiled[tag] = {
+                "A": compile_project(
+                    _opt(pre), proved=True, spec_project=pre, variant=KernelVariant.A_BASELINE
+                ),
+                "C": compile_project(
+                    _opt(pre), proved=True, spec_project=pre, variant=KernelVariant.C_CHUNKED
+                ),
+                "E": compile_project(
+                    _opt(pre), proved=True, spec_project=pre, variant=SIMD_VARIANT
+                ),
+                "pre": pre,
+            }
+        for nrows in EXT04_NROWS:
+            for tag, pre, null_status, _ in cases:
+                null_rows = [(None, INT32_MAX)] * nrows
+                live_rows = [(0, INT32_MAX)] * nrows
+                null_ref = _expect(pre, null_rows)
+                live_ref = _expect(pre, live_rows)
+                self.assertEqual(null_ref[0], null_status, (tag, nrows, "null-left"))
+                self.assertEqual(live_ref[0], 1 if pre.overflow is OverflowMode.ANSI else 0, (tag, nrows, "live"))
+                fields = _opt(pre).inputs
+                for variant in ("A", "C", "E"):
+                    kernel = compiled[tag][variant]
+                    status, _dtype, values = _run_compiled(
+                        kernel, fields, null_rows, poison=True
+                    )
+                    self.assertEqual(status, null_ref[0], (tag, variant, nrows, "null"))
+                    if status == 0:
+                        self.assertEqual(values, null_ref[1], (tag, variant, nrows, "null"))
+                    status, _dtype, values = _run_compiled(
+                        kernel, fields, live_rows, poison=True
+                    )
+                    self.assertEqual(status, live_ref[0], (tag, variant, nrows, "live"))
+                    if status == 0:
+                        self.assertEqual(values, live_ref[1], (tag, variant, nrows, "live"))
+
+    def test_five_col_poisoned_and_dead_branch(self):
+        pre = g1_five_col_compound()
+        post = _opt(pre)
+        compiled = compile_project(post, proved=True, spec_project=pre, variant=SIMD_VARIANT)
+        rows = [
+            (10, 20, 50, 7, 7),
+            (10, 20, 5, 7, 7),
+            (INT32_MAX, 0, 0, 1, 1),
+            (None, 1, 0, 1, 1),
+            (1_000_000_000, 0, 2_000_000_000, 1, 1),
+            (10, 20, 50, 1, 2),
+            (1, INT32_MIN, 0, 1, 2),
+            (-5, -10, 0, 9, 9),
+            (3, 4, 100, None, 1),
+        ]
+        status, _dtype, values = _run_compiled(compiled, post.inputs, rows, poison=True)
+        expect_status, expect_vals = _expect(post, rows)
+        self.assertEqual(status, expect_status)
+        if status == 0:
+            self.assertEqual(values, expect_vals)
+
+
+if __name__ == "__main__":
+    unittest.main()

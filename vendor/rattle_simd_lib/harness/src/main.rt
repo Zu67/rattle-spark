@@ -1,0 +1,243 @@
+#![never_panics]
+
+/// Formally proved Spark 3VL ANSI-checked CASE WHEN tile composition:
+///   CASE WHEN (a + b) < c AND d = e THEN a * 3 ELSE b - a END
+/// Proved using ONLY rattle_simd_lib's public postconditions (ZERO assembly proofs in caller!).
+#[total]
+#[never_panics]
+pub fn eval_spark_case_tile(
+    out: &mut [i32; 8],
+    a: &[i32; 8],
+    b: &[i32; 8],
+    c: &[i32; 8],
+    d: &[i32; 8],
+    e: &[i32; 8],
+    a_valid: u8,
+    ab_valid: u8,
+    c_valid: u8,
+    d_valid: u8,
+    e_valid: u8,
+) -> (u8, u8)
+    ensures { specs.eval_spark_case_tile_post a.now b.now c.now d.now e.now a_valid ab_valid c_valid d_valid e_valid out.new result.0 result.1 }
+{
+    let mut sum: [i32; 8] = [0; 8];
+    let sum_ovf = rattle_simd_lib::v_add_i32_checked(&mut sum, a, b, ab_valid);
+
+    let lt_bits = rattle_simd_lib::v_cmp_lt_i32(&sum, c);
+    let eq_bits = rattle_simd_lib::v_cmp_eq_i32(d, e);
+    let cond_pair = rattle_simd_lib::v_kleene_and(lt_bits, ab_valid & c_valid, eq_bits, d_valid & e_valid);
+    let cond_true = cond_pair.0 & cond_pair.1;
+    let not_cond_true = 255 - cond_true;
+
+    let threes: [i32; 8] = [3, 3, 3, 3, 3, 3, 3, 3];
+    let mut then_vals: [i32; 8] = [0; 8];
+    let then_ovf = rattle_simd_lib::v_mul_i32_checked(&mut then_vals, a, &threes, a_valid & cond_true);
+
+    let mut else_vals: [i32; 8] = [0; 8];
+    let else_ovf = rattle_simd_lib::v_sub_i32_checked(&mut else_vals, b, a, ab_valid & not_cond_true);
+
+    rattle_simd_lib::v_select_i32(out, cond_true, &then_vals, &else_vals);
+    let out_valid = (cond_true & a_valid) | (not_cond_true & ab_valid);
+    let branch_ovf = rattle_simd_lib::v_select_overflow(cond_true, then_ovf, else_ovf);
+    let out_ovf = sum_ovf | branch_ovf;
+    (out_valid, out_ovf)
+}
+
+#[unconfined]
+fn main() {
+    let i32_min: i32 = -2147483648;
+    let i32_max: i32 = 2147483647;
+    let i64_min: i64 = -9223372036854775808;
+    let i64_max: i64 = 9223372036854775807;
+
+    // 1. i32 wrapping add/sub/mul
+    let a32: [i32; 8] = [i32_max, i32_min, 0, -1, 100000, -100000, 42, i32_min];
+    let b32: [i32; 8] = [1, -1, 0, 1, 100000, 3, -42, -1];
+    let mut o32: [i32; 8] = [0; 8];
+
+    rattle_simd_lib::v_add_i32_wrapping(&mut o32, &a32, &b32);
+    if o32[0] != i32_min || o32[1] != i32_max || o32[2] != 0 || o32[3] != 0 || o32[6] != 0 {
+        std::process::exit(1);
+    }
+
+    rattle_simd_lib::v_sub_i32_wrapping(&mut o32, &a32, &b32);
+    if o32[0] != 2147483646 || o32[1] != -2147483647 || o32[3] != -2 || o32[6] != 84 {
+        std::process::exit(2);
+    }
+
+    rattle_simd_lib::v_mul_i32_wrapping(&mut o32, &a32, &b32);
+    if o32[0] != i32_max || o32[1] != i32_min || o32[4] != 1410065408 || o32[5] != -300000 || o32[7] != i32_min {
+        std::process::exit(3);
+    }
+
+    // 2. i32 checked add/sub/mul (including poisoned-NULL immunity!)
+    // Lane 0: MAX + 1 (overflow, valid=1) -> bit 0 = 1
+    // Lane 1: MIN + (-1) (overflow, valid=0 POISONED NULL!) -> bit 1 = 0!
+    // Lane 2..6: no overflow
+    // Lane 7: MIN + (-1) (overflow, valid=1) -> bit 7 = 1
+    let valid_mask: u8 = 0b11111101;
+    let ovf_add32 = rattle_simd_lib::v_add_i32_checked(&mut o32, &a32, &b32, valid_mask);
+    if ovf_add32 != 0b10000001 || o32[0] != i32_min || o32[7] != i32_max {
+        std::process::exit(4);
+    }
+
+    // sub checked: lane 0 = MIN - 1 (ovf, valid=1), lane 1 = MAX - (-1) (ovf, valid=0 poisoned!)
+    let sa32: [i32; 8] = [i32_min, i32_max, 0, i32_max, i32_min, 10, -10, 0];
+    let sb32: [i32; 8] = [1, -1, i32_min, 0, i32_min, 20, -20, i32_max];
+    let ovf_sub32 = rattle_simd_lib::v_sub_i32_checked(&mut o32, &sa32, &sb32, 0b11111101);
+    // Lane 0: MIN - 1 -> ovf (valid=1) -> bit 0 = 1
+    // Lane 1: MAX - (-1) -> ovf (valid=0) -> bit 1 = 0
+    // Lane 2: 0 - MIN -> ovf (valid=1) -> bit 2 = 1
+    // Lanes 3..7: no ovf
+    if ovf_sub32 != 0b00000101 || o32[0] != i32_max || o32[2] != i32_min {
+        std::process::exit(5);
+    }
+
+    // mul checked: lane 0 = MAX*1 (ok), lane 1 = MIN*(-1) (ovf, valid=0 poisoned!),
+    // lane 4 = 100000*100000 (ovf, valid=1), lane 7 = MIN*(-1) (ovf, valid=1)
+    let ovf_mul32 = rattle_simd_lib::v_mul_i32_checked(&mut o32, &a32, &b32, 0b11111101);
+    if ovf_mul32 != 0b10010000 || o32[4] != 1410065408 || o32[7] != i32_min {
+        std::process::exit(6);
+    }
+
+    // 3. i64 wrapping add/sub/mul
+    let a64: [i64; 8] = [i64_max, i64_min, 0, -1, 3037000500, -100000, 42, i64_min];
+    let b64: [i64; 8] = [1, -1, 0, 1, 3037000500, 3, -42, -1];
+    let mut o64: [i64; 8] = [0; 8];
+
+    rattle_simd_lib::v_add_i64_wrapping(&mut o64, &a64, &b64);
+    if o64[0] != i64_min || o64[1] != i64_max || o64[3] != 0 {
+        std::process::exit(7);
+    }
+    rattle_simd_lib::v_sub_i64_wrapping(&mut o64, &a64, &b64);
+    if o64[0] != 9223372036854775806 || o64[3] != -2 {
+        std::process::exit(8);
+    }
+    rattle_simd_lib::v_mul_i64_wrapping(&mut o64, &a64, &b64);
+    if o64[0] != i64_max || o64[5] != -300000 || o64[7] != i64_min {
+        std::process::exit(9);
+    }
+
+    // 4. i64 checked add/sub/mul (including poisoned-NULL immunity!)
+    let ovf_add64 = rattle_simd_lib::v_add_i64_checked(&mut o64, &a64, &b64, 0b11111101);
+    if ovf_add64 != 0b10000001 || o64[0] != i64_min || o64[7] != i64_max {
+        std::process::exit(10);
+    }
+    let sa64: [i64; 8] = [i64_min, i64_max, 0, i64_max, i64_min, 10, -10, 0];
+    let sb64: [i64; 8] = [1, -1, i64_min, 0, i64_min, 20, -20, i64_max];
+    let ovf_sub64 = rattle_simd_lib::v_sub_i64_checked(&mut o64, &sa64, &sb64, 0b11111101);
+    if ovf_sub64 != 0b00000101 || o64[0] != i64_max || o64[2] != i64_min {
+        std::process::exit(11);
+    }
+    let ovf_mul64 = rattle_simd_lib::v_mul_i64_checked(&mut o64, &a64, &b64, 0b11111101);
+    if ovf_mul64 != 0b10010000 || o64[7] != i64_min {
+        std::process::exit(12);
+    }
+
+    // 5. Signed comparisons (crucial: INT_MIN < 0 < INT_MAX, NOT unsigned!)
+    let ca32: [i32; 8] = [i32_min, i32_max, -1, 0, 5, -5, i32_min, i32_max];
+    let cb32: [i32; 8] = [0, -1, 0, -1, 5, -5, i32_max, i32_min];
+    if rattle_simd_lib::v_cmp_lt_i32(&ca32, &cb32) != 0b01000101 {
+        std::process::exit(13);
+    }
+    if rattle_simd_lib::v_cmp_gt_i32(&ca32, &cb32) != 0b10001010 {
+        std::process::exit(14);
+    }
+    if rattle_simd_lib::v_cmp_eq_i32(&ca32, &cb32) != 0b00110000 {
+        std::process::exit(15);
+    }
+
+    let ca64: [i64; 8] = [i64_min, i64_max, -1, 0, 5, -5, i64_min, i64_max];
+    let cb64: [i64; 8] = [0, -1, 0, -1, 5, -5, i64_max, i64_min];
+    if rattle_simd_lib::v_cmp_lt_i64(&ca64, &cb64) != 0b01000101 {
+        std::process::exit(16);
+    }
+    if rattle_simd_lib::v_cmp_gt_i64(&ca64, &cb64) != 0b10001010 {
+        std::process::exit(17);
+    }
+    if rattle_simd_lib::v_cmp_eq_i64(&ca64, &cb64) != 0b00110000 {
+        std::process::exit(18);
+    }
+
+    // 6. Masked select & overflow select & effective overflow
+    rattle_simd_lib::v_select_i32(&mut o32, 0b10100101, &ca32, &cb32);
+    if o32[0] != i32_min || o32[1] != -1 || o32[2] != -1 || o32[3] != -1 || o32[7] != i32_max {
+        std::process::exit(19);
+    }
+    rattle_simd_lib::v_select_i64(&mut o64, 0b10100101, &ca64, &cb64);
+    if o64[0] != i64_min || o64[1] != -1 || o64[2] != -1 || o64[3] != -1 || o64[7] != i64_max {
+        std::process::exit(20);
+    }
+    if rattle_simd_lib::v_select_overflow(0b11110000, 0b10101111, 0b11110101) != 0b10100101 {
+        std::process::exit(21);
+    }
+    if rattle_simd_lib::tile_effective_overflow(0b10101111, 0b00111100) != 0b00101100 {
+        std::process::exit(22);
+    }
+
+    // 7. Kleene 3VL AND, OR, NOT — test all 9 (T/F/N) x (T/F/N) combinations!
+    // Lanes 0..7 cover 8 of 9 pairs: (T,T),(T,F),(T,N),(F,T),(F,F),(F,N),(N,T),(N,F);
+    // second call checks (N,N) in lane 0!
+    // a: T, T, T, F, F, F, N, N  -> bits = 0b00000111, valid = 0b00111111
+    // b: T, F, N, T, F, N, T, F  -> bits = 0b01001001, valid = 0b11011011
+    let (and_b, and_v) = rattle_simd_lib::v_kleene_and(0b00000111, 0b00111111, 0b01001001, 0b11011011);
+    // Expected AND: T, F, N, F, F, F, N, F -> valid = 0b10111011, bits&valid = 0b00000001
+    if and_v != 0b10111011 || (and_b & and_v) != 0b00000001 {
+        std::process::exit(23);
+    }
+    let (_, and_nn_v) = rattle_simd_lib::v_kleene_and(0, 0, 0, 0);
+    if and_nn_v != 0 {
+        std::process::exit(23);
+    }
+
+    let (or_b, or_v) = rattle_simd_lib::v_kleene_or(0b00000111, 0b00111111, 0b01001001, 0b11011011);
+    // Expected OR: T, T, T, T, F, N, T, N -> valid = 0b01011111, bits&valid = 0b01001111
+    if or_v != 0b01011111 || (or_b & or_v) != 0b01001111 {
+        std::process::exit(24);
+    }
+    let (_, or_nn_v) = rattle_simd_lib::v_kleene_or(0, 0, 0, 0);
+    if or_nn_v != 0 {
+        std::process::exit(24);
+    }
+
+    let (not_b, not_v) = rattle_simd_lib::v_kleene_not(0b00000111, 0b00111111);
+    if not_v != 0b00111111 || (not_b & not_v) != 0b00111000 {
+        std::process::exit(25);
+    }
+
+    // 8. End-to-end formally proved Spark 3VL CASE WHEN composition smoke test!
+    // CASE WHEN (a + b) < c AND d = e THEN a * 3 ELSE b - a END
+    // Lane 0: a=10, b=20, c=50, d=7, e=7 (all valid) -> 30<50 & 7=7 -> TRUE -> THEN: 30, ovf=0
+    // Lane 1: a=10, b=20, c=5,  d=7, e=7 (all valid) -> 30<5 (F) -> FALSE -> ELSE: 10, ovf=0
+    // Lane 2: a=i32_max, b=0, c=0, d=1, e=1 (all valid) -> MAX<0 (F) -> ELSE: 0-MAX=-MAX, ovf=0! (dead THEN MAX*3 MUST NOT overflow!)
+    // Lane 3: a=i32_max, b=1, c=0, d=1, e=1 (ab_valid=0 poisoned NULL!) -> ELSE, valid=0, ovf=0!
+    // Lane 4: a=1000000000, b=0, c=2000000000, d=1, e=1 (all valid) -> TRUE -> THEN: 3e9 overflows i32! ovf=1
+    // Lane 5: a=10, b=20, c=50, d=1, e=1 (c_valid=0 -> NULL cond) -> takes ELSE: 10, valid=1, ovf=0
+    // Lane 6: a=1, b=i32_min, c=0, d=1, e=2 (all valid) -> d=e is F -> ELSE: MIN-1 overflows! ovf=1
+    // Lane 7: a=-5, b=-10, c=0, d=9, e=9 (all valid) -> -15<0 & 9=9 -> TRUE -> THEN: -15, ovf=0
+    let qa: [i32; 8] = [10, 10, i32_max, i32_max, 1000000000, 10, 1, -5];
+    let qb: [i32; 8] = [20, 20, 0,       1,       0,          20, i32_min, -10];
+    let qc: [i32; 8] = [50, 5,  0,       0,       2000000000, 50, 0, 0];
+    let qd: [i32; 8] = [7,  7,  1,       1,       1,          1,  1, 9];
+    let qe: [i32; 8] = [7,  7,  1,       1,       1,          1,  2, 9];
+    let (q_valid, q_ovf) = eval_spark_case_tile(
+        &mut o32, &qa, &qb, &qc, &qd, &qe,
+        0b11110111, // a_valid (lane 3 NULL)
+        0b11110111, // ab_valid (lane 3 NULL)
+        0b11011111, // c_valid (lane 5 NULL)
+        0b11111111, // d_valid
+        0b11111111, // e_valid
+    );
+    if q_valid != 0b11110111
+        || q_ovf != 0b01010000
+        || o32[0] != 30
+        || o32[1] != 10
+        || o32[2] != -2147483647
+        || o32[5] != 10
+        || o32[7] != -15
+    {
+        std::process::exit(26);
+    }
+
+    std::process::exit(0);
+}
