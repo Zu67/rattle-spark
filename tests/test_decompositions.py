@@ -40,13 +40,38 @@ from rattle_core.decompositions.workloads import (
 from rattle_core.evaluate import eval_project
 from rattle_core.frontends.python_frontend import compile_python_project
 from rattle_core.frontends.sql_frontend import compile_sql_project
-from rattle_core.helpers import MAX_INLINE_OPS, op_count
+from rattle_core.helpers import (
+    MAX_INLINE_OPS,
+    called_helper_spec_ids,
+    op_count,
+    unfolding_names,
+)
 from rattle_core.ir import ir_equivalent
 from rattle_core.types import INT32_MAX, OverflowError_
 
 from rattle_core.toolchain import libraries_ready
 
 LIVE_RATTLE = bool(os.environ.get("RATTLE_BIN")) or libraries_ready()
+
+
+def _proof_unfolding(proofs: str, fn: str) -> str:
+    needle = f"pub {fn}-returns "
+    lines = proofs.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith(needle):
+            if index + 1 < len(lines) and lines[index + 1].startswith("unfolding "):
+                return lines[index + 1]
+            raise AssertionError(f"no unfolding line under {fn}-returns")
+    raise AssertionError(f"missing {fn}-returns in proofs/Lib.antt")
+
+
+def _fn_body(source: str, fn: str) -> str:
+    start = source.find(f"fn {fn}(")
+    if start < 0:
+        raise AssertionError(f"missing fn {fn}")
+    rest = source[start:]
+    next_fn = rest.find("\nfn ", 1)
+    return rest if next_fn < 0 else rest[:next_fn]
 
 
 class CatalogTests(unittest.TestCase):
@@ -126,6 +151,118 @@ class PythonDecompositionTests(unittest.TestCase):
         require_equivalent(decomp.orig, decomp.decomp, rows=PRICING.rows)
         self.assertEqual(eval_project(decomp.decomp, [(11, 10, 1)])[0][0], 11 * 10 + 11 + 5)
         self.assertEqual(eval_project(decomp.decomp, [(1, 10, 0)])[0][0], 10)
+
+    def test_pricing_python_unfolding_inlines_non_callee_helpers(self):
+        """CSE + flatten must not leave e8_* opaque in the CASE helper or
+        bind eval_row's sibling add helper to a spec node inside that CASE.
+
+        pricing.python shares one bulk CASE object across THEN and ELSE.
+        After flatten, eval_row calls the CASE helper and the qty*unit+qty
+        helper as siblings; each function's unfolding must stop only at
+        helpers its body actually matches.
+        """
+        proj = compile_python_workload(PRICING).project
+        decomp = decompose(proj, name="pricing", language="python")
+        impl, spec = decomp.plan, decomp.spec_plan
+        self.assertIsNotNone(impl)
+        self.assertIsNotNone(spec)
+        package = emit_package(decomp)
+        self.assertTrue(package.dialect.ok, package.dialect.missing)
+
+        parent: dict[int, int] = {}
+        for node in impl.nodes:
+            for child in node.children:
+                parent[child.index] = node.index
+
+        def impl_ancestors(index: int) -> set[int]:
+            found: set[int] = set()
+            cur = parent.get(index)
+            while cur is not None:
+                found.add(cur)
+                cur = parent.get(cur)
+            return found
+
+        def spec_subtree(spec_i: int) -> set[int]:
+            found: set[int] = set()
+
+            def rec(node) -> None:
+                found.add(node.index)
+                for child in node.children:
+                    rec(child)
+
+            rec(spec.nodes[spec_i])
+            return found
+
+        helpers = sorted(impl.helper_indices)
+        self.assertTrue(helpers)
+        for helper in helpers:
+            spec_id = impl.spec_ident_of(helper)
+            self.assertIsNotNone(spec_id)
+            nested_in = spec_subtree(spec_id)
+            for other in helpers:
+                if other == helper:
+                    continue
+                other_spec = impl.spec_ident_of(other)
+                self.assertIsNotNone(other_spec)
+                if other_spec in nested_in and other_spec != spec_id:
+                    self.assertIn(
+                        helper,
+                        impl_ancestors(other),
+                        f"spec e{other_spec} sits inside helper e{spec_id} "
+                        f"but impl e{other} is not nested under impl e{helper}",
+                    )
+
+        def assert_unfolding(root_index: int, fn: str) -> None:
+            called = called_helper_spec_ids(impl, root_index)
+            names = unfolding_names(impl, root_index, spec_plan=spec)
+            line = _proof_unfolding(package.proofs_text, fn)
+            for spec_id in called:
+                ident = spec.ident(spec_id)
+                for suffix in ("_null", "_val", "_over"):
+                    opaque = f"{ident}{suffix}"
+                    self.assertNotIn(
+                        opaque,
+                        names,
+                        f"{fn} leaked callee helper {opaque}",
+                    )
+                    self.assertNotIn(opaque, line)
+            inlined: list[int] = []
+
+            def walk(node, is_root: bool) -> None:
+                if not is_root and node.index in called:
+                    return
+                inlined.append(node.index)
+                for child in node.children:
+                    walk(child, False)
+
+            spec_root = impl.spec_ident_of(root_index)
+            self.assertIsNotNone(spec_root)
+            walk(spec.nodes[spec_root], True)
+            for spec_id in inlined:
+                ident = spec.ident(spec_id)
+                self.assertIn(f"{ident}_null", names, f"{fn} missing {ident}_null")
+                self.assertIn(f"{ident}_null", line)
+                self.assertIn(f"{ident}_val", names)
+                self.assertIn(f"{ident}_val", line)
+
+        for helper in helpers:
+            assert_unfolding(helper, impl.helper_fn(helper))
+        assert_unfolding(0, "eval_row")
+        self.assertIn("match h_e", package.source_text)
+        for helper in helpers:
+            fn = impl.helper_fn(helper)
+            body = _fn_body(package.source_text, fn)
+            for other in helpers:
+                if other == helper:
+                    continue
+                callee = impl.helper_fn(other)
+                if other in impl_ancestors(helper) or helper in impl_ancestors(other):
+                    continue
+                self.assertNotIn(
+                    f"match {callee}",
+                    body,
+                    f"{fn} must not call sibling {callee}",
+                )
 
     def test_every_python_workload_domain(self):
         for workload in PYTHON_WORKLOADS:
@@ -345,6 +482,13 @@ class LiveRattleDecompositionTests(unittest.TestCase):
     def test_deep_arith_verdict_o3(self):
         proj = compile_python_workload(DEEP_ARITH).project
         decomp = decompose(proj, name="deep_arith", language="python")
+        package = prove_package(decomp, verdict=True)
+        self.assertTrue(package.verdict_claimed)
+        self.assertTrue(package.theorem_ok)
+
+    def test_pricing_python_verdict_o3(self):
+        proj = compile_python_workload(PRICING).project
+        decomp = decompose(proj, name="pricing", language="python")
         package = prove_package(decomp, verdict=True)
         self.assertTrue(package.verdict_claimed)
         self.assertTrue(package.theorem_ok)

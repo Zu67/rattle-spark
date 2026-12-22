@@ -158,6 +158,24 @@ def spec_names_for(expr: Expr, ident: str) -> list[str]:
     return names
 
 
+def called_helper_spec_ids(plan: HelperPlan, root_index: int) -> frozenset[int]:
+    """Spec ident numbers of helpers this function's body actually calls.
+
+    A nested spec helper that the body inlines (does not ``match h_eN``) is
+    not a callee: its ``eN_*`` must stay on this function's ``unfolding``
+    line so grind can see the inlined cone.
+    """
+    found: set[int] = set()
+    inlined = set(plan.inlined_indices(root_index))
+    for index in inlined:
+        for child in plan.nodes[index].children:
+            if child.index in plan.helper_indices and child.index != root_index:
+                spec_id = plan.spec_ident_of(child.index)
+                if spec_id is not None:
+                    found.add(spec_id)
+    return frozenset(found)
+
+
 def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | None = None) -> list[str]:
     names: list[str] = []
     if root_index == 0:
@@ -180,9 +198,13 @@ def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | N
             names.extend(spec_names_for(plan.nodes[index].expr, plan.ident(index)))
     # Spec descendants dropped by a semantics-preserving rewrite (F-036
     # constant folding) still have to be opened so grind can see `1+2`.
+    # Stop only at helpers this function calls (F-038). A spec helper that
+    # sits in this cone but is not a callee was inlined in the body
+    # (flatten + CSE): its ``eN_*`` must unfold here.
+    stop_at = called_helper_spec_ids(plan, root_index)
     if spec_plan is not None:
         for spec_id in inlined_spec:
-            for desc in _spec_descendants(spec_plan, spec_id):
+            for desc in _spec_descendants(spec_plan, spec_id, stop_at=stop_at):
                 if desc in mapped_spec:
                     continue
                 mapped_spec.add(desc)
@@ -197,18 +219,24 @@ def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | N
     return ordered
 
 
-def _spec_descendants(spec_plan: HelperPlan, spec_id: int) -> list[int]:
+def _spec_descendants(
+    spec_plan: HelperPlan,
+    spec_id: int,
+    stop_at: frozenset[int] | None = None,
+) -> list[int]:
     """Spec-tree children of `spec_id` that stay in this function's cone.
 
     Stop at callee helper roots (F-038) so their `unfoldable pub`
     `eN_null` / `eN_val` / `eN_over` never leak into the caller's
-    `unfolding` line.
+    `unfolding` line. ``stop_at`` defaults to every spec helper; callers
+    that know the body should pass only the helpers this function calls.
     """
+    blocked = spec_plan.helper_indices if stop_at is None else stop_at
     found: list[int] = []
 
     def rec(node: TNode) -> None:
         for child in node.children:
-            if child.index in spec_plan.helper_indices:
+            if child.index in blocked:
                 continue
             found.append(child.index)
             rec(child)
@@ -275,6 +303,100 @@ def match_spec_indices(impl_nodes: tuple[TNode, ...], spec_nodes: tuple[TNode, .
     return tuple(mapped)
 
 
+def _impl_parent_map(nodes: tuple[TNode, ...]) -> dict[int, int]:
+    parent: dict[int, int] = {}
+    for node in nodes:
+        for child in node.children:
+            parent[child.index] = node.index
+    return parent
+
+
+def _impl_ancestors(parent: dict[int, int], index: int) -> list[int]:
+    found: list[int] = []
+    cur = parent.get(index)
+    while cur is not None:
+        found.append(cur)
+        cur = parent.get(cur)
+    return found
+
+
+def _spec_subtree_indices(spec_nodes: tuple[TNode, ...], spec_i: int) -> set[int]:
+    found: set[int] = set()
+
+    def rec(node: TNode) -> None:
+        found.add(node.index)
+        for child in node.children:
+            rec(child)
+
+    rec(spec_nodes[spec_i])
+    return found
+
+
+def _rebind_helpers_to_caller_cones(
+    impl: HelperPlan,
+    spec_nodes: tuple[TNode, ...],
+    mapping: tuple[int, ...],
+) -> tuple[int, ...]:
+    """Prefer a spec node in this helper's impl-parent cone.
+
+    Shared IR objects (a Python local used twice) stamp one ``_origin`` and
+    greedy first-unused matching binds a helper to the first spec walk of
+    that object. After CASE flatten, a sibling helper can then land *inside*
+    that cone even though the body calls it from ``eval_row``. Rebind each
+    helper (deepest first) to a same-shape spec node under its caller, and
+    never to a spec node strictly inside a sibling helper's cone.
+    """
+    if not impl.helper_indices:
+        return mapping
+    mapped = list(mapping)
+    parent = _impl_parent_map(impl.nodes)
+    depth = {h: len(_impl_ancestors(parent, h)) for h in impl.helper_indices}
+    for helper in sorted(impl.helper_indices, key=lambda h: (-depth[h], h)):
+        ancestors = set(_impl_ancestors(parent, helper))
+        cone: set[int] | None = None
+        for anc in _impl_ancestors(parent, helper):
+            spec_anc = mapped[anc] if anc < len(mapped) else -1
+            if spec_anc >= 0:
+                cone = _spec_subtree_indices(spec_nodes, spec_anc)
+                break
+        if cone is None:
+            cone = set(range(len(spec_nodes)))
+        blocked: set[int] = set()
+        for other in impl.helper_indices:
+            if other == helper or other in ancestors:
+                continue
+            spec_other = mapped[other]
+            if spec_other >= 0:
+                blocked |= _spec_subtree_indices(spec_nodes, spec_other)
+        expr = impl.nodes[helper].expr
+        origin = origin_of(expr)
+        canon = expr.canonical()
+        candidates: list[int] = []
+        for spec_i in sorted(cone):
+            if spec_i in blocked:
+                continue
+            if spec_nodes[spec_i].expr.canonical() != canon:
+                continue
+            candidates.append(spec_i)
+        if not candidates:
+            continue
+        origin_hits = [
+            spec_i
+            for spec_i in candidates
+            if origin is not None and origin_of(spec_nodes[spec_i].expr) == origin
+        ]
+        chosen = origin_hits[0] if origin_hits else candidates[0]
+        if chosen == mapped[helper]:
+            continue
+        previous = mapped[helper]
+        for index, spec_i in enumerate(mapped):
+            if index != helper and spec_i == chosen:
+                mapped[index] = previous
+                break
+        mapped[helper] = chosen
+    return tuple(mapped)
+
+
 def aligned_plans(impl_expr: Expr, spec_expr: Expr) -> tuple[HelperPlan, HelperPlan]:
     """Helpers from the body tree, bound to the root-spec tree by origin.
 
@@ -283,13 +405,16 @@ def aligned_plans(impl_expr: Expr, spec_expr: Expr) -> tuple[HelperPlan, HelperP
     frozen pre-optimization tree used for `agrees` / `run_batch`. Binding
     uses pre-opt subtree origin when present so constant folding inside a
     helper still agrees with the original spec node (F-036); otherwise
-    structural identity (F-025).
+    structural identity (F-025). Helper roots are then rebound into their
+    impl-parent spec cone so flatten/CSE cannot alias a sibling helper onto
+    a nested spec node (``pricing``: ``h_e8`` must not sit inside ``h_e1``).
     """
     impl = plan_helpers(impl_expr)
     if impl_expr.canonical() == spec_expr.canonical():
         return impl, impl
     spec_nodes = number_nodes(spec_expr)
     mapping = match_spec_indices(impl.nodes, spec_nodes)
+    mapping = _rebind_helpers_to_caller_cones(impl, spec_nodes, mapping)
     unmatched_helpers = [
         index for index in impl.helper_indices if mapping[index] < 0
     ]
