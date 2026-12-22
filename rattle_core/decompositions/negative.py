@@ -1,0 +1,251 @@
+"""Mathematically plausible but semantically UNSOUND decompositions.
+
+Each case MUST be rejected by the sampled-domain checker (value / NULL /
+overflow disagree) and, when Rattle is present, by ``rattle theorem`` on a
+mutated helper. These are soundness gates, not optimizations.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from rattle_core.frontends.ir_build import arith, column, compare, int_lit, project, select
+from rattle_core.frontends.sql_frontend import compile_sql
+from rattle_core.ir import (
+    CaseWhen,
+    Column,
+    Compare,
+    Expr,
+    IsNull,
+    Project,
+    replace_children,
+)
+from rattle_core.types import INT32_MAX, DataType, Field, OverflowMode, SqlValue
+
+I32 = DataType.INT32
+ANSI = OverflowMode.ANSI
+
+
+@dataclass(frozen=True)
+class NegativeCase:
+    name: str
+    reason: str
+    orig: Project
+    unsound: Project
+    witness_row: tuple[SqlValue, ...]
+    notes: str
+
+
+def _a(nullable: bool = False) -> Column:
+    return column("a", 0, I32, nullable)
+
+
+def _b(nullable: bool = False) -> Column:
+    return column("b", 1, I32, nullable)
+
+
+def _c(nullable: bool = False) -> Column:
+    return column("c", 2, I32, nullable)
+
+
+def _proj(*fields_and_expr: object) -> Project:
+    *fields, expr = fields_and_expr
+    typed = []
+    for item in fields:
+        if isinstance(item, Field):
+            typed.append(item)
+        else:
+            name, null = item
+            typed.append(Field(name, I32, null))
+    assert isinstance(expr, Expr)
+    return project(typed, expr, ANSI)
+
+
+def cancel_add_sub() -> NegativeCase:
+    """``(a + b) - b → a`` is unsound under i32 ANSI: ``MAX + 1`` overflows."""
+    a, b = _a(), _b()
+    orig_expr = arith("sub", arith("add", a, b, ANSI), b, ANSI)
+    unsound_expr = a
+    return NegativeCase(
+        name="overflow-cancel-add-sub",
+        reason="(a+b)-b → a drops ANSI overflow of a+b",
+        orig=_proj(("a", False), ("b", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), unsound_expr),
+        witness_row=(INT32_MAX, 1),
+        notes="orig=OVERFLOW, unsound=a=INT32_MAX",
+    )
+
+
+def distribute_mul() -> NegativeCase:
+    """``a * (b + c) → a*b + a*c`` is unsound under i32 ANSI overflow."""
+    a, b, c = _a(), _b(), _c()
+    orig_expr = arith("mul", a, arith("add", b, c, ANSI), ANSI)
+    unsound_expr = arith(
+        "add",
+        arith("mul", a, b, ANSI),
+        arith("mul", a, c, ANSI),
+        ANSI,
+    )
+    # a=2^30, b=2, c=-1: orig = 2^30 * 1 fits; decomp 2^30*2 overflows.
+    return NegativeCase(
+        name="overflow-distribute-mul",
+        reason="a*(b+c) → a*b+a*c changes which multiplies overflow",
+        orig=_proj(("a", False), ("b", False), ("c", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), ("c", False), unsound_expr),
+        witness_row=(1 << 30, 2, -1),
+        notes="orig=2^30, unsound=OVERFLOW on a*b",
+    )
+
+
+def mul_zero_null() -> NegativeCase:
+    """``x * 0 → 0`` drops SQL NULL: ``NULL * 0`` is NULL."""
+    a = _a(nullable=True)
+    zero = int_lit(0, I32)
+    orig_expr = arith("mul", a, zero, ANSI)
+    unsound_expr = zero
+    return NegativeCase(
+        name="null-mul-zero",
+        reason="x*0 → 0 is wrong when x is NULL",
+        orig=_proj(("a", True), orig_expr),
+        unsound=_proj(("a", True), unsound_expr),
+        witness_row=(None,),
+        notes="orig=NULL, unsound=0",
+    )
+
+
+def drop_null_branch() -> NegativeCase:
+    """Dropping a WHEN whose condition can be NULL changes the result."""
+    a = _a(nullable=True)
+    orig_expr = CaseWhen(
+        dtype=I32,
+        nullable=False,
+        branches=(
+            (compare("gt", a, int_lit(0, I32)), int_lit(1, I32)),
+            (IsNull(dtype=DataType.BOOL, nullable=False, child=a), int_lit(2, I32)),
+        ),
+        otherwise=int_lit(0, I32),
+    )
+    unsound_expr = select(compare("gt", a, int_lit(0, I32)), int_lit(1, I32), int_lit(0, I32))
+    return NegativeCase(
+        name="null-drop-isnull-branch",
+        reason="dropping IS NULL WHEN treats NULL like a non-taken compare",
+        orig=_proj(("a", True), orig_expr),
+        unsound=_proj(("a", True), unsound_expr),
+        witness_row=(None,),
+        notes="orig=2, unsound=0",
+    )
+
+
+def gt_vs_ge() -> NegativeCase:
+    """Predicate boundary mutation ``>`` vs ``>=``."""
+    a = _a()
+    orig_expr = select(
+        compare("gt", a, int_lit(100, I32)),
+        int_lit(1, I32),
+        int_lit(0, I32),
+    )
+    unsound_expr = select(
+        compare("ge", a, int_lit(100, I32)),
+        int_lit(1, I32),
+        int_lit(0, I32),
+    )
+    return NegativeCase(
+        name="predicate-gt-vs-ge",
+        reason="a > 100 vs a >= 100 disagrees at a=100",
+        orig=_proj(("a", False), orig_expr),
+        unsound=_proj(("a", False), unsound_expr),
+        witness_row=(100,),
+        notes="orig=0, unsound=1",
+    )
+
+
+def sub_self_nullable() -> NegativeCase:
+    """``x - x → 0`` is unsound when x can be NULL."""
+    a = _a(nullable=True)
+    orig_expr = arith("sub", a, a, ANSI)
+    unsound_expr = int_lit(0, I32)
+    return NegativeCase(
+        name="null-sub-self-zero",
+        reason="NULL-NULL is NULL, not 0",
+        orig=_proj(("a", True), orig_expr),
+        unsound=_proj(("a", True), unsound_expr),
+        witness_row=(None,),
+        notes="orig=NULL, unsound=0",
+    )
+
+
+def associate_add() -> NegativeCase:
+    """``(a + b) + c → a + (b + c)`` is unsound under checked overflow."""
+    a, b, c = _a(), _b(), _c()
+    orig_expr = arith("add", arith("add", a, b, ANSI), c, ANSI)
+    unsound_expr = arith("add", a, arith("add", b, c, ANSI), ANSI)
+    # a=INT32_MAX, b=1, c=-1: orig overflows on a+b; decomp b+c=0, a+0=MAX.
+    return NegativeCase(
+        name="overflow-associate-add",
+        reason="checked + is not associative",
+        orig=_proj(("a", False), ("b", False), ("c", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), ("c", False), unsound_expr),
+        witness_row=(INT32_MAX, 1, -1),
+        notes="orig=OVERFLOW, unsound=INT32_MAX",
+    )
+
+
+def sql_mul_zero_from_source() -> NegativeCase:
+    """SQL frontend pair: ``a * 0`` vs ``0`` with a nullable column."""
+    orig = compile_sql("a * 0", (("a", "i32", True),), overflow=ANSI).project
+    unsound = compile_sql("0", (("a", "i32", True),), overflow=ANSI).project
+    return NegativeCase(
+        name="sql-null-mul-zero",
+        reason="SQL a*0 → 0 drops NULL",
+        orig=orig,
+        unsound=unsound,
+        witness_row=(None,),
+        notes="orig=NULL, unsound=0",
+    )
+
+
+def mutate_gt_in_project(project: Project) -> Project:
+    """Replace the first ``gt`` compare with ``ge`` (extractor escape class)."""
+
+    def rec(expr: Expr) -> Expr:
+        kids = [rec(child) for child in expr.children()]
+        node = replace_children(expr, kids) if kids else expr
+        if isinstance(node, Compare) and node.op == "gt":
+            return Compare(
+                dtype=node.dtype,
+                nullable=node.nullable,
+                op="ge",
+                left=node.left,
+                right=node.right,
+            )
+        return node
+
+    name, expr = project.outputs[0]
+    return Project(
+        inputs=project.inputs,
+        outputs=((name, rec(expr)),),
+        overflow=project.overflow,
+    )
+
+
+def mutate_first_helper_source(source: str) -> str:
+    """Same live-helper mutation as tests/test_helpers.py (EXT-01)."""
+    start = source.index("fn h_e")
+    body = source.index("Ok((", start)
+    end = source.index("))", body) + 2
+    dtype = "0i32" if "i32" in source[body : body + 40] else "0i64"
+    if "bool" in source[start : start + 80] and "i32" not in source[body : body + 40]:
+        dtype = "false"
+    return source[:body] + f"Ok((false, {dtype}))" + source[end:]
+
+
+NEGATIVE_CASES: tuple[NegativeCase, ...] = (
+    cancel_add_sub(),
+    distribute_mul(),
+    mul_zero_null(),
+    drop_null_branch(),
+    gt_vs_ge(),
+    sub_self_nullable(),
+    associate_add(),
+    sql_mul_zero_from_source(),
+)
