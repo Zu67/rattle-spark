@@ -1,0 +1,8 @@
+# GitHub-hosted CI packages. Not a complete runtime lockfile.
+# Live `rattle theorem` / `rattle verdict -O3` still need the pinned Rattle
+# compiler (3237c1496) on a self-hosted box; that is not installed here.
+numpy==1.26.4
+pyarrow==19.0.1
+pyspark==4.3.0
+pytest==9.2.0
+ruff==0.17.8
