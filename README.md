@@ -7,6 +7,7 @@ This is research software. It is not production ready.
 
 ## What this repository contains
 
+- `docs/ci.md` — GitHub-hosted CI vs pinned-Rattle live proofs
 - `docs/phase-zero-feasibility.md` — empirical findings about Anthropic Rattle
 - `docs/semantics.md` — frozen Milestone 1 SQL semantics
 - `docs/architecture.md` — compilation, verdict, and `.so` proof boundary
@@ -60,7 +61,15 @@ scripts/build_rattle_libraries.sh
 
 ```
 PYTHONPATH=. python3 -m unittest discover -s tests -v
+PYTHONPATH=. python3 -m pytest -v -p no:cacheprovider -rs
 ```
+
+GitHub-hosted CI (`.github/workflows/ci.yml`) runs `compileall`, a
+scoped `ruff` syntax check, `rattle_spark.check`, `rattle_spark.gate`,
+and pytest with PySpark 4.3 + PyArrow on Python 3.12 / Temurin 17. It
+does **not** run `rattle theorem`, `rattle verdict -O3`, or zero-skip
+pytest (F-085). Those need the pinned Rattle `3237c1496` compiler via
+`RATTLE_BIN`. Details: `docs/ci.md`.
 
 Fast pre-push commands, no Spark and no Rattle:
 
