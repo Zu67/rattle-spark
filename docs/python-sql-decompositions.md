@@ -74,8 +74,13 @@ CPython) are labeled `PROXY`. The runner's verified-PIE sample is tagged
 `optimize()` (dead CASE, const-fold, boolean, overflow-free CSE notes),
 then the algebraic catalog. Helper functions are planned on the body and
 bound to the orig spec by origin, falling back to structural identity
-(F-025). If a rewrite would leave a helper root with no spec match, it is
-dropped (`align:drop-algebraic-unmatched-helpers`).
+(F-025). Identity rewrites (`add-zero`, `sub-zero`, `mul-one`, `and-same`
+after `not-compare`) lift the helper onto the *outer* spec node they
+replaced, so `Fits 32 (x +ℤ 0)` is proved inside `h_e5` rather than
+`eval_row`. Nested CASE nodes are helper roots; remaining cones whose
+spec unfolding exceeds `MAX_UNFOLD_NAMES` (70) split one more child. If
+a rewrite would leave a helper root with no spec match, it is dropped
+(`align:drop-algebraic-unmatched-helpers`).
 
 ## Sound rewrites
 
@@ -93,7 +98,7 @@ successful value, a `NULL`, or an ANSI/CHECKED overflow.
 | or-false | `x OR FALSE` / `FALSE OR x` → `x` | Kleene: `NULL OR FALSE` is NULL. Overflow of `x` is evaluated |
 | double-not | `NOT (NOT x)` → `x` | `NOT NULL` is NULL |
 | not-compare | `NOT (a op b)` → negated op | NULL comparisons and `NOT NULL` are both NULL |
-| flatten-nested-case | ELSE CASE → multi-WHEN | NULL/FALSE outer WHEN is not taken |
+| flatten-nested-case | ELSE CASE → multi-WHEN | NULL/FALSE outer WHEN is not taken. Inner CASE heavier than 5 ops stays nested (helper boundary) |
 | case-false-drop | `WHEN FALSE` / `WHEN NULL` dropped | never taken; untaken THEN overflow is skipped |
 | case-true-collapse | leading `WHEN TRUE THEN a` → `a` | later TRUE becomes ELSE so earlier WHENs still run |
 | and-same / or-same | `x AND x` → `x` | left-to-right of the same cone |

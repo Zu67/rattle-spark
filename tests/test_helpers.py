@@ -4,6 +4,7 @@ import unittest
 from rattle_spark.codegen import generate_program
 from rattle_spark.evaluate import eval_project
 from rattle_spark.helpers import MAX_INLINE_OPS, op_count, plan_helpers
+from rattle_spark.ir import CaseWhen
 from rattle_spark.specs import generate_proofs, generate_specs
 
 from tests.kernels import (
@@ -60,6 +61,20 @@ class HelperPlanTests(unittest.TestCase):
         inlined_ops = len([i for i in plan.inlined_indices(0) if not _leaf(plan, i)])
         self.assertLessEqual(inlined_ops, MAX_INLINE_OPS)
 
+    def test_nested_case_is_its_own_helper(self):
+        expr = nested_case_arith().outputs[0][1]
+        plan = plan_helpers(expr)
+        nested_helper = False
+        for node in plan.nodes:
+            if not isinstance(node.expr, CaseWhen):
+                continue
+            for child in node.children:
+                if isinstance(child.expr, CaseWhen) and child.index in plan.helper_indices:
+                    nested_helper = True
+        self.assertTrue(nested_helper)
+        inlined_ops = len([i for i in plan.inlined_indices(0) if not _leaf(plan, i)])
+        self.assertLessEqual(inlined_ops, MAX_INLINE_OPS)
+
 
 class HelperCodegenTests(unittest.TestCase):
     def test_expression_specs_are_opaque_unfoldable(self):
@@ -99,8 +114,14 @@ class HelperCodegenTests(unittest.TestCase):
         source = generate_program(project)
         self.assertIn("fn h_e", source)
         self.assertRegex(source, r"if !t\d+_taken")
-        # Nested CASE must not share one `taken` flag.
-        self.assertGreaterEqual(len(set(re.findall(r"t\d+_taken", source))), 2)
+        # Nested CASE is its own helper, so inner/outer each have a taken
+        # flag (often both named t2_taken in separate functions).
+        fns_with_taken = [
+            chunk
+            for chunk in re.split(r"\nfn ", source)
+            if re.search(r"t\d+_taken", chunk)
+        ]
+        self.assertGreaterEqual(len(fns_with_taken), 2)
 
     def test_helper_call_propagates_err(self):
         source = generate_program(add_chain(12))

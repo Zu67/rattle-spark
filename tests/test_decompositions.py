@@ -70,11 +70,12 @@ from rattle_core.frontends.python_frontend import compile_python_project
 from rattle_core.frontends.sql_frontend import compile_sql_project
 from rattle_core.helpers import (
     MAX_INLINE_OPS,
+    MAX_UNFOLD_NAMES,
     called_helper_spec_ids,
     op_count,
     unfolding_names,
 )
-from rattle_core.ir import CaseWhen, Literal, ir_equivalent
+from rattle_core.ir import Arith, CaseWhen, Literal, ir_equivalent
 from rattle_core.types import (
     INT32_MAX,
     INT32_MIN,
@@ -615,6 +616,18 @@ class LiveRattleDecompositionTests(unittest.TestCase):
         package = prove_package(decomp, verdict=False)
         self.assertTrue(package.theorem_ok)
 
+    def test_risk_score_sql_theorem(self):
+        proj = compile_sql_workload(RISK_SCORE).project
+        decomp = decompose(proj, name="risk_score", language="sql")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
+    def test_clamped_kpi_python_theorem(self):
+        proj = compile_python_workload(CLAMPED_KPI).project
+        decomp = decompose(proj, name="clamped_kpi", language="python")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
 
 class RunnerSmokeTests(unittest.TestCase):
     def test_runner_main_zero(self):
@@ -886,6 +899,76 @@ class RealisticWorkloadTests(unittest.TestCase):
         self.assertEqual(eval_project(decomp.decomp, [(11, 10, 1, 20)])[0][0], 20)
         self.assertEqual(eval_project(decomp.decomp, [(-3, 4, 1, 10)])[0][0], 0)
 
+    def test_identity_rewrite_binds_helper_to_outer_spec(self):
+        """add-zero's outer spec node (eN = child + 0) must be the helper root.
+
+        Binding the inner child leaves ``Fits 32 (child +ℤ 0)`` in eval_row,
+        which blows grind when the caller already has several CASE branches.
+        """
+        proj = compile_sql_workload(CLAMPED_KPI).project
+        decomp = decompose(proj, name="clamped_kpi", language="sql")
+        impl, spec = decomp.plan, decomp.spec_plan
+        self.assertIsNotNone(impl)
+        self.assertIsNotNone(spec)
+        lifted = 0
+        for index in impl.helper_indices:
+            spec_id = impl.spec_ident_of(index)
+            self.assertIsNotNone(spec_id)
+            spec_expr = spec.nodes[spec_id].expr
+            impl_expr = impl.nodes[index].expr
+            if (
+                isinstance(spec_expr, Arith)
+                and spec_expr.op in {"add", "sub", "mul"}
+                and impl_expr.canonical() != spec_expr.canonical()
+            ):
+                lifted += 1
+                names = unfolding_names(impl, 0, spec_plan=spec)
+                for child in spec.nodes[spec_id].children:
+                    # Inner e6_over stays behind the lifted helper.
+                    if not isinstance(child.expr, Literal):
+                        self.assertNotIn(f"e{child.index}_over", names)
+        self.assertGreaterEqual(lifted, 1, "expected an add-zero outer-spec helper")
+
+    def test_new_workload_cones_fit_grind_budget(self):
+        self.assertEqual(MAX_UNFOLD_NAMES, 70)
+        for workload, language, compile_fn in (
+            (TAX_BRACKET, "python", compile_python_workload),
+            (TAX_BRACKET, "sql", compile_sql_workload),
+            (RISK_SCORE, "python", compile_python_workload),
+            (RISK_SCORE, "sql", compile_sql_workload),
+            (CLAMPED_KPI, "python", compile_python_workload),
+            (CLAMPED_KPI, "sql", compile_sql_workload),
+        ):
+            with self.subTest(name=workload.name, language=language):
+                proj = compile_fn(workload).project
+                decomp = decompose(proj, name=workload.name, language=language)
+                impl, spec = decomp.plan, decomp.spec_plan
+                self.assertGreaterEqual(decomp.helper_count, 1)
+                self.assertGreaterEqual(op_count(decomp.orig.outputs[0][1]), 15)
+                for root in (0, *impl.helper_indices):
+                    names = unfolding_names(impl, root, spec_plan=spec)
+                    self.assertLessEqual(
+                        len(names),
+                        MAX_UNFOLD_NAMES,
+                        f"{workload.name}.{language} e{root} unfolding "
+                        f"{len(names)} {names[:12]}...",
+                    )
+                inner_case = False
+                for index in impl.helper_indices:
+                    node = impl.nodes[index]
+                    if isinstance(node.expr, CaseWhen):
+                        for child in node.children:
+                            if (
+                                isinstance(child.expr, CaseWhen)
+                                and child.index in impl.helper_indices
+                            ):
+                                inner_case = True
+                if workload is RISK_SCORE:
+                    self.assertTrue(
+                        inner_case,
+                        "risk_score inner boost CASE should be its own helper",
+                    )
+
     def test_new_cross_pairs_match(self):
         for workload in (TAX_BRACKET, RISK_SCORE, CLAMPED_KPI):
             with self.subTest(workload.name):
@@ -975,12 +1058,18 @@ class BenchHarnessTests(unittest.TestCase):
     def test_bench_main_without_rattle_does_not_claim_verdict(self):
         import io
         from contextlib import redirect_stdout
+        from unittest.mock import patch
 
         from rattle_core.decompositions.bench import main
 
         buf = io.StringIO()
-        with redirect_stdout(buf):
-            code = main(["--rows", "32", "--repeats", "1", "--workloads", "add.python"])
+        # Live boxes set RATTLE_BIN; this test must still see a non-verdict
+        # run even when rattle_available() would otherwise be True.
+        with patch(
+            "rattle_core.decompositions.bench.rattle_available", return_value=False
+        ):
+            with redirect_stdout(buf):
+                code = main(["--rows", "32", "--repeats", "1", "--workloads", "add.python"])
         self.assertEqual(code, 0)
         self.assertIn("verdict_claimed: False", buf.getvalue())
         self.assertIn("not a rattle verdict", buf.getvalue())

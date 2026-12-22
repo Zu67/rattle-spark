@@ -215,10 +215,16 @@ def rewrite_flatten_case(expr: Expr) -> tuple[Expr, Optional[str]]:
     A NULL or FALSE outer condition is not taken, so the inner CASE runs
     exactly when the flattened second WHEN would. Untaken THEN values stay
     unevaluated, matching ANSI overflow.
+
+    Inner CASE trees heavier than ``MAX_INLINE_OPS`` stay nested so they
+    remain a helper root. Flattening them dumps duplicated spec CASE copies
+    (and ``Fits 32 (x +ℤ 0)`` wrappers) into ``eval_row``'s grind goal.
     """
     if not isinstance(expr, CaseWhen) or not isinstance(expr.otherwise, CaseWhen):
         return expr, None
     inner = expr.otherwise
+    if op_count(inner) > MAX_INLINE_OPS:
+        return expr, None
     nullable = True if inner.otherwise is None else inner.otherwise.nullable
     nullable = nullable or any(v.nullable for _, v in expr.branches)
     nullable = nullable or any(v.nullable for _, v in inner.branches)

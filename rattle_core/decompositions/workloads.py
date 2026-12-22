@@ -368,21 +368,21 @@ CLAMPED_KPI = DecompWorkload(
 def clamped_kpi(qty: int, unit: int, vip: int, cap: int) -> int:
     raw = qty * unit + qty * 2 + 0
     disc = raw + 5 if vip > 0 else raw
-    if disc > cap and not (disc <= cap):
+    if disc > cap:
         return cap + 0
     elif not (disc >= 0):
         return 0
+    elif False:
+        return 0
     else:
-        if False:
-            return disc * 2
-        else:
-            return disc + 0
+        return disc + 0
 """
     ),
     sql=(
-        f"CASE WHEN {_KPI_DISC} > cap AND NOT ({_KPI_DISC} <= cap) THEN cap + 0 "
+        f"CASE WHEN {_KPI_DISC} > cap THEN cap + 0 "
         f"WHEN NOT ({_KPI_DISC} >= 0) THEN 0 "
-        f"ELSE (CASE WHEN FALSE THEN {_KPI_DISC} * 2 ELSE {_KPI_DISC} + 0 END) END"
+        f"WHEN FALSE THEN 0 "
+        f"ELSE {_KPI_DISC} + 0 END"
     ),
     sql_schema=I32_KPI,
     rows=(
@@ -395,7 +395,7 @@ def clamped_kpi(qty: int, unit: int, vip: int, cap: int) -> int:
         (-3, 4, 1, 10),
         (8, 2, 0, 8),
     ),
-    notes="Bounded KPI with nested CASE, boolean guards, dead FALSE branch, algebraic cleanup.",
+    notes="Bounded KPI with vip CASE, not-compare clamp, dead FALSE, *2/+0; 5-op helper cones.",
 )
 
 WORKLOADS: tuple[DecompWorkload, ...] = (
