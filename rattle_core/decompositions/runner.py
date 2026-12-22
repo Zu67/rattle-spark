@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from rattle_core.codec import encode_input
+from rattle_core.codec import decode_output, encode_input
 from rattle_core.decompositions.domain import (
     DomainResult,
     Outcome,
@@ -26,6 +26,7 @@ from rattle_core.decompositions.domain import (
     require_equivalent,
     require_rejected,
     sample_rows,
+    union_rows,
 )
 from rattle_core.decompositions.engine import Decomposition, decompose
 from rattle_core.decompositions.negative import NEGATIVE_CASES
@@ -107,25 +108,71 @@ def proxy_eval_seconds(project, rows: Sequence[Sequence[SqlValue]], repeats: int
     }
 
 
+def _non_overflow_rows(project, rows: Sequence[Sequence[SqlValue]]) -> list[tuple[SqlValue, ...]]:
+    live: list[tuple[SqlValue, ...]] = []
+    for row in rows:
+        if capture(project, row).kind != "overflow":
+            live.append(tuple(row))
+    return live
+
+
 def verified_oneshot_seconds(binary: Path, project, rows: Sequence[Sequence[SqlValue]]) -> dict:
-    """Time a ``rattle verdict -O3`` static-PIE. Refuses unproved ``.so`` files."""
+    """Time a ``rattle verdict -O3`` static-PIE. Refuses unproved ``.so`` files.
+
+    The small sample-row run is a **smoke check**, not a throughput benchmark:
+    it is tagged ``smoke_check=True``. Exit code must be 0 and the decoded
+    ``.rso1`` must match ``eval_project(orig)`` bit-for-bit on every
+    non-overflow row.
+    """
     from rattle_spark.verified_exec import require_verified_pie, run_fileio_oneshot
 
     pie = require_verified_pie(binary)
-    columns = list(zip(*rows)) if rows else [() for _ in project.inputs]
+    live = _non_overflow_rows(project, rows)
+    if not live:
+        return {
+            "label": "verified-pie-rattle-verdict-O3",
+            "sha256": pie.sha256,
+            "exit": None,
+            "seconds": None,
+            "rows": 0,
+            "not_a_verdict": False,
+            "artifact": pie.artifact,
+            "smoke_check": True,
+            "parity": "skipped-all-overflow",
+        }
+    expected = eval_project(project, live)
+    expected_col = [row[0] for row in expected]
+    columns = list(zip(*live))
     payload = encode_input(project.inputs, columns)
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "in.rsk1"
         dst = Path(tmp) / "out.rso1"
-        code, _out, elapsed = run_fileio_oneshot(pie.binary, src, dst, payload)
+        code, encoded, elapsed = run_fileio_oneshot(pie.binary, src, dst, payload)
+    if code != 0:
+        raise AssertionError(
+            f"verified PIE smoke exited {code} (expected 0) sha256={pie.sha256}"
+        )
+    status, _dtype, values = decode_output(encoded)
+    if status != 0:
+        raise AssertionError(
+            f"verified PIE smoke RSO1 status={status} on non-overflow rows"
+        )
+    if list(values) != expected_col:
+        raise AssertionError(
+            "verified PIE smoke .rso1 is not bit-identical to eval_project(orig) "
+            f"on {len(live)} non-overflow rows"
+        )
     return {
         "label": "verified-pie-rattle-verdict-O3",
         "sha256": pie.sha256,
         "exit": code,
         "seconds": elapsed,
-        "rows": len(rows),
+        "rows": len(live),
         "not_a_verdict": False,
         "artifact": pie.artifact,
+        "smoke_check": True,
+        "parity": "bit-identical-vs-eval_project(orig)",
+        "compared_rows": len(live),
     }
 
 
@@ -172,7 +219,8 @@ def run_workload(
     else:
         raise ValueError(language)
     decomp = decompose(front.project, name=f"{workload.name}.{language}", language=language)
-    domain = require_equivalent(decomp.orig, decomp.decomp, rows=workload.rows or None)
+    domain_check_rows = union_rows(decomp.orig, workload.rows or None)
+    domain = require_equivalent(decomp.orig, decomp.decomp, rows=domain_check_rows)
     package = emit_package(decomp)
     if not package.dialect.ok:
         raise ValueError(f"{decomp.name} dialect: {package.dialect.missing}")
@@ -193,7 +241,7 @@ def run_workload(
             rattle_label = "verdict-O3" if package.verdict_claimed else "theorem"
             if package.verified_pie is not None:
                 timings["verified_pie"] = verified_oneshot_seconds(
-                    package.verified_pie, decomp.decomp, domain_rows
+                    package.verified_pie, decomp.orig, domain_rows
                 )
     else:
         package.notes.append("PROXY: IR evaluator only; not a rattle verdict -O3 number")

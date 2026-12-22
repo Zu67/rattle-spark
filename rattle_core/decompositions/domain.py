@@ -123,6 +123,24 @@ def sample_rows(project: Project, cap: int = DOMAIN_CAP) -> list[tuple[SqlValue,
     return rows
 
 
+def union_rows(
+    project: Project,
+    extra: Sequence[Sequence[SqlValue]] | None = None,
+    cap: int = DOMAIN_CAP,
+) -> list[tuple[SqlValue, ...]]:
+    """Full sampled domain, plus any extra workload rows not already included."""
+    rows = sample_rows(project, cap=cap)
+    if not extra:
+        return rows
+    seen = set(rows)
+    for row in extra:
+        item = tuple(row)
+        if item not in seen:
+            seen.add(item)
+            rows.append(item)
+    return rows
+
+
 def check_equivalent(
     orig: Project,
     decomp: Project,

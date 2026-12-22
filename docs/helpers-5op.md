@@ -69,9 +69,11 @@ linked`.
   expressions previously sat on the 10-op `rattle theorem` /
   `run_batch-returns-in-Err` cliff.
 - Helper-root `eN_null` / `eN_val` / `eN_over` are opaque to callers. The
-  handwritten `h_eN-returns`, `h_eN-returns-then-overflow`, and (when the
-  helper calls another helper) `h_eN-returns-in-Err` lemmas unfold only the
-  callee's five-op cone.
+  handwritten `h_eN-returns`, `h_eN-returns-then-overflow` (and
+  `returns-then-overflow-2`, … when a body has several
+  `if overflow { return Err(1); }` sites), and (when the helper calls
+  another helper) `h_eN-returns-in-Err` lemmas unfold only the callee's
+  five-op cone.
 - The 12-op helper mutation is a rejected case: `rattle theorem` fails.
 - F-025: four dead-CASE-before-12-add kernels prove against the original
   pre-opt `agrees` after the optimizer drops the dead overflowing branch.

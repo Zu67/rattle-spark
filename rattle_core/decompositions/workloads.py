@@ -26,6 +26,17 @@ I32_SCORE = (
     ("z", "i32", False),
     ("flag", "i32", False),
 )
+I32_TAX = (
+    ("income", "i32", False),
+    ("dependents", "i32", False),
+    ("bonus", "i32", False),
+)
+I32_KPI = (
+    ("qty", "i32", False),
+    ("unit", "i32", False),
+    ("vip", "i32", False),
+    ("cap", "i32", False),
+)
 
 
 @dataclass(frozen=True)
@@ -259,6 +270,134 @@ def gated_mul(a: int, b: int) -> int:
     notes="Compound predicate; dead-mul when a gated to 0.",
 )
 
+# Shared adj / w / disc SQL fragments (left-assoc, * tighter than +) so the
+# Python local assignments and the SQL expansions lower to the same IR.
+# Parentheses are required: concatenating `adj + adj` without them flattens
+# into one add-chain of leaves instead of two adj subtrees.
+_TAX_ADJ = "(income * 2 + bonus + income + 0 + dependents * 2)"
+_RISK_W = "(x * 2 + y * 2 + z)"
+_KPI_RAW = "(qty * unit + qty * 2 + 0)"
+_KPI_DISC = (
+    f"(CASE WHEN vip > 0 THEN {_KPI_RAW} + 5 ELSE {_KPI_RAW} END)"
+)
+
+TAX_BRACKET = DecompWorkload(
+    name="tax_bracket",
+    kind="cross",
+    python=_py(
+        """
+def tax_bracket(income: int, dependents: int, bonus: int) -> int:
+    gross = income * 2 + bonus + income + 0
+    adj = gross + dependents * 2
+    if adj > 800:
+        return adj + adj + dependents + 50 + income
+    elif adj > 400:
+        return adj + dependents + 20 + income
+    elif adj > 100:
+        return adj + 5
+    else:
+        return adj - 0
+"""
+    ),
+    sql=(
+        f"CASE WHEN {_TAX_ADJ} > 800 THEN {_TAX_ADJ} + {_TAX_ADJ} + dependents + 50 + income "
+        f"WHEN {_TAX_ADJ} > 400 THEN {_TAX_ADJ} + dependents + 20 + income "
+        f"WHEN {_TAX_ADJ} > 100 THEN {_TAX_ADJ} + 5 "
+        f"ELSE {_TAX_ADJ} - 0 END"
+    ),
+    sql_schema=I32_TAX,
+    rows=(
+        (0, 0, 0),
+        (10, 1, 0),
+        (50, 2, 5),
+        (100, 0, 10),
+        (200, 3, 20),
+        (400, 1, 0),
+        (1, 0, 0),
+        (-5, 1, 2),
+    ),
+    notes="4-tier progressive CASE with shared base arithmetic, *2, +0, -0; 5-op helpers.",
+)
+
+RISK_SCORE = DecompWorkload(
+    name="risk_score",
+    kind="cross",
+    python=_py(
+        """
+def risk_score(x: int, y: int, z: int, flag: int) -> int:
+    w = x * 2 + y * 2 + z
+    boost = 1 if x > y and not (x <= y) else 0
+    if flag > 0 and not (flag <= 0):
+        if not (w <= 100) and w > 100:
+            return 100 + 0
+        elif not (w >= 0):
+            return 0 + 0
+        else:
+            return w + z + x + boost
+    else:
+        return x + y + z
+"""
+    ),
+    sql=(
+        f"CASE WHEN flag > 0 AND NOT (flag <= 0) THEN "
+        f"(CASE WHEN NOT ({_RISK_W} <= 100) AND {_RISK_W} > 100 THEN 100 + 0 "
+        f"WHEN NOT ({_RISK_W} >= 0) THEN 0 + 0 "
+        f"ELSE {_RISK_W} + z + x + "
+        f"(CASE WHEN x > y AND NOT (x <= y) THEN 1 ELSE 0 END) END) "
+        f"ELSE x + y + z END"
+    ),
+    sql_schema=I32_SCORE,
+    rows=(
+        (1, 2, 3, 1),
+        (5, 1, 0, 1),
+        (5, 1, 0, 0),
+        (0, 0, 0, 0),
+        (40, 10, 5, 1),
+        (60, 10, 5, 1),
+        (-4, 1, 0, 1),
+        (8, 8, 1, -1),
+    ),
+    notes="Weighted scoring, redundant predicates, NOT-compare, clamp, *2, +0.",
+)
+
+CLAMPED_KPI = DecompWorkload(
+    name="clamped_kpi",
+    kind="cross",
+    python=_py(
+        """
+def clamped_kpi(qty: int, unit: int, vip: int, cap: int) -> int:
+    raw = qty * unit + qty * 2 + 0
+    disc = raw + 5 if vip > 0 else raw
+    if disc > cap:
+        return cap + 0
+    elif not (disc >= 0):
+        return 0
+    elif False:
+        return 0
+    else:
+        return disc + 0
+"""
+    ),
+    sql=(
+        f"CASE WHEN {_KPI_DISC} > cap THEN cap + 0 "
+        f"WHEN NOT ({_KPI_DISC} >= 0) THEN 0 "
+        f"WHEN FALSE THEN 0 "
+        f"ELSE {_KPI_DISC} + 0 END"
+    ),
+    sql_schema=I32_KPI,
+    rows=(
+        (1, 10, 0, 100),
+        (3, 7, 1, 50),
+        (11, 10, 1, 20),
+        (0, 5, 0, 10),
+        (2, 4, -1, 100),
+        (5, 5, 1, 0),
+        (-3, 4, 1, 10),
+        (8, 2, 0, 8),
+    ),
+    notes="Bounded KPI with vip CASE, not-compare clamp, dead FALSE, *2/+0; 5-op helper cones.",
+)
+
 WORKLOADS: tuple[DecompWorkload, ...] = (
     ADD,
     CALCULATE,
@@ -271,7 +410,28 @@ WORKLOADS: tuple[DecompWorkload, ...] = (
     SQL_NULL_PRED,
     SQL_PRICING_NULL,
     GATED_MUL,
+    TAX_BRACKET,
+    RISK_SCORE,
+    CLAMPED_KPI,
 )
+
+
+def parse_workload_ref(ref: str) -> tuple[DecompWorkload, str]:
+    """Parse ``name.python`` / ``name.sql`` into a workload and language."""
+    if "." not in ref:
+        raise ValueError(f"workload ref {ref!r} must be name.python or name.sql")
+    name, language = ref.rsplit(".", 1)
+    language = language.lower()
+    if language not in ("python", "sql"):
+        raise ValueError(f"workload ref {ref!r} language must be python or sql")
+    for workload in WORKLOADS:
+        if workload.name == name:
+            if language == "python" and not workload.python:
+                raise ValueError(f"{name} has no Python source")
+            if language == "sql" and not workload.sql:
+                raise ValueError(f"{name} has no SQL source")
+            return workload, language
+    raise KeyError(f"unknown workload {name!r}")
 
 PYTHON_WORKLOADS = tuple(w for w in WORKLOADS if w.python)
 SQL_WORKLOADS = tuple(w for w in WORKLOADS if w.sql)

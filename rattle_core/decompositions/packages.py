@@ -3,9 +3,13 @@
 The package is the same dialect as ``rattle_core.codegen`` / ``specs`` /
 ``compile.contract_bundle``: kernel body from the decomposed IR, root AnTT
 ``agrees`` from the original un-decomposed spec, helper ``*_agrees`` bound
-by F-036 origin then F-025 structure. Live ``rattle verdict -O3`` is invoked
-only when a Rattle compiler is present; this VM generates the text without
-claiming a verdict.
+by F-036 origin then F-025 structure.
+
+Live ``rattle theorem`` / ``rattle verdict -O3`` run only when ``RATTLE_BIN``
+is set (or the toolchain resolves via ``rattle_available()``). When
+``RATTLE_BIN`` is unset, packages are still generated as text and
+``verdict_claimed`` stays False — that is not a skip of the unit tests, and
+it is not a verdict.
 """
 
 from __future__ import annotations
@@ -209,10 +213,10 @@ def prove_package(
 ) -> ProofPackage:
     """Run ``rattle theorem`` (and optionally ``rattle verdict -O3``) when present.
 
-    If Rattle is absent, the package is still emitted and ``verdict_claimed``
-    stays False. Callers must not treat that as a skip of the unit tests;
-    live tests use ``skipUnless(rattle_available())`` so a Rattle box with
-    ``RATTLE_BIN`` set runs them with zero skips.
+    If ``RATTLE_BIN`` is unset, the package is still emitted and
+    ``verdict_claimed`` stays False. Callers must not treat that as a skip of
+    the unit tests; live tests use ``skipUnless(rattle_available())`` so a
+    Rattle box with ``RATTLE_BIN`` set runs them with zero skips.
     """
     package = emit_package(decomp, variant=variant)
     if work is not None:
@@ -223,7 +227,7 @@ def prove_package(
         )
     if not rattle_available():
         package.notes.append(
-            "rattle absent: package is generated text, not a verdict. "
+            "RATTLE_BIN unset: package is generated text, not a verdict. "
             "Set RATTLE_BIN to run rattle theorem / rattle verdict -O3."
         )
         return package

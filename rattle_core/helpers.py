@@ -3,8 +3,12 @@
 Rattle's auto-prover hits a cliff around ten inlined operators: `rattle theorem`
 fails on `eval_row-returns` / `run_batch-returns-in-Err` once a transparent
 `abbrev` spec unfolds a long chain. Each helper inlines at most five IR
-operators, and callee helpers stay behind opaque `unfoldable pub` specs so
-proofs stay linear in the number of helpers.
+operators, nested CASE is its own helper, and callee helpers stay behind
+opaque `unfoldable pub` specs so proofs stay linear in the number of helpers.
+
+Identity rewrites (`x+0`, `and-same` after not-compare) lift a helper onto
+the outer spec node they replaced, so `Fits 32 (x +ℤ 0)` is discharged
+inside `h_e5` rather than in `eval_row` next to several CASE branches.
 """
 
 from __future__ import annotations
@@ -13,16 +17,39 @@ from dataclasses import dataclass
 
 from rattle_core.ir import (
     And,
+    Arith,
     CaseWhen,
     CastNull,
     Column,
+    Compare,
     Expr,
     Literal,
+    Not,
     Or,
+    is_literal_false,
+    is_literal_true,
     origin_of,
 )
 
 MAX_INLINE_OPS = 5
+# tax_bracket eval_row unfolds ~61 names and proves. A single grind goal
+# that also has to discharge `Fits 32 (x +ℤ 0)` / `2^this_target.are_powers`
+# falls over somewhere past ~80–100 names (clamped_kpi eval_row was 269).
+# and-same of two copies of `w` opens both orig subtrees (~74 names).
+MAX_UNFOLD_NAMES = 80
+# Split a cone once it exceeds the previous 70-name grind ceiling so a
+# Compare of a 4-op arith becomes `h_e59` + `w > 100`. tax_bracket
+# eval_row (~61) stays under this and is not split further.
+_SPLIT_UNFOLD_NAMES = 70
+
+_NEGATE_CMP = {
+    "gt": "le",
+    "ge": "lt",
+    "lt": "ge",
+    "le": "gt",
+    "eq": "neq",
+    "neq": "eq",
+}
 
 
 def is_leaf(expr: Expr) -> bool:
@@ -121,6 +148,12 @@ def plan_helpers(expr: Expr) -> HelperPlan:
             return
         for child in node.children:
             extract(child)
+        # Nested CASE is its own grind cone (branches + inner arith). Leaving
+        # it inlined next to sibling helper calls (risk_score `h_e14`) blows
+        # the single-goal SMT budget even when inlined_ops stays at 5.
+        for child in node.children:
+            if isinstance(child.expr, CaseWhen) and child.index not in helper_indices:
+                helper_indices.add(child.index)
         while inlined_ops(node) > MAX_INLINE_OPS:
             best: TNode | None = None
             best_n = -1
@@ -176,6 +209,41 @@ def called_helper_spec_ids(plan: HelperPlan, root_index: int) -> frozenset[int]:
     return frozenset(found)
 
 
+def duplicated_callee_spec_ids(
+    plan: HelperPlan,
+    root_index: int,
+    spec_plan: HelperPlan | None,
+) -> frozenset[int]:
+    """Callee helpers that also appear as a non-callee copy in this spec cone.
+
+    ``boolean:and-same`` / ``or-same`` leave two orig copies of the same
+    subtree (``e59`` vs ``e68``). The body calls one helper, so F-038 would
+    keep that helper opaque; grind then cannot see ``e59 ≡ e68``. Open the
+    duplicated callee's orig symbols in this function's ``unfolding`` line.
+    """
+    if spec_plan is None:
+        return frozenset()
+    callees = called_helper_spec_ids(plan, root_index)
+    if not callees:
+        return frozenset()
+    by_canon: dict[str, int] = {}
+    for cid in callees:
+        if cid < len(spec_plan.nodes):
+            by_canon[spec_plan.nodes[cid].expr.canonical()] = cid
+    starts: list[int] = []
+    for index in plan.inlined_indices(root_index):
+        spec_id = plan.spec_ident_of(index)
+        if spec_id is not None:
+            starts.append(spec_id)
+    found: set[int] = set()
+    for spec_id in starts:
+        for desc in _spec_descendants(spec_plan, spec_id, stop_at=callees):
+            canon = spec_plan.nodes[desc].expr.canonical()
+            if canon in by_canon:
+                found.add(by_canon[canon])
+    return frozenset(found)
+
+
 def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | None = None) -> list[str]:
     names: list[str] = []
     if root_index == 0:
@@ -198,13 +266,14 @@ def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | N
             names.extend(spec_names_for(plan.nodes[index].expr, plan.ident(index)))
     # Spec descendants dropped by a semantics-preserving rewrite (F-036
     # constant folding) still have to be opened so grind can see `1+2`.
-    # Stop only at helpers this function calls (F-038). A spec helper that
-    # sits in this cone but is not a callee was inlined in the body
-    # (flatten + CSE): its ``eN_*`` must unfold here.
+    # Stop only at helpers this function calls (F-038), except when the
+    # same orig subtree also appears as a non-callee copy (and-same):
+    # those callee symbols must unfold so grind can equate the two copies.
     stop_at = called_helper_spec_ids(plan, root_index)
+    walk_stop = stop_at - duplicated_callee_spec_ids(plan, root_index, spec_plan)
     if spec_plan is not None:
         for spec_id in inlined_spec:
-            for desc in _spec_descendants(spec_plan, spec_id, stop_at=stop_at):
+            for desc in _spec_descendants(spec_plan, spec_id, stop_at=walk_stop):
                 if desc in mapped_spec:
                     continue
                 mapped_spec.add(desc)
@@ -397,6 +466,245 @@ def _rebind_helpers_to_caller_cones(
     return tuple(mapped)
 
 
+def _nonnull_int_lit(expr: Expr, value: int) -> bool:
+    return isinstance(expr, Literal) and expr.value == value and not expr.nullable
+
+
+def _and_redundant_not_compare(expr: And) -> bool:
+    """``NOT (a op b) AND (a nop b)`` (or swapped) — and-same after not-compare."""
+
+    def pair(neg: Expr, cmp: Expr) -> bool:
+        if not (
+            isinstance(neg, Not)
+            and isinstance(neg.child, Compare)
+            and isinstance(cmp, Compare)
+        ):
+            return False
+        flipped = _NEGATE_CMP.get(neg.child.op)
+        return (
+            flipped == cmp.op
+            and neg.child.left.canonical() == cmp.left.canonical()
+            and neg.child.right.canonical() == cmp.right.canonical()
+        )
+
+    return pair(expr.left, expr.right) or pair(expr.right, expr.left)
+
+
+def _is_identity_wrapper(parent: TNode, child_spec_id: int) -> bool:
+    """True when ``parent`` is a sound identity rewrite of ``child_spec_id``.
+
+    ``add-zero`` / ``sub-zero`` / ``mul-one`` replace ``e5 = e6 + 0`` with
+    ``e6``. Binding the helper to the inner child leaves ``Fits 32 (e6 + 0)``
+    in the caller. The same happens for ``and-true`` / ``or-false`` /
+    ``and-same`` and for ``x AND NOT (negated x)`` after not-compare.
+    """
+    expr = parent.expr
+    child_ids = {child.index for child in parent.children}
+    if child_spec_id not in child_ids:
+        return False
+    if isinstance(expr, Arith):
+        if expr.op == "add":
+            if _nonnull_int_lit(expr.right, 0) and parent.children[0].index == child_spec_id:
+                return True
+            if _nonnull_int_lit(expr.left, 0) and parent.children[1].index == child_spec_id:
+                return True
+        elif expr.op == "sub":
+            if _nonnull_int_lit(expr.right, 0) and parent.children[0].index == child_spec_id:
+                return True
+        elif expr.op == "mul":
+            if _nonnull_int_lit(expr.right, 1) and parent.children[0].index == child_spec_id:
+                return True
+            if _nonnull_int_lit(expr.left, 1) and parent.children[1].index == child_spec_id:
+                return True
+        return False
+    if isinstance(expr, And):
+        if is_literal_true(expr.right) and parent.children[0].index == child_spec_id:
+            return True
+        if is_literal_true(expr.left) and parent.children[1].index == child_spec_id:
+            return True
+        if expr.left.canonical() == expr.right.canonical():
+            return True
+        return _and_redundant_not_compare(expr)
+    if isinstance(expr, Or):
+        if is_literal_false(expr.right) and parent.children[0].index == child_spec_id:
+            return True
+        if is_literal_false(expr.left) and parent.children[1].index == child_spec_id:
+            return True
+        if expr.left.canonical() == expr.right.canonical():
+            return True
+        return False
+    return False
+
+
+def _identity_parent_spec_id(
+    spec_nodes: tuple[TNode, ...],
+    parent_map: dict[int, int],
+    spec_id: int,
+) -> int | None:
+    parent_id = parent_map.get(spec_id)
+    if parent_id is None or parent_id == 0:
+        return None
+    parent = spec_nodes[parent_id]
+    if _is_identity_wrapper(parent, spec_id):
+        return parent_id
+    # ``NOT (NOT x)``: bind through both Nots onto the outer node.
+    if isinstance(parent.expr, Not):
+        grand_id = parent_map.get(parent_id)
+        if (
+            grand_id is not None
+            and grand_id != 0
+            and isinstance(spec_nodes[grand_id].expr, Not)
+        ):
+            return grand_id
+    return None
+
+
+def _lift_helpers_through_identity_parents(
+    impl: HelperPlan,
+    spec_nodes: tuple[TNode, ...],
+    mapping: tuple[int, ...],
+) -> tuple[int, ...]:
+    """Prefer the outer spec node an identity rewrite replaced.
+
+    ``inherit_origin`` does not overwrite an existing child origin, so
+    ``add-zero`` cannot stamp ``e5`` onto shared ``e6``. Lift the helper's
+    spec ident to that parent so ``h_e5`` proves ``e5_agrees`` (including
+    ``Fits 32 (e6_val +ℤ 0)``) instead of pushing it into ``eval_row``.
+    """
+    if not impl.helper_indices:
+        return mapping
+    mapped = list(mapping)
+    parent_map = _impl_parent_map(spec_nodes)
+    impl_parent = _impl_parent_map(impl.nodes)
+    depth = {h: len(_impl_ancestors(impl_parent, h)) for h in impl.helper_indices}
+    for helper in sorted(impl.helper_indices, key=lambda h: (-depth[h], h)):
+        spec_id = mapped[helper]
+        if spec_id < 0:
+            continue
+        helper_specs = {
+            mapped[h] for h in impl.helper_indices if h != helper and mapped[h] >= 0
+        }
+        while True:
+            nxt = _identity_parent_spec_id(spec_nodes, parent_map, spec_id)
+            if nxt is None or nxt in helper_specs:
+                break
+            previous = spec_id
+            for index, other in enumerate(mapped):
+                if index != helper and other == nxt:
+                    mapped[index] = previous
+                    break
+            mapped[helper] = nxt
+            spec_id = nxt
+    return tuple(mapped)
+
+
+def _plans_with_mapping(
+    impl: HelperPlan,
+    spec_nodes: tuple[TNode, ...],
+    mapping: tuple[int, ...],
+    helper_indices: frozenset[int] | None = None,
+) -> tuple[HelperPlan, HelperPlan]:
+    helpers = impl.helper_indices if helper_indices is None else helper_indices
+    impl_aligned = HelperPlan(
+        root=impl.root,
+        nodes=impl.nodes,
+        helper_indices=helpers,
+        spec_index=mapping,
+    )
+    spec_helpers = frozenset(
+        mapping[index] for index in helpers if index < len(mapping) and mapping[index] >= 0
+    )
+    spec_plan = HelperPlan(
+        root=spec_nodes[0],
+        nodes=spec_nodes,
+        helper_indices=spec_helpers,
+    )
+    return impl_aligned, spec_plan
+
+
+def _extract_heavy_spec_helpers(
+    impl: HelperPlan,
+    spec_nodes: tuple[TNode, ...],
+    mapping: tuple[int, ...],
+) -> tuple[HelperPlan, tuple[int, ...]]:
+    """Split inlined children whose spec cones blow ``_SPLIT_UNFOLD_NAMES``.
+
+    ``plan_helpers`` budgets impl ``op_count``. Identity rewrites and
+    duplicated spec CASE copies (SQL expanding a local) inflate the
+    *spec* unfolding line without adding impl ops. Extract the heaviest
+    mapped child until each function's unfolding fits, or no child helps.
+    A split that only drops impl ops is kept even when unfolding stays
+    large (``boolean:and-same`` reopens the callee copy).
+    """
+    helper_indices = set(impl.helper_indices)
+    mapped = list(mapping)
+    stuck: set[int] = set()
+    for _ in range(len(impl.nodes)):
+        cur_impl, spec_plan = _plans_with_mapping(
+            impl, spec_nodes, tuple(mapped), frozenset(helper_indices)
+        )
+        grew = False
+        for root in (0, *sorted(helper_indices, reverse=True)):
+            if root in stuck:
+                continue
+            names = unfolding_names(cur_impl, root, spec_plan=spec_plan)
+            if len(names) <= _SPLIT_UNFOLD_NAMES:
+                continue
+            before = len(names)
+            before_ops = len(
+                [i for i in cur_impl.inlined_indices(root) if not is_leaf(cur_impl.nodes[i].expr)]
+            )
+            inlined = set(cur_impl.inlined_indices(root))
+            best: int | None = None
+            best_size = -1
+            for index in inlined:
+                for child in cur_impl.nodes[index].children:
+                    if child.index in helper_indices or is_leaf(child.expr):
+                        continue
+                    if child.index >= len(mapped) or mapped[child.index] < 0:
+                        continue
+                    size = len(_spec_subtree_indices(spec_nodes, mapped[child.index]))
+                    if size > best_size:
+                        best = child.index
+                        best_size = size
+            if best is None:
+                stuck.add(root)
+                continue
+            helper_indices.add(best)
+            trial = HelperPlan(
+                root=impl.root,
+                nodes=impl.nodes,
+                helper_indices=frozenset(helper_indices),
+            )
+            trial_map = _rebind_helpers_to_caller_cones(trial, spec_nodes, tuple(mapped))
+            trial_map = _lift_helpers_through_identity_parents(trial, spec_nodes, trial_map)
+            trial_impl, trial_spec = _plans_with_mapping(
+                trial, spec_nodes, trial_map, frozenset(helper_indices)
+            )
+            after = len(unfolding_names(trial_impl, root, spec_plan=trial_spec))
+            after_ops = len(
+                [i for i in trial_impl.inlined_indices(root) if not is_leaf(trial_impl.nodes[i].expr)]
+            )
+            # Keep a split that shrinks unfolding *or* impl ops. and-same
+            # reopens the callee copy, so unfolding may stay large while
+            # `h_e59` still takes the arith cone out of the caller body.
+            if after > before or (after == before and after_ops >= before_ops):
+                helper_indices.discard(best)
+                stuck.add(root)
+                continue
+            mapped = list(trial_map)
+            grew = True
+            break
+        if not grew:
+            break
+    final = HelperPlan(
+        root=impl.root,
+        nodes=impl.nodes,
+        helper_indices=frozenset(helper_indices),
+    )
+    return final, tuple(mapped)
+
+
 def aligned_plans(impl_expr: Expr, spec_expr: Expr) -> tuple[HelperPlan, HelperPlan]:
     """Helpers from the body tree, bound to the root-spec tree by origin.
 
@@ -408,6 +716,12 @@ def aligned_plans(impl_expr: Expr, spec_expr: Expr) -> tuple[HelperPlan, HelperP
     structural identity (F-025). Helper roots are then rebound into their
     impl-parent spec cone so flatten/CSE cannot alias a sibling helper onto
     a nested spec node (``pricing``: ``h_e8`` must not sit inside ``h_e1``).
+
+    Identity rewrites (``add-zero``, ``and-same`` after not-compare, …)
+    then lift a helper onto the *outer* spec node they replaced, so
+    ``Fits 32 (x +ℤ 0)`` stays inside ``h_e5`` instead of ``eval_row``.
+    Nested CASE nodes are helper roots, and remaining cones whose spec
+    unfolding exceeds ``_SPLIT_UNFOLD_NAMES`` split one more child.
     """
     impl = plan_helpers(impl_expr)
     if impl_expr.canonical() == spec_expr.canonical():
@@ -415,6 +729,8 @@ def aligned_plans(impl_expr: Expr, spec_expr: Expr) -> tuple[HelperPlan, HelperP
     spec_nodes = number_nodes(spec_expr)
     mapping = match_spec_indices(impl.nodes, spec_nodes)
     mapping = _rebind_helpers_to_caller_cones(impl, spec_nodes, mapping)
+    mapping = _lift_helpers_through_identity_parents(impl, spec_nodes, mapping)
+    impl, mapping = _extract_heavy_spec_helpers(impl, spec_nodes, mapping)
     unmatched_helpers = [
         index for index in impl.helper_indices if mapping[index] < 0
     ]
@@ -424,19 +740,7 @@ def aligned_plans(impl_expr: Expr, spec_expr: Expr) -> tuple[HelperPlan, HelperP
             + ", ".join(f"e{index}" for index in sorted(unmatched_helpers))
             + " have no structural match in the pre-optimization spec tree"
         )
-    impl_aligned = HelperPlan(
-        root=impl.root,
-        nodes=impl.nodes,
-        helper_indices=impl.helper_indices,
-        spec_index=mapping,
-    )
-    spec_helpers = frozenset(mapping[index] for index in impl.helper_indices)
-    spec_plan = HelperPlan(
-        root=spec_nodes[0],
-        nodes=spec_nodes,
-        helper_indices=spec_helpers,
-    )
-    return impl_aligned, spec_plan
+    return _plans_with_mapping(impl, spec_nodes, mapping)
 
 
 def _number(expr: Expr) -> TNode:
