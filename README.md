@@ -18,7 +18,9 @@ This is research software. It is not production ready.
 - `docs/c-abi-proof-bridge.md` — zero-copy Arrow decode and the unproved `.so` proof boundary
 - `docs/helpers-5op.md` — 5-op helpers and opaque `unfoldable pub` specs
 - `docs/phase3_bottleneck_analysis.md` — Phase 3 prep: instruction-level gap vs C, low-IPC verified worker, TCB
+- `docs/python-sql-decompositions.md` — verified Python/SQL decompositions (`orig == decomp` via Rattle)
 - `rattle_spark/` — extractor, IR, optimizer, contract generator, cache, Spark driver, C-ABI harness
+- `rattle_core/decompositions/` — rewrite catalog, orig==decomp packages, negative controls
 - `experiments/phase_zero/` — reproducible Phase Zero probes
 - `benchmarks/` — Spark, PyArrow, fused C, Rattle, and Track C measurements
 - `tests/` — evaluator, optimizer, differential, fixture, and C-ABI tests
@@ -86,6 +88,14 @@ and rejects the three known escape classes with preserved witnesses
 (`a = 100` off-by-one, a negative signed/unsigned row, and `a = 101, b = 50`
 for a dropped `b < 50`). `gate` exercises negatives, `INT64_MIN`/`INT64_MAX`,
 `>` vs `>=` thresholds, NULL three-valued logic, and every CASE branch.
+
+Verified Python/SQL decompositions (domain checks and `.rt`/`.antt` on this VM;
+`rattle verdict -O3` when `RATTLE_BIN` is set):
+
+```
+PYTHONPATH=. python3 -m unittest tests.test_decompositions -v
+PYTHONPATH=. python3 -m rattle_core.decompositions --out /tmp/decomp-packages
+```
 
 Proved Milestone 1 kernels, specs from pre-optimization IR (needs Rattle):
 
