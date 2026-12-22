@@ -89,12 +89,13 @@ and rejects the three known escape classes with preserved witnesses
 for a dropped `b < 50`). `gate` exercises negatives, `INT64_MIN`/`INT64_MAX`,
 `>` vs `>=` thresholds, NULL three-valued logic, and every CASE branch.
 
-Verified Python/SQL decompositions (domain checks and `.rt`/`.antt` on this VM;
-`rattle verdict -O3` when `RATTLE_BIN` is set):
+Verified Python/SQL decompositions (domain checks and `.rt`/`.antt` when
+`RATTLE_BIN` is unset; `rattle verdict -O3` when it is set):
 
 ```
 PYTHONPATH=. python3 -m unittest tests.test_decompositions -v
 PYTHONPATH=. python3 -m rattle_core.decompositions --out /tmp/decomp-packages
+PYTHONPATH=. python3 scripts/bench_decompositions.py --rows 100000 --json
 ```
 
 Proved Milestone 1 kernels, specs from pre-optimization IR (needs Rattle):
@@ -110,6 +111,14 @@ Differential Spark tests require PySpark and a built Rattle compiler.
 ```
 PYTHONPATH=. python3 benchmarks/run_milestone1.py
 PYTHONPATH=. python3 benchmarks/run_track_c.py --rows 200000 --repeats 5
+```
+
+100k/1M-row verified-PIE decomposition bench (CPython row-loop, F-109 one-shot,
+F-110 worker `ipc_s`/`decode_s`; never reports unproved `.so`):
+
+```
+PYTHONPATH=. python3 scripts/bench_decompositions.py --rows 100000 --repeats 3
+PYTHONPATH=. python3 scripts/bench_decompositions.py --rows 1000000 --json --out /tmp/decomp-bench.json
 ```
 
 Phase 3 verified-executable harness (refuses unproved `.so`; needs a live

@@ -1,0 +1,524 @@
+"""100k / 1M-row verified-PIE batch benchmark harness.
+
+Times only a ``rattle verdict -O3`` static-PIE (via ``compile_project(proved=True)``
++ ``require_verified_pie``). Unproved ``.so`` timings are never reported. When
+``RATTLE_BIN`` is unset the harness still builds deterministic rows, runs the
+CPython / IR-evaluator baselines, and records ``verdict_claimed=False``.
+
+Timing boundaries:
+  * CPython row loop — host Python calling the workload function once per row
+    (``cpython-row-loop``). Not a verdict.
+  * Verified PIE one-shot — ``run_fileio_oneshot`` (F-109): input write + stale
+    unlink before ``t0``; subprocess + readback inside ``[t0, t1]``; RSO1
+    validate/decode after ``t1``.
+  * Verified PIE persistent FIFO ``--worker`` — ``VerifiedWorker`` (F-110):
+    ``ipc_s = t1 - t0``; ``decode_s`` is reported separately.
+  * Optional PySpark SQL (``--spark``) — not a verdict.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+from rattle_core.codec import decode_output, encode_input
+from rattle_core.decompositions.engine import Decomposition, decompose
+from rattle_core.decompositions.packages import rattle_available
+from rattle_core.decompositions.runner import python_func_name
+from rattle_core.decompositions.workloads import (
+    DecompWorkload,
+    compile_python_workload,
+    compile_sql_workload,
+    parse_workload_ref,
+)
+from rattle_core.evaluate import eval_project
+from rattle_core.ir import Project
+from rattle_core.types import DataType, OverflowError_, SqlValue
+from rattle_spark.verified_exec import (
+    ONESHOT_TIMING_BOUNDARY,
+    VerifiedWorker,
+    require_verified_pie,
+    run_fileio_oneshot,
+    validate_rso1_reply,
+)
+
+BENCH_SEED = 12345
+
+DEFAULT_BENCH_WORKLOADS: tuple[str, ...] = (
+    "pricing.python",
+    "deep_case.python",
+    "tax_bracket.python",
+    "pricing.sql",
+    "deep_case.sql",
+    "tax_bracket.sql",
+)
+
+HONESTY = (
+    "PROXY / cpython-row-loop / pyspark-sql numbers are not a rattle verdict. "
+    "Verified PIE numbers require RATTLE_BIN and rattle verdict -O3. "
+    "Unproved .so timings are never reported."
+)
+
+
+@dataclass
+class BenchWorkload:
+    ref: str
+    workload: DecompWorkload
+    language: str
+    decomp: Decomposition
+
+
+def generate_bench_rows(
+    project: Project,
+    nrows: int,
+    *,
+    seed: int = BENCH_SEED,
+) -> list[tuple[SqlValue, ...]]:
+    """Deterministic in-range rows so ANSI/CHECKED overflow does not fire.
+
+    Magnitudes stay small enough for ``tax_bracket`` / ``clamped_kpi`` doubling.
+    Nullable columns insert ``None`` on a sparse cadence (same 17-stride as
+    Phase 3); non-nullable Python workloads never see NULL (F-097).
+    """
+    rows: list[tuple[SqlValue, ...]] = []
+    for i in range(nrows):
+        row: list[SqlValue] = []
+        for j, field in enumerate(project.inputs):
+            if field.nullable and nrows >= 8 and i % 17 == 0:
+                row.append(None)
+                continue
+            if field.dtype is DataType.BOOL:
+                row.append(bool((i + seed + j) & 1))
+            elif field.dtype is DataType.INT64:
+                row.append(((i + seed + j * 19) % 200) - 50)
+            else:
+                row.append(((i + seed + j * 13) % 80) - 10)
+        rows.append(tuple(row))
+    return rows
+
+
+def rows_to_columns(
+    project: Project, rows: Sequence[Sequence[SqlValue]]
+) -> list[tuple[SqlValue, ...]]:
+    if not rows:
+        return [() for _ in project.inputs]
+    return [tuple(col) for col in zip(*rows)]
+
+
+def encode_rows(project: Project, rows: Sequence[Sequence[SqlValue]]) -> bytes:
+    return encode_input(project.inputs, rows_to_columns(project, rows))
+
+
+def reference_column(project: Project, rows: Sequence[Sequence[SqlValue]]) -> list[SqlValue]:
+    """``eval_project`` output column. Bench rows must not overflow."""
+    try:
+        return [row[0] for row in eval_project(project, rows)]
+    except OverflowError_ as exc:
+        raise AssertionError(
+            "bench rows overflowed the reference evaluator; shrink generate_bench_rows"
+        ) from exc
+
+
+def values_fingerprint(values: Sequence[SqlValue]) -> str:
+    digest = hashlib.sha256()
+    for value in values:
+        if value is None:
+            digest.update(b"N")
+        else:
+            digest.update(b"V")
+            digest.update(repr(value).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def assert_pie_parity(
+    encoded: bytes,
+    payload: bytes,
+    expected: Sequence[SqlValue],
+    *,
+    exit_code: int = 0,
+) -> dict[str, Any]:
+    """Bit-for-bit ``.rso1`` vs reference column on all N rows."""
+    if exit_code != 0:
+        raise AssertionError(f"verified PIE exited {exit_code}, expected 0")
+    validate_rso1_reply(payload, encoded)
+    status, _dtype, values = decode_output(encoded)
+    if status != 0:
+        raise AssertionError(
+            f"verified PIE RSO1 status={status} (overflow) on in-range bench rows"
+        )
+    got = list(values)
+    expect = list(expected)
+    if got != expect:
+        for i, (left, right) in enumerate(zip(got, expect)):
+            if left != right:
+                raise AssertionError(
+                    f"verified PIE != reference at row {i}: pie={left!r} ref={right!r}"
+                )
+        raise AssertionError(
+            f"verified PIE length {len(got)} != reference length {len(expect)}"
+        )
+    return {
+        "rows": len(expect),
+        "equal": True,
+        "sha256": values_fingerprint(expect),
+        "pie_sha256": values_fingerprint(got),
+    }
+
+
+def time_cpython_row_loop(
+    source: str, rows: Sequence[Sequence[SqlValue]], *, repeats: int
+) -> dict[str, Any]:
+    func = python_func_name(source)
+    ns: dict[str, Any] = {}
+    exec(source, ns)
+    fn = ns[func]
+    samples: list[float] = []
+    last: list[object] = []
+    for _ in range(repeats):
+        started = time.perf_counter()
+        last = [fn(*row) for row in rows]  # genuine per-row CPython baseline
+        samples.append(time.perf_counter() - started)
+    samples.sort()
+    return {
+        "label": "cpython-row-loop",
+        "not_a_verdict": True,
+        "repeats": repeats,
+        "median_s": samples[len(samples) // 2],
+        "samples_s": samples,
+        "rows": len(rows),
+        "sha256": values_fingerprint(last),
+    }
+
+
+def time_ir_evaluator(project: Project, rows: Sequence[Sequence[SqlValue]], *, repeats: int) -> dict[str, Any]:
+    samples: list[float] = []
+    last: list[SqlValue] = []
+    for _ in range(repeats):
+        started = time.perf_counter()
+        last = [row[0] for row in eval_project(project, rows)]
+        samples.append(time.perf_counter() - started)
+    samples.sort()
+    return {
+        "label": "PROXY-ir-evaluator",
+        "not_a_verdict": True,
+        "repeats": repeats,
+        "median_s": samples[len(samples) // 2],
+        "samples_s": samples,
+        "rows": len(rows),
+        "sha256": values_fingerprint(last),
+    }
+
+
+def time_pie_oneshot(
+    pie,
+    payload: bytes,
+    expected: Sequence[SqlValue],
+    work: Path,
+    *,
+    repeats: int,
+) -> dict[str, Any]:
+    src = work / "in.rsk1"
+    dst = work / "out.rso1"
+    samples: list[float] = []
+    last = b""
+    last_code = 0
+    for _ in range(repeats):
+        code, encoded, elapsed = run_fileio_oneshot(pie.binary, src, dst, payload)
+        last, last_code = encoded, code
+        samples.append(elapsed)
+    parity = assert_pie_parity(last, payload, expected, exit_code=last_code)
+    samples.sort()
+    return {
+        "label": "verified-pie-oneshot-rattle-verdict-O3",
+        "not_a_verdict": False,
+        "timing_boundary": ONESHOT_TIMING_BOUNDARY,
+        "sha256": pie.sha256,
+        "artifact": pie.artifact,
+        "repeats": repeats,
+        "median_s": samples[len(samples) // 2],
+        "samples_s": samples,
+        "rows": len(expected),
+        "parity": parity,
+        "smoke_check": False,
+    }
+
+
+def time_pie_worker(
+    pie,
+    payload: bytes,
+    expected: Sequence[SqlValue],
+    work: Path,
+    *,
+    repeats: int,
+) -> dict[str, Any]:
+    ipc: list[float] = []
+    decode: list[float] = []
+    last = b""
+    with VerifiedWorker.start(pie, work) as worker:
+        for _ in range(repeats):
+            encoded, times = worker.run_batch(payload)
+            last = encoded
+            ipc.append(times.ipc_s)
+            decode.append(times.decode_s)
+    parity = assert_pie_parity(last, payload, expected, exit_code=0)
+    ipc.sort()
+    decode.sort()
+    return {
+        "label": "verified-pie-worker-rattle-verdict-O3",
+        "not_a_verdict": False,
+        "sha256": pie.sha256,
+        "artifact": pie.artifact,
+        "repeats": repeats,
+        "ipc_s_median": ipc[len(ipc) // 2],
+        "ipc_s_samples": ipc,
+        "decode_s_median": decode[len(decode) // 2],
+        "decode_s_samples": decode,
+        "rows": len(expected),
+        "parity": parity,
+        "f110": "ipc_s is t1-t0 (FIFO round trip); decode_s is RSO1 validation after t1",
+        "smoke_check": False,
+    }
+
+
+def time_pyspark_sql(
+    sql: str,
+    project: Project,
+    rows: Sequence[Sequence[SqlValue]],
+    *,
+    repeats: int,
+) -> dict[str, Any]:
+    from pyspark.sql import SparkSession
+    from pyspark.sql.types import IntegerType, LongType, StructField, StructType
+
+    spark = (
+        SparkSession.builder.master("local[1]")
+        .appName("rattle-spark-decomp-bench")
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.sql.ansi.enabled", "true")
+        .config("spark.ui.enabled", "false")
+        .getOrCreate()
+    )
+    try:
+        fields = []
+        for field in project.inputs:
+            spark_type = LongType() if field.dtype is DataType.INT64 else IntegerType()
+            fields.append(StructField(field.name, spark_type, field.nullable))
+        schema = StructType(fields)
+        data = [tuple(row) for row in rows]
+        df = spark.createDataFrame(data, schema=schema)
+        df.createOrReplaceTempView("t")
+        query = f"SELECT ({sql}) AS result FROM t"
+        samples: list[float] = []
+        for _ in range(repeats):
+            started = time.perf_counter()
+            spark.sql(query).collect()
+            samples.append(time.perf_counter() - started)
+        samples.sort()
+        return {
+            "label": "pyspark-sql",
+            "not_a_verdict": True,
+            "repeats": repeats,
+            "median_s": samples[len(samples) // 2],
+            "samples_s": samples,
+            "rows": len(rows),
+        }
+    finally:
+        spark.stop()
+
+
+def _compile_front(workload: DecompWorkload, language: str):
+    if language == "python":
+        return compile_python_workload(workload)
+    if language == "sql":
+        return compile_sql_workload(workload)
+    raise ValueError(language)
+
+
+def load_bench_workload(ref: str) -> BenchWorkload:
+    workload, language = parse_workload_ref(ref)
+    front = _compile_front(workload, language)
+    decomp = decompose(front.project, name=ref, language=language)
+    return BenchWorkload(ref=ref, workload=workload, language=language, decomp=decomp)
+
+
+def bench_one(
+    item: BenchWorkload,
+    *,
+    nrows: int,
+    repeats: int,
+    spark: bool,
+    work: Path,
+) -> dict[str, Any]:
+    orig = item.decomp.orig
+    rows = generate_bench_rows(orig, nrows)
+    expected = reference_column(orig, rows)
+    report: dict[str, Any] = {
+        "name": item.ref,
+        "language": item.language,
+        "proof_class": item.decomp.proof_class,
+        "applied": list(item.decomp.applied),
+        "helper_count": item.decomp.helper_count,
+        "orig_ops": item.decomp.notes[0] if item.decomp.notes else None,
+        "notes": list(item.decomp.notes),
+        "nrows": nrows,
+        "reference_sha256": values_fingerprint(expected),
+        "rattle_available": rattle_available(),
+        "verdict_claimed": False,
+    }
+    if item.language == "python" and item.workload.python:
+        py = time_cpython_row_loop(item.workload.python, rows, repeats=repeats)
+        report["cpython_row_loop"] = py
+        if py["sha256"] != report["reference_sha256"]:
+            # CPython is arbitrary-precision; in-range rows must still match IR.
+            raise AssertionError(f"{item.ref}: cpython-row-loop != eval_project(orig)")
+    report["ir_evaluator"] = time_ir_evaluator(orig, rows, repeats=repeats)
+
+    if spark and item.language == "sql" and item.workload.sql:
+        try:
+            report["pyspark_sql"] = time_pyspark_sql(
+                item.workload.sql, orig, rows, repeats=max(1, repeats)
+            )
+        except Exception as exc:  # Spark is optional even with --spark
+            report["pyspark_sql"] = {"skipped": str(exc), "not_a_verdict": True}
+
+    if not rattle_available():
+        report["verified_pie"] = {
+            "skipped": "RATTLE_BIN unset; not a rattle verdict -O3 number",
+            "not_a_verdict": True,
+        }
+        return report
+
+    from rattle_core.compile import compile_project
+
+    compiled = compile_project(
+        item.decomp.decomp, proved=True, spec_project=item.decomp.orig
+    )
+    if not compiled.proved:
+        raise RuntimeError(
+            f"rattle verdict -O3 failed for {item.ref}: {compiled.log[-2000:]}"
+        )
+    pie = require_verified_pie(compiled.binary)
+    payload = encode_rows(orig, rows)
+    oneshot_dir = work / "oneshot"
+    worker_dir = work / "worker"
+    oneshot_dir.mkdir(parents=True, exist_ok=True)
+    worker_dir.mkdir(parents=True, exist_ok=True)
+    report["verified_pie"] = {
+        "oneshot": time_pie_oneshot(
+            pie, payload, expected, oneshot_dir, repeats=repeats
+        ),
+        "worker": time_pie_worker(
+            pie, payload, expected, worker_dir, repeats=repeats
+        ),
+        "compile_seconds": compiled.compile_seconds,
+        "verify_seconds": compiled.verify_seconds,
+        "verdict": (compiled.verdict or "")[:500],
+        "binary": str(pie.binary),
+        "sha256": pie.sha256,
+        "not_a_verdict": False,
+    }
+    report["verdict_claimed"] = True
+    return report
+
+
+def run_bench(
+    *,
+    nrows: int,
+    workloads: Sequence[str],
+    repeats: int,
+    spark: bool,
+    out_dir: Path | None = None,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    reports: list[dict[str, Any]] = []
+    root = Path(out_dir) if out_dir is not None else Path(tempfile.mkdtemp(prefix="decomp-bench-"))
+    root.mkdir(parents=True, exist_ok=True)
+    for ref in workloads:
+        item = load_bench_workload(ref)
+        reports.append(
+            bench_one(item, nrows=nrows, repeats=repeats, spark=spark, work=root / ref)
+        )
+    summary = {
+        "nrows": nrows,
+        "repeats": repeats,
+        "workloads": reports,
+        "rattle_available": rattle_available(),
+        "verdict_claimed": any(row.get("verdict_claimed") for row in reports),
+        "honesty": HONESTY,
+        "elapsed_s": round(time.perf_counter() - started, 4),
+        "seed": BENCH_SEED,
+        "default_workloads": list(DEFAULT_BENCH_WORKLOADS),
+    }
+    return summary
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "100k/1M-row verified-PIE batch benchmark. "
+            "Requires RATTLE_BIN for verified numbers; never reports unproved .so."
+        )
+    )
+    parser.add_argument("--rows", type=int, default=100_000, help="row count (e.g. 100000, 1000000)")
+    parser.add_argument(
+        "--workloads",
+        default=",".join(DEFAULT_BENCH_WORKLOADS),
+        help="comma-separated name.python / name.sql refs",
+    )
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--out", type=Path, default=None, help="write JSON here (file or directory)")
+    parser.add_argument("--json", action="store_true", help="print the summary as JSON")
+    parser.add_argument(
+        "--spark",
+        action="store_true",
+        help="optional PySpark SQL baseline for SQL workloads (not a verdict)",
+    )
+    args = parser.parse_args(argv)
+    if args.rows <= 0:
+        parser.error("--rows must be positive")
+    refs = [part.strip() for part in args.workloads.split(",") if part.strip()]
+    if not refs:
+        parser.error("--workloads is empty")
+    out_dir = args.out
+    out_file = None
+    if out_dir is not None and (out_dir.suffix == ".json" or not out_dir.exists() and str(out_dir).endswith(".json")):
+        out_file = out_dir
+        out_dir = out_dir.parent if out_dir.parent != Path("") else Path(".")
+    summary = run_bench(
+        nrows=args.rows, workloads=refs, repeats=args.repeats, spark=args.spark, out_dir=out_dir
+    )
+    if out_file is not None:
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(json.dumps(summary, indent=2, default=str) + "\n")
+    elif args.out is not None:
+        dest = Path(args.out) / f"decomp_bench_{args.rows}.json"
+        dest.write_text(json.dumps(summary, indent=2, default=str) + "\n")
+    if args.json:
+        print(json.dumps(summary, indent=2, default=str))
+    else:
+        print(f"rattle: {summary['rattle_available']}  verdict_claimed: {summary['verdict_claimed']}")
+        print(f"rows={summary['nrows']} repeats={summary['repeats']}")
+        for row in summary["workloads"]:
+            pie = row.get("verified_pie") or {}
+            oneshot = (pie.get("oneshot") or {}).get("median_s") if isinstance(pie, dict) else None
+            worker = (pie.get("worker") or {}).get("ipc_s_median") if isinstance(pie, dict) else None
+            py = (row.get("cpython_row_loop") or {}).get("median_s")
+            print(
+                f"  {row['name']}: helpers={row['helper_count']} "
+                f"cpython={py} oneshot={oneshot} worker_ipc={worker} "
+                f"verdict={row['verdict_claimed']}"
+            )
+        print(summary["honesty"])
+        print(f"elapsed {summary['elapsed_s']}s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

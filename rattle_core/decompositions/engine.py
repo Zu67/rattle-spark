@@ -21,6 +21,7 @@ from rattle_core.helpers import (
     MAX_INLINE_OPS,
     HelperPlan,
     aligned_plans,
+    is_leaf,
     op_count,
     plan_helpers,
 )
@@ -28,18 +29,36 @@ from rattle_core.ir import (
     And,
     Arith,
     CaseWhen,
+    CastNull,
     Column,
+    Compare,
     Expr,
     Literal,
+    Not,
     Or,
     Project,
     can_overflow,
     inherit_origin,
+    is_literal_false,
+    is_literal_true,
     replace_children,
     stamp_origins,
 )
 from rattle_core.optimize import OptResult, optimize
 from rattle_core.types import DataType
+
+# x * 2 → x + x duplicates ``x``. Only fire on a leaf or a tiny cone so a
+# large helper-sized subtree is never copied. ``op_count`` of a leaf is 0.
+MUL_TWO_MAX_OPS = 2
+
+_NEGATE_CMP = {
+    "gt": "le",
+    "ge": "lt",
+    "lt": "ge",
+    "le": "gt",
+    "eq": "neq",
+    "neq": "eq",
+}
 
 RewriteFn = Callable[[Expr], tuple[Expr, Optional[str]]]
 
@@ -151,17 +170,24 @@ def rewrite_mul_one(expr: Expr) -> tuple[Expr, Optional[str]]:
     return expr, None
 
 
+def _small_mul_two_operand(expr: Expr) -> bool:
+    """True when ``x * 2 → x + x`` would not duplicate a large subtree."""
+    return is_leaf(expr) or op_count(expr) <= MUL_TWO_MAX_OPS
+
+
 def rewrite_mul_two(expr: Expr) -> tuple[Expr, Optional[str]]:
-    """``x * 2`` / ``2 * x`` → ``x + x``.
+    """``x * 2`` / ``2 * x`` → ``x + x`` when ``x`` is a leaf or tiny cone.
 
     Under two's-complement wrap and under checked ``Fits``, ``2x`` overflows
     iff ``x + x`` does. NULL of ``x`` is preserved (both sides NULL → NULL).
+    Guarded by ``op_count(x) <= MUL_TWO_MAX_OPS`` so a 5-op helper cone is
+    never copied. ``x * 0`` is **not** rewritten (NULL and overflow of ``x``).
     """
     if not isinstance(expr, Arith) or expr.op != "mul":
         return expr, None
-    if _is_int_lit(expr.right, 2):
+    if _is_int_lit(expr.right, 2) and _small_mul_two_operand(expr.left):
         return _arith_copy(expr, "add", expr.left, expr.left), "algebraic:mul-two"
-    if _is_int_lit(expr.left, 2):
+    if _is_int_lit(expr.left, 2) and _small_mul_two_operand(expr.right):
         return _arith_copy(expr, "add", expr.right, expr.right), "algebraic:mul-two"
     return expr, None
 
@@ -220,6 +246,132 @@ def rewrite_or_same(expr: Expr) -> tuple[Expr, Optional[str]]:
     return expr, None
 
 
+def rewrite_and_true(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``x AND TRUE`` / ``TRUE AND x`` → ``x``.
+
+    Kleene 3VL: ``NULL AND TRUE`` is NULL, ``FALSE AND TRUE`` is FALSE.
+    Overflow of ``x`` is still evaluated (TRUE does not short-circuit AND).
+    ``x AND FALSE → FALSE`` is **not** applied: ``x`` is evaluated first and
+    ANSI overflow of ``x`` must still trap (docs/semantics.md).
+    """
+    if not isinstance(expr, And):
+        return expr, None
+    if is_literal_true(expr.right):
+        return expr.left, "boolean:and-true"
+    if is_literal_true(expr.left):
+        return expr.right, "boolean:and-true"
+    return expr, None
+
+
+def rewrite_or_false(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``x OR FALSE`` / ``FALSE OR x`` → ``x``.
+
+    Kleene 3VL: ``NULL OR FALSE`` is NULL, ``TRUE OR FALSE`` is TRUE.
+    Overflow of ``x`` is still evaluated (FALSE does not short-circuit OR).
+    ``x OR TRUE → TRUE`` is **not** applied: overflow of ``x`` must still trap.
+    """
+    if not isinstance(expr, Or):
+        return expr, None
+    if is_literal_false(expr.right):
+        return expr.left, "boolean:or-false"
+    if is_literal_false(expr.left):
+        return expr.right, "boolean:or-false"
+    return expr, None
+
+
+def rewrite_double_not(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``NOT (NOT x)`` → ``x``. ``NOT NULL`` is NULL, so double-NOT keeps NULL."""
+    if isinstance(expr, Not) and isinstance(expr.child, Not):
+        return expr.child.child, "boolean:double-not"
+    return expr, None
+
+
+def rewrite_not_compare(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``NOT (a op b)`` → ``a negated-op b``.
+
+    Comparisons yield NULL if either operand is NULL; ``NOT NULL`` is NULL,
+    and the negated comparison is also NULL. Integer trichotomy holds on
+    non-NULL values. Overflow of ``a``/``b`` is evaluated left-then-right
+    on both sides (F-046).
+    """
+    if not isinstance(expr, Not) or not isinstance(expr.child, Compare):
+        return expr, None
+    cmp = expr.child
+    flipped = _NEGATE_CMP.get(cmp.op)
+    if flipped is None:
+        return expr, None
+    node = Compare(
+        dtype=cmp.dtype,
+        nullable=cmp.nullable,
+        op=flipped,
+        left=cmp.left,
+        right=cmp.right,
+    )
+    inherit_origin(node, expr)
+    return node, f"boolean:not-{cmp.op}"
+
+
+def rewrite_case_false_drop(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """Drop ``WHEN FALSE`` / ``WHEN NULL`` branches (never taken).
+
+    Untaken THEN values stay unevaluated, matching ANSI overflow. A NULL
+    condition is not TRUE, so it is also dead.
+    """
+    if not isinstance(expr, CaseWhen):
+        return expr, None
+    kept: list[tuple[Expr, Expr]] = []
+    changed = False
+    for cond, value in expr.branches:
+        if is_literal_false(cond) or (isinstance(cond, Literal) and cond.value is None):
+            changed = True
+            continue
+        kept.append((cond, value))
+    if not changed:
+        return expr, None
+    if not kept:
+        if expr.otherwise is None:
+            null = CastNull(dtype=expr.dtype, nullable=True)
+            inherit_origin(null, expr)
+            return null, "control:case-false-drop"
+        return expr.otherwise, "control:case-false-drop"
+    nullable = True if expr.otherwise is None else expr.otherwise.nullable
+    nullable = nullable or any(v.nullable for _, v in kept)
+    node = CaseWhen(
+        dtype=expr.dtype,
+        nullable=nullable,
+        branches=tuple(kept),
+        otherwise=expr.otherwise,
+    )
+    inherit_origin(node, expr)
+    return node, "control:case-false-drop"
+
+
+def rewrite_case_true_collapse(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``WHEN TRUE THEN a`` collapses: leading TRUE → ``a``; later TRUE → ELSE.
+
+    Earlier live WHENs stay: their conditions (and overflow) still run, so a
+    non-leading TRUE cannot skip them. Remaining WHENs after TRUE are dead.
+    """
+    if not isinstance(expr, CaseWhen):
+        return expr, None
+    kept: list[tuple[Expr, Expr]] = []
+    for cond, value in expr.branches:
+        if is_literal_true(cond):
+            if not kept:
+                return value, "control:case-true-collapse"
+            nullable = value.nullable or any(v.nullable for _, v in kept)
+            node = CaseWhen(
+                dtype=expr.dtype,
+                nullable=nullable,
+                branches=tuple(kept),
+                otherwise=value,
+            )
+            inherit_origin(node, expr)
+            return node, "control:case-true-collapse"
+        kept.append((cond, value))
+    return expr, None
+
+
 SOUND_RULES: tuple[RewriteRule, ...] = (
     RewriteRule(
         "add-zero",
@@ -241,22 +393,45 @@ SOUND_RULES: tuple[RewriteRule, ...] = (
     ),
     RewriteRule(
         "mul-two",
-        "x * 2 / 2 * x → x + x",
-        "2x overflows iff x+x overflows under Fits or wrap; NULL of x is kept.",
+        "x * 2 / 2 * x → x + x on a leaf/tiny cone (op_count <= 2)",
+        "2x overflows iff x+x under Fits or wrap; NULL of x is kept. "
+        "Large cones are not duplicated. x*(-1) is not rewritten "
+        "(INT32_MIN/INT64_MIN overflow; grind would need an integer lemma).",
         rewrite_mul_two,
         changes_operator=True,
     ),
     RewriteRule(
         "sub-self-zero",
         "x - x → 0 when x is non-null and overflow-free",
-        "NULL-NULL is NULL; overflowing x must still trap. Guarded.",
+        "NULL-NULL is NULL; overflowing x must still trap. Guarded. x*0 is never rewritten.",
         rewrite_sub_self,
     ),
     RewriteRule(
-        "flatten-nested-case",
-        "Nested ELSE CASE → multi-WHEN CASE",
-        "NULL/FALSE outer WHEN is not taken, matching sequential WHEN order.",
-        rewrite_flatten_case,
+        "and-true",
+        "x AND TRUE / TRUE AND x → x",
+        "NULL AND TRUE is NULL (Kleene). Overflow of x is evaluated. "
+        "x AND FALSE → FALSE is unsound when x overflows.",
+        rewrite_and_true,
+    ),
+    RewriteRule(
+        "or-false",
+        "x OR FALSE / FALSE OR x → x",
+        "NULL OR FALSE is NULL (Kleene). Overflow of x is evaluated. "
+        "x OR TRUE → TRUE is unsound when x overflows.",
+        rewrite_or_false,
+    ),
+    RewriteRule(
+        "double-not",
+        "NOT (NOT x) → x",
+        "NOT NULL is NULL, so double-NOT preserves NULL and overflow of x.",
+        rewrite_double_not,
+    ),
+    RewriteRule(
+        "not-compare",
+        "NOT (a op b) → a negated-op b",
+        "NULL comparisons and NOT NULL are both NULL. Integer trichotomy on values.",
+        rewrite_not_compare,
+        changes_operator=True,
     ),
     RewriteRule(
         "and-same",
@@ -269,6 +444,24 @@ SOUND_RULES: tuple[RewriteRule, ...] = (
         "x OR x → x",
         "Left-to-right OR of the same cone evaluates x once vs twice equivalently.",
         rewrite_or_same,
+    ),
+    RewriteRule(
+        "case-false-drop",
+        "CASE WHEN FALSE/NULL THEN a … drops the dead branch",
+        "FALSE/NULL WHEN is not taken; untaken THEN overflow is not evaluated.",
+        rewrite_case_false_drop,
+    ),
+    RewriteRule(
+        "case-true-collapse",
+        "CASE WHEN TRUE THEN a … collapses to a (no earlier live WHEN)",
+        "A leading TRUE is taken; a later TRUE becomes ELSE so earlier WHENs still run.",
+        rewrite_case_true_collapse,
+    ),
+    RewriteRule(
+        "flatten-nested-case",
+        "Nested ELSE CASE → multi-WHEN CASE",
+        "NULL/FALSE outer WHEN is not taken, matching sequential WHEN order.",
+        rewrite_flatten_case,
     ),
 )
 

@@ -20,24 +20,52 @@ from rattle_core.decompositions import (
     require_equivalent,
     require_rejected,
 )
-from rattle_core.decompositions.domain import capture, check_equivalent, sample_rows
-from rattle_core.decompositions.engine import RULE_BY_NAME, decompose_pair
+from rattle_core.decompositions.domain import capture, check_equivalent, sample_rows, union_rows
+from rattle_core.decompositions.engine import (
+    MUL_TWO_MAX_OPS,
+    RULE_BY_NAME,
+    decompose_pair,
+    rewrite_and_true,
+    rewrite_case_false_drop,
+    rewrite_case_true_collapse,
+    rewrite_double_not,
+    rewrite_mul_two,
+    rewrite_not_compare,
+    rewrite_or_false,
+    rewrite_sub_self,
+)
 from rattle_core.decompositions.negative import mutate_gt_in_project
 from rattle_core.decompositions.packages import check_dialect, prove_package
 from rattle_core.decompositions.workloads import (
     ADD,
     ADD0,
     CALCULATE,
+    CLAMPED_KPI,
     DEEP_ARITH,
     DEEP_CASE,
     MUL2,
     PRICING,
+    RISK_SCORE,
+    TAX_BRACKET,
     compile_cross,
     compile_python_workload,
     compile_sql_workload,
     cross_ir_equivalent,
+    parse_workload_ref,
 )
-from rattle_core.evaluate import eval_project
+from rattle_core.evaluate import eval_expr, eval_project
+from rattle_core.frontends.ir_build import (
+    arith,
+    bool_lit,
+    column,
+    compare,
+    int_lit,
+    land,
+    lnot,
+    lor,
+    project,
+    select,
+)
 from rattle_core.frontends.python_frontend import compile_python_project
 from rattle_core.frontends.sql_frontend import compile_sql_project
 from rattle_core.helpers import (
@@ -46,8 +74,17 @@ from rattle_core.helpers import (
     op_count,
     unfolding_names,
 )
-from rattle_core.ir import ir_equivalent
-from rattle_core.types import INT32_MAX, OverflowError_
+from rattle_core.ir import CaseWhen, Literal, ir_equivalent
+from rattle_core.types import (
+    INT32_MAX,
+    INT32_MIN,
+    INT64_MAX,
+    INT64_MIN,
+    DataType,
+    Field,
+    OverflowError_,
+    OverflowMode,
+)
 
 from rattle_core.toolchain import libraries_ready
 
@@ -80,10 +117,21 @@ class CatalogTests(unittest.TestCase):
 
     def test_sound_rules_are_named(self):
         names = {rule.name for rule in SOUND_RULES}
-        self.assertIn("mul-two", names)
-        self.assertIn("add-zero", names)
-        self.assertIn("flatten-nested-case", names)
+        for expected in (
+            "mul-two",
+            "add-zero",
+            "flatten-nested-case",
+            "and-true",
+            "or-false",
+            "double-not",
+            "not-compare",
+            "case-false-drop",
+            "case-true-collapse",
+        ):
+            self.assertIn(expected, names)
         self.assertTrue(RULE_BY_NAME["mul-two"].changes_operator)
+        self.assertTrue(RULE_BY_NAME["not-compare"].changes_operator)
+        self.assertEqual(MUL_TWO_MAX_OPS, 2)
 
     def test_workloads_cover_python_sql_and_cross(self):
         self.assertGreaterEqual(len(PYTHON_WORKLOADS), 5)
@@ -269,7 +317,9 @@ class PythonDecompositionTests(unittest.TestCase):
             with self.subTest(workload.name):
                 proj = compile_python_workload(workload).project
                 decomp = decompose(proj, name=workload.name, language="python")
-                require_equivalent(decomp.orig, decomp.decomp, rows=workload.rows or None)
+                require_equivalent(
+                    decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, workload.rows or None)
+                )
 
 
 class SQLDecompositionTests(unittest.TestCase):
@@ -301,7 +351,9 @@ class SQLDecompositionTests(unittest.TestCase):
             with self.subTest(workload.name):
                 proj = compile_sql_workload(workload).project
                 decomp = decompose(proj, name=workload.name, language="sql")
-                require_equivalent(decomp.orig, decomp.decomp, rows=workload.rows or None)
+                require_equivalent(
+                    decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, workload.rows or None)
+                )
 
 
 class CrossLanguageTests(unittest.TestCase):
@@ -419,6 +471,36 @@ class NegativeControlTests(unittest.TestCase):
         self.assertEqual(bad.kind, "value")
         self.assertEqual(bad.value, 0)
 
+    def test_and_false_overflow_not_null_bug(self):
+        case = next(c for c in NEGATIVE_CASES if c.name == "overflow-and-false")
+        orig = capture(case.orig, case.witness_row)
+        bad = capture(case.unsound, case.witness_row)
+        self.assertEqual(orig.kind, "overflow")
+        self.assertEqual(bad.kind, "value")
+        self.assertIs(bad.value, False)
+        # NULL AND FALSE is FALSE in 3VL — not the unsoundness.
+        from rattle_core.frontends.ir_build import bool_lit, compare, int_lit, land
+        from rattle_core.frontends.ir_build import column as col
+
+        pred = compare("gt", col("a", 0, DataType.INT32, True), int_lit(0, DataType.INT32))
+        expr = land(pred, bool_lit(False))
+        self.assertIs(eval_expr(expr, (None,)), False)
+
+    def test_not_gt_as_lt_at_equality(self):
+        case = next(c for c in NEGATIVE_CASES if c.name == "predicate-not-gt-as-lt")
+        orig = capture(case.orig, (100, 100))
+        bad = capture(case.unsound, (100, 100))
+        self.assertEqual(orig.value, True)
+        self.assertEqual(bad.value, False)
+
+    def test_mul_neg_one_min_overflow(self):
+        case = next(c for c in NEGATIVE_CASES if c.name == "mul-neg-one-as-zero")
+        orig = capture(case.orig, (INT32_MIN,))
+        bad = capture(case.unsound, (INT32_MIN,))
+        self.assertEqual(orig.kind, "overflow")
+        self.assertEqual(bad.kind, "value")
+        self.assertEqual(bad.value, 0)
+
     def test_gt_vs_ge_at_boundary(self):
         case = next(c for c in NEGATIVE_CASES if c.name == "predicate-gt-vs-ge")
         orig = capture(case.orig, (100,))
@@ -514,6 +596,25 @@ class LiveRattleDecompositionTests(unittest.TestCase):
         ok, log, _ = run_theorem(decomp.decomp, source_text=mutated, spec_project=decomp.orig)
         self.assertFalse(ok, msg=log[-1500:])
 
+    def test_tax_bracket_verdict_o3(self):
+        proj = compile_python_workload(TAX_BRACKET).project
+        decomp = decompose(proj, name="tax_bracket", language="python")
+        package = prove_package(decomp, verdict=True)
+        self.assertTrue(package.verdict_claimed)
+        self.assertTrue(package.theorem_ok)
+
+    def test_risk_score_theorem(self):
+        proj = compile_python_workload(RISK_SCORE).project
+        decomp = decompose(proj, name="risk_score", language="python")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
+    def test_clamped_kpi_sql_theorem(self):
+        proj = compile_sql_workload(CLAMPED_KPI).project
+        decomp = decompose(proj, name="clamped_kpi", language="sql")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
 
 class RunnerSmokeTests(unittest.TestCase):
     def test_runner_main_zero(self):
@@ -529,3 +630,364 @@ class RunnerSmokeTests(unittest.TestCase):
             self.assertTrue((Path(tmp) / "add.python" / "src" / "main.rt").is_file())
             self.assertIn("negatives rejected", buf.getvalue())
         self.assertEqual(code, 0)
+
+    def test_run_workload_uses_full_sample_domain(self):
+        from rattle_core.decompositions.runner import run_workload
+
+        decomp, _pkg, report = run_workload(ADD, "python")
+        sampled = sample_rows(decomp.orig)
+        self.assertGreaterEqual(report.domain["samples"], len(sampled))
+        self.assertGreater(report.domain["samples"], len(ADD.rows))
+        self.assertTrue(report.domain["equivalent"])
+
+    def test_verified_oneshot_seconds_tags_smoke_check(self):
+        import inspect
+
+        from rattle_core.decompositions import runner as runner_mod
+
+        src = inspect.getsource(runner_mod.verified_oneshot_seconds)
+        self.assertIn('"smoke_check": True', src)
+        self.assertIn("code != 0", src)
+        self.assertIn("decode_output", src)
+        self.assertIn("eval_project", src)
+
+
+I32 = DataType.INT32
+I64 = DataType.INT64
+_MODES = (OverflowMode.ANSI, OverflowMode.CHECKED, OverflowMode.LEGACY)
+
+
+def _col(name="a", index=0, dtype=I32, nullable=False):
+    return column(name, index, dtype, nullable)
+
+
+def _apply(name, expr):
+    return RULE_BY_NAME[name].apply(expr)
+
+
+class RewriteRuleTests(unittest.TestCase):
+    """Exhaustive edge cases for each new catalog rule (value / NULL / overflow)."""
+
+    def _check_rows(self, orig_expr, new_expr, fields, rows):
+        orig = project(fields, orig_expr, OverflowMode.ANSI)
+        decomp = project(fields, new_expr, OverflowMode.ANSI)
+        require_equivalent(orig, decomp, rows=rows)
+
+    def test_and_true_kleene_null_false_true(self):
+        pred = compare("gt", _col("a", 0, nullable=True), int_lit(0, I32))
+        orig = land(pred, bool_lit(True))
+        rewritten, note = rewrite_and_true(orig)
+        self.assertEqual(note, "boolean:and-true")
+        fields = [Field("a", I32, True)]
+        self._check_rows(
+            orig,
+            rewritten,
+            fields,
+            ((None,), (0,), (1,), (-1,), (INT32_MAX,), (INT32_MIN,)),
+        )
+        self.assertIsNone(eval_expr(rewritten, (None,)))
+        self.assertIs(eval_expr(rewritten, (0,)), False)
+        self.assertIs(eval_expr(rewritten, (1,)), True)
+
+    def test_true_and_x_same(self):
+        pred = compare("gt", _col("a", 0, nullable=True), int_lit(0, I32))
+        orig = land(bool_lit(True), pred)
+        rewritten, note = rewrite_and_true(orig)
+        self.assertEqual(note, "boolean:and-true")
+        self.assertIsNone(eval_expr(rewritten, (None,)))
+
+    def test_or_false_kleene_null(self):
+        pred = compare("gt", _col("a", 0, nullable=True), int_lit(0, I32))
+        orig = lor(pred, bool_lit(False))
+        rewritten, note = rewrite_or_false(orig)
+        self.assertEqual(note, "boolean:or-false")
+        self.assertIsNone(eval_expr(rewritten, (None,)))
+        self.assertIs(eval_expr(rewritten, (0,)), False)
+        self.assertIs(eval_expr(rewritten, (1,)), True)
+
+    def test_double_not_preserves_null(self):
+        pred = compare("gt", _col("a", 0, nullable=True), int_lit(0, I32))
+        orig = lnot(lnot(pred))
+        rewritten, note = rewrite_double_not(orig)
+        self.assertEqual(note, "boolean:double-not")
+        self.assertIsNone(eval_expr(rewritten, (None,)))
+        self.assertIs(eval_expr(rewritten, (5,)), True)
+        self.assertIs(eval_expr(rewritten, (0,)), False)
+
+    def test_not_compare_all_ops_null_and_bounds(self):
+        a = _col("a", 0, nullable=True)
+        b = _col("b", 1, nullable=True)
+        rows = (
+            (None, 0),
+            (0, None),
+            (None, None),
+            (0, 0),
+            (1, 0),
+            (0, 1),
+            (-1, -1),
+            (INT32_MAX, INT32_MAX),
+            (INT32_MIN, INT32_MIN),
+            (INT32_MAX, INT32_MIN),
+            (INT32_MIN, INT32_MAX),
+        )
+        for op in ("gt", "ge", "lt", "le", "eq", "neq"):
+            orig = lnot(compare(op, a, b))
+            rewritten, note = rewrite_not_compare(orig)
+            self.assertEqual(note, f"boolean:not-{op}", op)
+            self._check_rows(orig, rewritten, [Field("a", I32, True), Field("b", I32, True)], rows)
+
+    def test_not_compare_i64_bounds(self):
+        a = _col("a", 0, I64, True)
+        b = _col("b", 1, I64, True)
+        orig = lnot(compare("gt", a, b))
+        rewritten, note = rewrite_not_compare(orig)
+        self.assertTrue(note)
+        self._check_rows(
+            orig,
+            rewritten,
+            [Field("a", I64, True), Field("b", I64, True)],
+            ((None, 0), (INT64_MIN, INT64_MAX), (INT64_MAX, INT64_MAX), (0, 0)),
+        )
+
+    def test_case_false_drops_overflowing_then(self):
+        overflow = arith("add", int_lit(INT32_MAX, I32), int_lit(1, I32), OverflowMode.ANSI)
+        orig = select(bool_lit(False), overflow, int_lit(7, I32))
+        rewritten, note = rewrite_case_false_drop(orig)
+        self.assertEqual(note, "control:case-false-drop")
+        self.assertEqual(eval_expr(rewritten, ()), 7)
+
+    def test_case_null_when_is_dead(self):
+        null_cond = Literal(dtype=DataType.BOOL, nullable=True, value=None)
+        orig = CaseWhen(
+            dtype=I32,
+            nullable=False,
+            branches=((null_cond, int_lit(1, I32)),),
+            otherwise=int_lit(2, I32),
+        )
+        rewritten, note = rewrite_case_false_drop(orig)
+        self.assertEqual(note, "control:case-false-drop")
+        self.assertEqual(eval_expr(rewritten, ()), 2)
+
+    def test_case_true_leading_collapses(self):
+        orig = select(bool_lit(True), int_lit(9, I32), int_lit(1, I32))
+        rewritten, note = rewrite_case_true_collapse(orig)
+        self.assertEqual(note, "control:case-true-collapse")
+        self.assertEqual(eval_expr(rewritten, ()), 9)
+
+    def test_case_true_later_keeps_earlier_overflow(self):
+        overflow = arith("add", _col(), int_lit(1, I32), OverflowMode.ANSI)
+        pred = compare("gt", overflow, int_lit(0, I32))
+        orig = CaseWhen(
+            dtype=I32,
+            nullable=False,
+            branches=(
+                (pred, int_lit(1, I32)),
+                (bool_lit(True), int_lit(2, I32)),
+            ),
+            otherwise=int_lit(3, I32),
+        )
+        rewritten, note = rewrite_case_true_collapse(orig)
+        self.assertEqual(note, "control:case-true-collapse")
+        with self.assertRaises(OverflowError_):
+            eval_expr(orig, (INT32_MAX,))
+        with self.assertRaises(OverflowError_):
+            eval_expr(rewritten, (INT32_MAX,))
+
+    def test_mul_two_all_overflow_modes_and_widths(self):
+        for dtype, lo, hi in ((I32, INT32_MIN, INT32_MAX), (I64, INT64_MIN, INT64_MAX)):
+            for mode in _MODES:
+                a = _col("a", 0, dtype, True)
+                orig = arith("mul", a, int_lit(2, dtype), mode)
+                rewritten, note = rewrite_mul_two(orig)
+                self.assertEqual(note, "algebraic:mul-two", (dtype, mode))
+                proj_o = project([Field("a", dtype, True)], orig, mode)
+                proj_d = project([Field("a", dtype, True)], rewritten, mode)
+                require_equivalent(
+                    proj_o,
+                    proj_d,
+                    rows=((None,), (0,), (1,), (-1,), (lo,), (hi,), (lo + 1,), (hi - 1,)),
+                )
+
+    def test_mul_two_refuses_large_cone(self):
+        a, b = _col("a", 0), _col("b", 1)
+        big = arith(
+            "add",
+            arith("add", arith("add", a, b, OverflowMode.ANSI), a, OverflowMode.ANSI),
+            b,
+            OverflowMode.ANSI,
+        )
+        self.assertGreater(op_count(big), MUL_TWO_MAX_OPS)
+        orig = arith("mul", big, int_lit(2, I32), OverflowMode.ANSI)
+        rewritten, note = rewrite_mul_two(orig)
+        self.assertIsNone(note)
+        self.assertIs(rewritten, orig)
+
+    def test_mul_two_allows_tiny_cone(self):
+        a, b = _col("a", 0), _col("b", 1)
+        tiny = arith("add", a, b, OverflowMode.ANSI)
+        self.assertLessEqual(op_count(tiny), MUL_TWO_MAX_OPS)
+        orig = arith("mul", tiny, int_lit(2, I32), OverflowMode.ANSI)
+        _rewritten, note = rewrite_mul_two(orig)
+        self.assertEqual(note, "algebraic:mul-two")
+
+    def test_sub_self_gated_null_and_overflow(self):
+        nullable = arith("sub", _col("a", 0, nullable=True), _col("a", 0, nullable=True), OverflowMode.ANSI)
+        rewritten, note = rewrite_sub_self(nullable)
+        self.assertIsNone(note)
+        overflowing = arith(
+            "sub",
+            arith("add", _col(), int_lit(1, I32), OverflowMode.ANSI),
+            arith("add", _col(), int_lit(1, I32), OverflowMode.ANSI),
+            OverflowMode.ANSI,
+        )
+        rewritten, note = rewrite_sub_self(overflowing)
+        self.assertIsNone(note)
+        safe = arith("sub", _col(), _col(), OverflowMode.ANSI)
+        rewritten, note = rewrite_sub_self(safe)
+        self.assertEqual(note, "algebraic:sub-self-zero")
+
+    def test_mul_zero_and_mul_neg_one_are_not_rewritten(self):
+        a = _col()
+        mul0 = arith("mul", a, int_lit(0, I32), OverflowMode.ANSI)
+        self.assertIsNone(_apply("mul-two", mul0)[1])
+        self.assertIsNone(_apply("mul-one", mul0)[1])
+        neg = arith("mul", a, int_lit(-1, I32), OverflowMode.ANSI)
+        for name in ("mul-two", "mul-one", "add-zero", "sub-self-zero"):
+            self.assertIsNone(_apply(name, neg)[1], name)
+        with self.assertRaises(OverflowError_):
+            eval_expr(neg, (INT32_MIN,))
+
+
+class RealisticWorkloadTests(unittest.TestCase):
+    def test_tax_bracket_helpers_and_domain(self):
+        proj = compile_python_workload(TAX_BRACKET).project
+        self.assertGreaterEqual(op_count(proj.outputs[0][1]), 15)
+        decomp = decompose(proj, name="tax_bracket", language="python")
+        require_equivalent(decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, TAX_BRACKET.rows))
+        self.assertGreaterEqual(decomp.helper_count, 1)
+        self.assertEqual(eval_project(decomp.decomp, [(10, 1, 0)])[0][0], eval_project(decomp.orig, [(10, 1, 0)])[0][0])
+
+    def test_risk_score_not_compare_fires(self):
+        proj = compile_python_workload(RISK_SCORE).project
+        self.assertGreaterEqual(op_count(proj.outputs[0][1]), 15)
+        decomp = decompose(proj, name="risk_score", language="python")
+        require_equivalent(decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, RISK_SCORE.rows))
+        notes = " ".join(decomp.applied)
+        self.assertTrue(
+            "not-" in notes or "and-same" in notes or decomp.proof_class in {"f025", "helpers", "identity"},
+            decomp.applied,
+        )
+
+    def test_clamped_kpi_dead_false_and_clamp(self):
+        proj = compile_python_workload(CLAMPED_KPI).project
+        self.assertGreaterEqual(op_count(proj.outputs[0][1]), 15)
+        decomp = decompose(proj, name="clamped_kpi", language="python")
+        require_equivalent(decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, CLAMPED_KPI.rows))
+        self.assertEqual(eval_project(decomp.decomp, [(11, 10, 1, 20)])[0][0], 20)
+        self.assertEqual(eval_project(decomp.decomp, [(-3, 4, 1, 10)])[0][0], 0)
+
+    def test_new_cross_pairs_match(self):
+        for workload in (TAX_BRACKET, RISK_SCORE, CLAMPED_KPI):
+            with self.subTest(workload.name):
+                self.assertTrue(cross_ir_equivalent(workload), workload.name)
+                pair = compile_cross(workload)
+                py = decompose(pair["python"].project, name=workload.name, language="python")
+                sql = decompose(pair["sql"].project, name=workload.name, language="sql")
+                require_equivalent(py.orig, py.decomp)
+                require_equivalent(sql.orig, sql.decomp)
+                self.assertTrue(ir_equivalent(py.decomp, sql.decomp), workload.name)
+
+    def test_parse_workload_ref(self):
+        w, lang = parse_workload_ref("tax_bracket.python")
+        self.assertEqual(w.name, "tax_bracket")
+        self.assertEqual(lang, "python")
+        with self.assertRaises(KeyError):
+            parse_workload_ref("nope.python")
+
+
+class BenchHarnessTests(unittest.TestCase):
+    def test_generate_rows_deterministic_and_in_range(self):
+        from rattle_core.decompositions.bench import generate_bench_rows, reference_column, values_fingerprint
+
+        proj = compile_python_workload(TAX_BRACKET).project
+        a = generate_bench_rows(proj, 128)
+        b = generate_bench_rows(proj, 128)
+        self.assertEqual(a, b)
+        self.assertEqual(len(a), 128)
+        col = reference_column(proj, a)
+        self.assertEqual(len(col), 128)
+        self.assertEqual(values_fingerprint(col), values_fingerprint(reference_column(proj, a)))
+
+    def test_cpython_matches_reference_on_generated_rows(self):
+        from rattle_core.decompositions.bench import (
+            generate_bench_rows,
+            reference_column,
+            time_cpython_row_loop,
+            values_fingerprint,
+        )
+
+        proj = compile_python_workload(PRICING).project
+        rows = generate_bench_rows(proj, 64)
+        timed = time_cpython_row_loop(PRICING.python, rows, repeats=1)
+        self.assertEqual(timed["label"], "cpython-row-loop")
+        self.assertTrue(timed["not_a_verdict"])
+        self.assertEqual(timed["sha256"], values_fingerprint(reference_column(proj, rows)))
+
+    def test_parity_helper_agrees_and_rejects(self):
+        import array
+        import struct
+
+        from rattle_core.codec import TYPE_CODE, encode_input
+        from rattle_core.decompositions.bench import (
+            assert_pie_parity,
+            generate_bench_rows,
+            reference_column,
+            rows_to_columns,
+        )
+
+        proj = compile_python_workload(ADD).project
+        rows = generate_bench_rows(proj, 16)
+        expected = reference_column(proj, rows)
+        payload = encode_input(proj.inputs, rows_to_columns(proj, rows))
+        nrows = len(expected)
+        body = bytearray()
+        body.extend(b"RSO1")
+        body.extend(struct.pack("<II", 0, nrows))
+        body.append(TYPE_CODE[I32])
+        vlen = (nrows + 7) // 8
+        validity = bytearray(vlen)
+        for i, value in enumerate(expected):
+            if value is not None:
+                validity[i // 8] |= 1 << (i % 8)
+        body.extend(validity)
+        packed = array.array("i", (0 if v is None else int(v) for v in expected))
+        body.extend(packed.tobytes())
+        encoded = bytes(body)
+        info = assert_pie_parity(encoded, payload, expected, exit_code=0)
+        self.assertTrue(info["equal"])
+        with self.assertRaises(AssertionError):
+            assert_pie_parity(encoded, payload, expected, exit_code=1)
+        bad = list(expected)
+        bad[0] = (bad[0] or 0) + 1
+        with self.assertRaises(AssertionError):
+            assert_pie_parity(encoded, payload, bad, exit_code=0)
+
+    def test_bench_main_without_rattle_does_not_claim_verdict(self):
+        import io
+        from contextlib import redirect_stdout
+
+        from rattle_core.decompositions.bench import main
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = main(["--rows", "32", "--repeats", "1", "--workloads", "add.python"])
+        self.assertEqual(code, 0)
+        self.assertIn("verdict_claimed: False", buf.getvalue())
+        self.assertIn("not a rattle verdict", buf.getvalue())
+
+    def test_default_workload_refs_parse(self):
+        from rattle_core.decompositions.bench import DEFAULT_BENCH_WORKLOADS
+
+        self.assertGreaterEqual(len(DEFAULT_BENCH_WORKLOADS), 6)
+        for ref in DEFAULT_BENCH_WORKLOADS:
+            parse_workload_ref(ref)

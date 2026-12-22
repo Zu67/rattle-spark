@@ -6,6 +6,7 @@ from rattle_core.decompositions.domain import (
     check_equivalent,
     require_equivalent,
     require_rejected,
+    union_rows,
 )
 from rattle_core.decompositions.engine import (
     SOUND_RULES,
@@ -52,5 +53,6 @@ __all__ = [
     "rattle_available",
     "require_equivalent",
     "require_rejected",
+    "union_rows",
     "write_package",
 ]

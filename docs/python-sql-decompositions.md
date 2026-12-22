@@ -37,13 +37,15 @@ Generated `.rt` / `.antt` text uses the same dialect as
 | Compositional stages | 5-op `unfoldable pub` helpers | each `h_eN` cone ≤5 IR ops; `eval_row` proves `agrees` against the un-split spec |
 | Negative controls | domain witness + helper mutation | unsound rewrites **must** disagree; a mutated helper body must fail `rattle theorem` |
 
-This VM: **rattle is not installed**. Unit tests generate `.rt` / `.antt` and
-run domain checks. They do not claim a verdict. Live tests are
-`skipUnless(RATTLE_BIN or libraries_ready())`, so a Rattle box with
-`RATTLE_BIN` set runs them with zero skips.
+When `RATTLE_BIN` is unset (or the toolchain is not ready), unit tests
+generate `.rt` / `.antt` and run domain checks without claiming a verdict.
+When `RATTLE_BIN` is set, live tests (`skipUnless(RATTLE_BIN or
+libraries_ready())`) run `rattle theorem` / `rattle verdict -O3` with zero
+skips.
 
 Unproved `.so` timings are never reported. Proxy numbers (IR evaluator /
-CPython) are labeled `PROXY`.
+CPython) are labeled `PROXY`. The runner's verified-PIE sample is tagged
+`smoke_check: True` and is not a throughput benchmark.
 
 ## Architecture
 
@@ -85,16 +87,29 @@ successful value, a `NULL`, or an ANSI/CHECKED overflow.
 | add-zero | `x+0` / `0+x` → `x` | non-null 0; NULL/overflow of `x` kept |
 | sub-zero | `x-0` → `x` | `0-x` is negation, not rewritten |
 | mul-one | `x*1` / `1*x` → `x` | non-null 1 |
-| mul-two | `x*2` / `2*x` → `x+x` | `2x` overflows iff `x+x` under `Fits` or wrap; NULL kept |
+| mul-two | `x*2` / `2*x` → `x+x` | `2x` overflows iff `x+x` under `Fits` or wrap; NULL kept. **Only** when `op_count(x) <= 2` (leaf/tiny cone) so large subtrees are never duplicated |
 | sub-self-zero | `x-x` → `0` | **only** if `x` is non-null **and** overflow-free (`NULL-NULL` is NULL) |
+| and-true | `x AND TRUE` / `TRUE AND x` → `x` | Kleene: `NULL AND TRUE` is NULL. Overflow of `x` is evaluated |
+| or-false | `x OR FALSE` / `FALSE OR x` → `x` | Kleene: `NULL OR FALSE` is NULL. Overflow of `x` is evaluated |
+| double-not | `NOT (NOT x)` → `x` | `NOT NULL` is NULL |
+| not-compare | `NOT (a op b)` → negated op | NULL comparisons and `NOT NULL` are both NULL |
 | flatten-nested-case | ELSE CASE → multi-WHEN | NULL/FALSE outer WHEN is not taken |
+| case-false-drop | `WHEN FALSE` / `WHEN NULL` dropped | never taken; untaken THEN overflow is skipped |
+| case-true-collapse | leading `WHEN TRUE THEN a` → `a` | later TRUE becomes ELSE so earlier WHENs still run |
 | and-same / or-same | `x AND x` → `x` | left-to-right of the same cone |
 | optimize() | dead branch, const-fold, boolean, IS NULL of non-null | already Milestone 1 |
 | 5-op helpers | split cones behind `unfoldable pub` | avoids the ~10-op SMT cliff; same IR tree |
 | codegen CSE | `let` for overflow-free repeated nodes | overflowing CSE is **not** applied (would move traps) |
 
-Associativity of `+`, distributivity of `*`, `(a+b)-b → a`, and `x*0 → 0`
-are **not** in this catalog. They are negative controls.
+Associativity of `+`, distributivity of `*`, `(a+b)-b → a`, `x*0 → 0`,
+`x AND FALSE → FALSE` (drops overflow of `x`), `x OR TRUE → TRUE` (drops
+overflow of `x`), and `x * (-1)` (INT32_MIN overflow; grind needs a lemma)
+are **not** in this catalog. They are negative controls or explicit omissions.
+
+`x AND FALSE → FALSE` is **not** a NULL bug: `NULL AND FALSE` is FALSE in
+SQL 3VL. It is unsound because `x` is evaluated first and ANSI overflow of
+`x` must still trap. `FALSE AND x → FALSE` *is* sound (left FALSE
+short-circuits). See `docs/semantics.md`.
 
 ## Unsound rewrites (must be rejected)
 
@@ -107,6 +122,11 @@ are **not** in this catalog. They are negative controls.
 | `x-x → 0` on nullable `x` | `NULL-NULL` is NULL | `x=NULL` |
 | drop `IS NULL` WHEN | NULL condition is not TRUE, later WHEN must run | `a=NULL` |
 | `>` vs `>=` | boundary | `a=100` |
+| `x AND FALSE → FALSE` | drops ANSI overflow of `x` (`x` evaluated first) | `a=INT32_MAX, b=1` |
+| `x OR TRUE → TRUE` | drops ANSI overflow of `x` | `a=INT32_MAX, b=1` |
+| `TRUE AND x → TRUE` | drops overflow of `x`; sound form is `→ x` | `a=INT32_MAX, b=1` |
+| `NOT (a > b) → a < b` | equality; must be `a <= b` | `a=b=100` |
+| `x * (-1) → 0` | drops values and `INT32_MIN` overflow | `a=INT32_MIN` |
 | mutated `h_eN` body | helper no longer matches orig spec | `rattle theorem` fails |
 
 ## Workloads
@@ -115,9 +135,11 @@ Python, SQL, and cross-language pairs live in
 `rattle_core/decompositions/workloads.py`. Deep pipelines (`deep_arith` is
 a 12-op add chain; `deep_case` is if-elif / multi-WHEN plus a long THEN)
 are sized to sit on the helper-split / 10-op cliff. `pricing` / `score`
-cover repeated subexpressions and compound predicates. `sql_null_pred` /
-`sql_pricing_null` cover SQL 3VL; Python frontends still refuse
-`nullable=True` (F-097).
+cover repeated subexpressions and compound predicates. `tax_bracket` (4-tier
+progressive CASE), `risk_score` (weighted score + negated comparisons +
+clamp), and `clamped_kpi` (bounded KPI, nested CASE, dead FALSE branch) are
+15–25+ op analytics cones. `sql_null_pred` / `sql_pricing_null` cover SQL
+3VL; Python frontends still refuse `nullable=True` (F-097).
 
 Cross-language: a Python function and a SQL expression lower to IR that
 matches after `semantic_canonical` (ANSI≡CHECKED). Their decompositions
@@ -141,10 +163,21 @@ is still the F-025 orig-spec / decomp-body crate, not a second dialect.
 
 ```
 python3 -m rattle_core.decompositions [--out DIR] [--prove] [--verdict] [--json]
+python3 scripts/bench_decompositions.py --rows 100000 [--workloads ...] [--repeats 3] [--out FILE] [--json] [--spark]
 ```
 
 `--prove` / `--verdict` run `rattle theorem` / `rattle verdict -O3` when
 Rattle is present. On a Rattle box the runner proves by default. Timings
-from the IR evaluator are `PROXY-ir-evaluator`. Timings from a static-PIE
-go through `require_verified_pie` + `run_fileio_oneshot` (F-109) and are
-labeled `verified-pie-rattle-verdict-O3`. A `.so` is refused.
+from the IR evaluator are `PROXY-ir-evaluator`. The runner's verified-PIE
+sample goes through `require_verified_pie` + `run_fileio_oneshot` (F-109),
+asserts exit 0, decodes `.rso1` against `eval_project(orig)` on non-overflow
+rows, and is labeled `smoke_check: True`. A `.so` is refused.
+
+`run_workload` checks orig==decomp on the full `sample_rows` domain unioned
+with any explicit `workload.rows`.
+
+The batch harness (`rattle_core/decompositions/bench.py`) times CPython
+row-loop, verified PIE one-shot (F-109), and verified PIE persistent FIFO
+`--worker` (`ipc_s` / `decode_s` per F-110) on 100k/1M deterministic
+in-range rows with bit-for-bit `.rso1` parity. It never claims a verdict
+when `RATTLE_BIN` is unset.

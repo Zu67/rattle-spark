@@ -9,7 +9,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from rattle_core.frontends.ir_build import arith, column, compare, int_lit, project, select
+from rattle_core.frontends.ir_build import (
+    arith,
+    bool_lit,
+    column,
+    compare,
+    int_lit,
+    land,
+    lnot,
+    lor,
+    project,
+    select,
+)
 from rattle_core.frontends.sql_frontend import compile_sql
 from rattle_core.ir import (
     CaseWhen,
@@ -20,7 +31,7 @@ from rattle_core.ir import (
     Project,
     replace_children,
 )
-from rattle_core.types import INT32_MAX, DataType, Field, OverflowMode, SqlValue
+from rattle_core.types import INT32_MAX, INT32_MIN, DataType, Field, OverflowMode, SqlValue
 
 I32 = DataType.INT32
 ANSI = OverflowMode.ANSI
@@ -204,6 +215,95 @@ def sql_mul_zero_from_source() -> NegativeCase:
     )
 
 
+def _overflow_gt_zero():
+    """``(a + b) > 0`` overflows at ``a=INT32_MAX, b=1`` under ANSI."""
+    return compare("gt", arith("add", _a(), _b(), ANSI), int_lit(0, I32))
+
+
+def and_false_drops_overflow() -> NegativeCase:
+    """``x AND FALSE → FALSE`` is unsound: ``x`` is evaluated first (semantics.md).
+
+    ``NULL AND FALSE`` is FALSE in Kleene 3VL, so this is **not** a NULL bug.
+    The witness is ANSI overflow of ``a+b``.
+    """
+    pred = _overflow_gt_zero()
+    orig_expr = land(pred, bool_lit(False))
+    unsound_expr = bool_lit(False)
+    return NegativeCase(
+        name="overflow-and-false",
+        reason="x AND FALSE → FALSE drops ANSI overflow of x (x is evaluated first)",
+        orig=_proj(("a", False), ("b", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), unsound_expr),
+        witness_row=(INT32_MAX, 1),
+        notes="orig=OVERFLOW, unsound=FALSE. NULL AND FALSE is FALSE (sound); overflow is not.",
+    )
+
+
+def or_true_drops_overflow() -> NegativeCase:
+    """``x OR TRUE → TRUE`` is unsound: ``x`` is evaluated first."""
+    pred = _overflow_gt_zero()
+    orig_expr = lor(pred, bool_lit(True))
+    unsound_expr = bool_lit(True)
+    return NegativeCase(
+        name="overflow-or-true",
+        reason="x OR TRUE → TRUE drops ANSI overflow of x (x is evaluated first)",
+        orig=_proj(("a", False), ("b", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), unsound_expr),
+        witness_row=(INT32_MAX, 1),
+        notes="orig=OVERFLOW, unsound=TRUE. NULL OR TRUE is TRUE (sound); overflow is not.",
+    )
+
+
+def true_and_as_true_drops_overflow() -> NegativeCase:
+    """``TRUE AND x → TRUE`` drops overflow of ``x`` (TRUE does not short-circuit AND)."""
+    pred = _overflow_gt_zero()
+    orig_expr = land(bool_lit(True), pred)
+    unsound_expr = bool_lit(True)
+    return NegativeCase(
+        name="overflow-true-and-as-true",
+        reason="TRUE AND x → TRUE drops overflow of x; the sound rewrite is TRUE AND x → x",
+        orig=_proj(("a", False), ("b", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), unsound_expr),
+        witness_row=(INT32_MAX, 1),
+        notes="orig=OVERFLOW, unsound=TRUE",
+    )
+
+
+def not_gt_as_lt() -> NegativeCase:
+    """``NOT (a > b) → a < b`` disagrees at equality (must be ``a <= b``)."""
+    a, b = _a(), _b()
+    orig_expr = lnot(compare("gt", a, b))
+    unsound_expr = compare("lt", a, b)
+    return NegativeCase(
+        name="predicate-not-gt-as-lt",
+        reason="NOT (a > b) is a <= b, not a < b",
+        orig=_proj(("a", False), ("b", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), unsound_expr),
+        witness_row=(100, 100),
+        notes="orig=TRUE, unsound=FALSE",
+    )
+
+
+def mul_neg_one_as_zero() -> NegativeCase:
+    """Pretending ``x * (-1)`` never overflows: rewrite to a constant 0.
+
+    ``x * (-1)`` and ``0 - x`` both overflow at ``INT32_MIN`` under ANSI, so
+    that pair is sound and is **not** in the catalog (grind needs a lemma).
+    Collapsing to 0 is unsound at every non-zero ``x``, including ``INT32_MIN``.
+    """
+    a = _a()
+    orig_expr = arith("mul", a, int_lit(-1, I32), ANSI)
+    unsound_expr = int_lit(0, I32)
+    return NegativeCase(
+        name="mul-neg-one-as-zero",
+        reason="x * (-1) → 0 drops every non-zero value and INT32_MIN overflow",
+        orig=_proj(("a", False), orig_expr),
+        unsound=_proj(("a", False), unsound_expr),
+        witness_row=(INT32_MIN,),
+        notes="orig=OVERFLOW, unsound=0",
+    )
+
+
 def mutate_gt_in_project(project: Project) -> Project:
     """Replace the first ``gt`` compare with ``ge`` (extractor escape class)."""
 
@@ -248,4 +348,9 @@ NEGATIVE_CASES: tuple[NegativeCase, ...] = (
     sub_self_nullable(),
     associate_add(),
     sql_mul_zero_from_source(),
+    and_false_drops_overflow(),
+    or_true_drops_overflow(),
+    true_and_as_true_drops_overflow(),
+    not_gt_as_lt(),
+    mul_neg_one_as_zero(),
 )
