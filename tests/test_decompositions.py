@@ -994,6 +994,43 @@ class RealisticWorkloadTests(unittest.TestCase):
         self.assertRegex(body[guard_at : guard_at + 24], r"if !t\d+_null")
         self.assertIn("if overflow { return Err(1); }", body[:call_at])
 
+    def test_multiple_overflow_returns_emit_then_overflow_2(self):
+        """Each ``if overflow { return Err(1); }`` gets returns-then-overflow-K."""
+        needle = "if overflow { return Err(1); }"
+        for workload, language, compile_fn, fn in (
+            (RISK_SCORE, "python", compile_python_workload, "h_e15"),
+            (TAX_BRACKET, "python", compile_python_workload, "h_e97"),
+        ):
+            with self.subTest(workload=workload.name, fn=fn):
+                proj = compile_fn(workload).project
+                decomp = decompose(proj, name=workload.name, language=language)
+                pkg = emit_package(decomp)
+                body = _fn_body(pkg.source_text, fn)
+                n_sites = body.count(needle)
+                self.assertGreaterEqual(n_sites, 2, body)
+                proofs = pkg.proofs_text
+                self.assertIn(f"{fn}-returns-then-overflow known = grind", proofs)
+                self.assertIn(f"{fn}-returns-then-overflow-2 known = grind", proofs)
+                self.assertIn(f"{fn}-returns-then-overflow-2-goal", proofs)
+                self.assertEqual(
+                    n_sites >= 3,
+                    f"{fn}-returns-then-overflow-3 known = grind" in proofs,
+                )
+                first = _proof_unfolding(proofs, fn)
+                second = None
+                lines = proofs.splitlines()
+                for index, line in enumerate(lines):
+                    if line.startswith(f"pub {fn}-returns-then-overflow-2 "):
+                        self.assertTrue(
+                            index + 1 < len(lines)
+                            and lines[index + 1].startswith("unfolding "),
+                            f"no unfolding under {fn}-returns-then-overflow-2",
+                        )
+                        second = lines[index + 1]
+                        break
+                self.assertIsNotNone(second)
+                self.assertEqual(first, second)
+
     def test_and_same_unfolds_duplicate_callee_copy(self):
         """``boolean:and-same``: open the callee's orig copy so grind sees e59 ≡ e68."""
         proj = compile_python_workload(RISK_SCORE).project
