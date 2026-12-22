@@ -37,6 +37,16 @@ I32_KPI = (
     ("vip", "i32", False),
     ("cap", "i32", False),
 )
+I32_FEE = (
+    ("amount", "i32", False),
+    ("tier", "i32", False),
+    ("vip", "i32", False),
+)
+I32_CREDIT = (
+    ("balance", "i32", False),
+    ("limit", "i32", False),
+    ("flag", "i32", False),
+)
 
 
 @dataclass(frozen=True)
@@ -398,6 +408,82 @@ def clamped_kpi(qty: int, unit: int, vip: int, cap: int) -> int:
     notes="Bounded KPI with vip CASE, not-compare clamp, dead FALSE, *2/+0; 5-op helper cones.",
 )
 
+# Same-branch CASE is on a column (leaf) so the helper spec cone stays tiny.
+# Arithmetic *1 / -0 / *2 sits outside that CASE. No outer CASE of a fat
+# adj: that duplicated the orig billed CASE into eval_row (~69 names).
+_FEE_BILLED = "(CASE WHEN vip > 0 THEN amount ELSE amount END)"
+_FEE_BASE = f"({_FEE_BILLED} * 1)"
+_FEE_BUMP = "(tier * 2)"
+_FEE_ADJ = f"(({_FEE_BASE} + {_FEE_BUMP}) - 0)"
+_FEE_EXTRA = f"({_FEE_ADJ} + {_FEE_ADJ} + vip * 1 + 5)"
+_CREDIT_USED = "(balance * 1)"
+_CREDIT_PICKED = "(CASE WHEN flag >= 0 THEN limit ELSE limit END)"
+_CREDIT_CAP = f"({_CREDIT_PICKED} - 0)"
+_CREDIT_HEAD = f"({_CREDIT_CAP} - {_CREDIT_USED})"
+
+FEE_SCHEDULE = DecompWorkload(
+    name="fee_schedule",
+    kind="cross",
+    python=_py(
+        """
+def fee_schedule(amount: int, tier: int, vip: int) -> int:
+    billed = amount if vip > 0 else amount
+    base = billed * 1
+    bump = tier * 2
+    adj = base + bump - 0
+    extra = adj + adj + vip * 1 + 5
+    return extra - 0 + amount * 1
+"""
+    ),
+    sql=f"(({_FEE_EXTRA} - 0) + amount * 1)",
+    sql_schema=I32_FEE,
+    rows=(
+        (1, 1, 0),
+        (10, 2, 1),
+        (40, 5, 0),
+        (40, 5, 1),
+        (60, 0, 1),
+        (0, 0, 0),
+        (8, 3, -1),
+        (20, 4, 1),
+    ),
+    notes="Fee pipeline with *1, -0, *2, same-branch vip CASE; 5-op helper cones.",
+)
+
+CREDIT_LIMIT = DecompWorkload(
+    name="credit_limit",
+    kind="cross",
+    python=_py(
+        """
+def credit_limit(balance: int, limit: int, flag: int) -> int:
+    used = balance * 1
+    picked = limit if flag >= 0 else limit
+    cap = picked - 0
+    headroom = cap - used
+    if not (headroom >= 0):
+        return 0 + 0
+    else:
+        return headroom + used * 1
+"""
+    ),
+    sql=(
+        f"CASE WHEN NOT ({_CREDIT_HEAD} >= 0) THEN 0 + 0 "
+        f"ELSE {_CREDIT_HEAD} + {_CREDIT_USED} * 1 END"
+    ),
+    sql_schema=I32_CREDIT,
+    rows=(
+        (0, 10, 1),
+        (5, 10, 1),
+        (10, 10, 1),
+        (12, 10, 1),
+        (3, 8, 0),
+        (3, 8, -1),
+        (0, 0, 1),
+        (4, 20, 1),
+    ),
+    notes="Credit headroom with *1, -0, same-branch flag CASE, not-compare clamp.",
+)
+
 WORKLOADS: tuple[DecompWorkload, ...] = (
     ADD,
     CALCULATE,
@@ -413,6 +499,8 @@ WORKLOADS: tuple[DecompWorkload, ...] = (
     TAX_BRACKET,
     RISK_SCORE,
     CLAMPED_KPI,
+    FEE_SCHEDULE,
+    CREDIT_LIMIT,
 )
 
 

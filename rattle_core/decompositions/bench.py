@@ -28,7 +28,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from rattle_core.codec import decode_output, encode_input
+from rattle_core.codec import (
+    decode_output,
+    decode_output_numpy,
+    encode_input,
+    encode_output,
+    numpy_available,
+)
 from rattle_core.decompositions.engine import Decomposition, decompose
 from rattle_core.decompositions.packages import rattle_available
 from rattle_core.decompositions.runner import python_func_name
@@ -62,6 +68,7 @@ DEFAULT_BENCH_WORKLOADS: tuple[str, ...] = (
 
 HONESTY = (
     "PROXY / cpython-row-loop / pyspark-sql numbers are not a rattle verdict. "
+    "cpython-row-loop is an interpreted Python baseline (not a verdict). "
     "Verified PIE numbers require RATTLE_BIN and rattle verdict -O3. "
     "Unproved .so timings are never reported."
 )
@@ -270,7 +277,7 @@ def time_pie_worker(
     parity = assert_pie_parity(last, payload, expected, exit_code=0)
     ipc.sort()
     decode.sort()
-    return {
+    worker_report = {
         "label": "verified-pie-worker-rattle-verdict-O3",
         "not_a_verdict": False,
         "sha256": pie.sha256,
@@ -284,6 +291,66 @@ def time_pie_worker(
         "parity": parity,
         "f110": "ipc_s is t1-t0 (FIFO round trip); decode_s is RSO1 validation after t1",
         "smoke_check": False,
+    }
+    worker_report["worker_total_s_median"] = (
+        worker_report["ipc_s_median"] + worker_report["decode_s_median"]
+    )
+    codec = time_codec(last, repeats=max(1, repeats))
+    worker_report["decode_list_s_median"] = codec["decode_output_s_median"]
+    if "decode_numpy_s_median" in codec:
+        worker_report["decode_numpy_s_median"] = codec["decode_numpy_s_median"]
+    return worker_report
+
+
+def time_codec(payload: bytes, *, repeats: int) -> dict[str, Any]:
+    """Microbench ``decode_output`` (list) and optional ``decode_output_numpy``.
+
+    Not a verdict. ``decode_s`` on the worker path remains the F-110
+    validate+decode split; these numbers isolate the Python codec.
+    """
+    list_samples: list[float] = []
+    last_list: list[SqlValue] = []
+    for _ in range(repeats):
+        started = time.perf_counter()
+        status, _dtype, values = decode_output(payload)
+        list_samples.append(time.perf_counter() - started)
+        last_list = list(values)
+    list_samples.sort()
+    report: dict[str, Any] = {
+        "decode_output_s_median": list_samples[len(list_samples) // 2],
+        "decode_output_s_samples": list_samples,
+        "decode_s": list_samples[len(list_samples) // 2],
+        "status": status,
+        "rows": len(last_list),
+        "numpy": numpy_available(),
+        "not_a_verdict": True,
+    }
+    if numpy_available():
+        np_samples: list[float] = []
+        for _ in range(repeats):
+            started = time.perf_counter()
+            decode_output_numpy(payload)
+            np_samples.append(time.perf_counter() - started)
+        np_samples.sort()
+        report["decode_numpy_s_median"] = np_samples[len(np_samples) // 2]
+        report["decode_numpy_s_samples"] = np_samples
+        report["decode_numpy_s"] = np_samples[len(np_samples) // 2]
+    return report
+
+
+def time_encode(project: Project, rows: Sequence[Sequence[SqlValue]], *, repeats: int) -> dict[str, Any]:
+    samples: list[float] = []
+    last = b""
+    for _ in range(repeats):
+        started = time.perf_counter()
+        last = encode_rows(project, rows)
+        samples.append(time.perf_counter() - started)
+    samples.sort()
+    return {
+        "encode_input_s_median": samples[len(samples) // 2],
+        "encode_input_s_samples": samples,
+        "bytes": len(last),
+        "not_a_verdict": True,
     }
 
 
@@ -379,6 +446,12 @@ def bench_one(
             # CPython is arbitrary-precision; in-range rows must still match IR.
             raise AssertionError(f"{item.ref}: cpython-row-loop != eval_project(orig)")
     report["ir_evaluator"] = time_ir_evaluator(orig, rows, repeats=repeats)
+    out_dtype = orig.outputs[0][1].dtype
+    synthetic_rso1 = encode_output(0, out_dtype, expected)
+    report["codec"] = {
+        **time_encode(orig, rows, repeats=repeats),
+        **time_codec(synthetic_rso1, repeats=repeats),
+    }
 
     if spark and item.language == "sql" and item.workload.sql:
         try:
@@ -507,12 +580,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"rows={summary['nrows']} repeats={summary['repeats']}")
         for row in summary["workloads"]:
             pie = row.get("verified_pie") or {}
+            worker = pie.get("worker") if isinstance(pie, dict) else None
             oneshot = (pie.get("oneshot") or {}).get("median_s") if isinstance(pie, dict) else None
-            worker = (pie.get("worker") or {}).get("ipc_s_median") if isinstance(pie, dict) else None
+            worker_ipc = worker.get("ipc_s_median") if isinstance(worker, dict) else None
+            worker_decode = worker.get("decode_s_median") if isinstance(worker, dict) else None
+            worker_total = worker.get("worker_total_s_median") if isinstance(worker, dict) else None
             py = (row.get("cpython_row_loop") or {}).get("median_s")
+            codec = row.get("codec") or {}
+            decode_list = codec.get("decode_output_s_median")
+            decode_np = codec.get("decode_numpy_s_median")
             print(
                 f"  {row['name']}: helpers={row['helper_count']} "
-                f"cpython={py} oneshot={oneshot} worker_ipc={worker} "
+                f"cpython={py} oneshot={oneshot} worker_ipc={worker_ipc} "
+                f"worker_decode={worker_decode} worker_total={worker_total} "
+                f"decode_list={decode_list} decode_numpy={decode_np} "
                 f"verdict={row['verdict_claimed']}"
             )
         print(summary["honesty"])
