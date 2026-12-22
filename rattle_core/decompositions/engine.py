@@ -33,6 +33,8 @@ from rattle_core.ir import (
     Column,
     Compare,
     Expr,
+    IsNotNull,
+    IsNull,
     Literal,
     Not,
     Or,
@@ -50,6 +52,10 @@ from rattle_core.types import DataType
 # x * 2 → x + x duplicates ``x``. Only fire on a leaf or a tiny cone so a
 # large helper-sized subtree is never copied. ``op_count`` of a leaf is 0.
 MUL_TWO_MAX_OPS = 2
+
+# Integer/bool trichotomy for ``NOT (a op b)``. Float/double NaN is excluded:
+# ``NOT (NaN <= x)`` is True while ``NaN > x`` is False.
+_COMPARE_DTYPES = (DataType.INT32, DataType.INT64, DataType.BOOL)
 
 _NEGATE_CMP = {
     "gt": "le",
@@ -299,10 +305,16 @@ def rewrite_not_compare(expr: Expr) -> tuple[Expr, Optional[str]]:
     and the negated comparison is also NULL. Integer trichotomy holds on
     non-NULL values. Overflow of ``a``/``b`` is evaluated left-then-right
     on both sides (F-046).
+
+    Guarded to INT32/INT64/BOOL. IEEE NaN breaks trichotomy
+    (``NOT (NaN <= x)`` is True, ``NaN > x`` is False), so a later float
+    dtype must never take this rewrite.
     """
     if not isinstance(expr, Not) or not isinstance(expr.child, Compare):
         return expr, None
     cmp = expr.child
+    if cmp.left.dtype not in _COMPARE_DTYPES or cmp.right.dtype not in _COMPARE_DTYPES:
+        return expr, None
     flipped = _NEGATE_CMP.get(cmp.op)
     if flipped is None:
         return expr, None
@@ -315,6 +327,51 @@ def rewrite_not_compare(expr: Expr) -> tuple[Expr, Optional[str]]:
     )
     inherit_origin(node, expr)
     return node, f"boolean:not-{cmp.op}"
+
+
+def rewrite_not_is_null(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``NOT (x IS NULL)`` → ``x IS NOT NULL`` and the dual.
+
+    ``IS NULL`` / ``IS NOT NULL`` never yield NULL and never overflow on
+    their own; they still evaluate ``x`` (so overflow of ``x`` is kept).
+    ``NOT NULL`` does not arise: the child is a non-null bool.
+    """
+    if not isinstance(expr, Not):
+        return expr, None
+    if isinstance(expr.child, IsNull):
+        node = IsNotNull(dtype=DataType.BOOL, nullable=False, child=expr.child.child)
+        inherit_origin(node, expr)
+        return node, "boolean:not-is-null"
+    if isinstance(expr.child, IsNotNull):
+        node = IsNull(dtype=DataType.BOOL, nullable=False, child=expr.child.child)
+        inherit_origin(node, expr)
+        return node, "boolean:not-is-not-null"
+    return expr, None
+
+
+def _overflow_free_cond(expr: Expr) -> bool:
+    """True when ``expr`` cannot ANSI/CHECKED-trap (no checked arith/cast)."""
+    return not can_overflow(expr)
+
+
+def rewrite_case_same_branches(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``CASE WHEN c THEN v ELSE v END → v`` when every ``c`` is overflow-free.
+
+    Conditions still run in the original (NULL is not TRUE → ELSE). Dropping
+    a cond that can overflow is **unsound** (negative control
+    ``overflow-same-branch-case``). All THEN values and ELSE must be
+    canonical-equal. ``-(-x) → x`` is **not** this rewrite (INT_MIN).
+    """
+    if not isinstance(expr, CaseWhen) or expr.otherwise is None or not expr.branches:
+        return expr, None
+    values = [value for _, value in expr.branches]
+    values.append(expr.otherwise)
+    key = values[0].canonical()
+    if any(value.canonical() != key for value in values):
+        return expr, None
+    if any(not _overflow_free_cond(cond) for cond, _ in expr.branches):
+        return expr, None
+    return expr.branches[0][1], "control:case-same-branches"
 
 
 def rewrite_case_false_drop(expr: Expr) -> tuple[Expr, Optional[str]]:
@@ -435,9 +492,23 @@ SOUND_RULES: tuple[RewriteRule, ...] = (
     RewriteRule(
         "not-compare",
         "NOT (a op b) → a negated-op b",
-        "NULL comparisons and NOT NULL are both NULL. Integer trichotomy on values.",
+        "NULL comparisons and NOT NULL are both NULL. Integer/bool trichotomy "
+        "on values. Guarded to INT32/INT64/BOOL (NaN breaks trichotomy).",
         rewrite_not_compare,
         changes_operator=True,
+    ),
+    RewriteRule(
+        "not-is-null",
+        "NOT (x IS NULL) → x IS NOT NULL (and the dual)",
+        "IS NULL never yields NULL and never overflows; overflow of x is kept.",
+        rewrite_not_is_null,
+        changes_operator=True,
+    ),
+    RewriteRule(
+        "case-same-branches",
+        "CASE WHEN c THEN v ELSE v END → v when c cannot overflow",
+        "NULL/FALSE c takes ELSE (= v). Dropping an overflowing c is unsound.",
+        rewrite_case_same_branches,
     ),
     RewriteRule(
         "and-same",

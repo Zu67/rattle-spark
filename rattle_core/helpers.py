@@ -26,9 +26,11 @@ from rattle_core.ir import (
     Literal,
     Not,
     Or,
+    can_overflow,
     is_literal_false,
     is_literal_true,
     origin_of,
+    walk,
 )
 
 MAX_INLINE_OPS = 5
@@ -129,6 +131,47 @@ class HelperPlan:
         for index in inlined:
             for child in self.nodes[index].children:
                 if child.index in self.helper_indices and child.index != root_index:
+                    count += 1
+        return count
+
+    def overflow_return_site_count(self, root_index: int, *, branchless: bool = False) -> int:
+        """How many ``if overflow { return Err(1); }`` sites ``_Emit`` writes.
+
+        Matches codegen: one trailing site in ``_emit_fn``, plus one before
+        each right-hand helper on inlined ``Add``/``Sub``/``Mul``/compare
+        and on the And/Or skip-else. Shareable overflow-free nodes are
+        emitted once per function (same as ``_Emit.shared``). Count is ≥ 1.
+        """
+        helper_ids = {id(self.nodes[index].expr) for index in self.helper_indices}
+        shareable = _shareable_keys(self.nodes[0].expr)
+        seen_shared: set[str] = set()
+
+        def contains_helper(expr: Expr) -> bool:
+            if id(expr) in helper_ids:
+                return True
+            return any(contains_helper(child) for child in expr.children())
+
+        count = 1
+        for index in self.inlined_indices(root_index):
+            expr = self.nodes[index].expr
+            if not can_overflow(expr):
+                key = expr.canonical()
+                if key in shareable:
+                    if key in seen_shared:
+                        continue
+                    seen_shared.add(key)
+            if isinstance(expr, (Arith, Compare)):
+                right = expr.right
+                gate_right = (
+                    not branchless or can_overflow(right) or contains_helper(right)
+                )
+                if gate_right and contains_helper(right):
+                    count += 1
+            elif isinstance(expr, (And, Or)):
+                right = expr.right
+                if branchless and not can_overflow(right):
+                    continue
+                if contains_helper(right):
                     count += 1
         return count
 
@@ -533,7 +576,36 @@ def _is_identity_wrapper(parent: TNode, child_spec_id: int) -> bool:
         if expr.left.canonical() == expr.right.canonical():
             return True
         return False
+    if isinstance(expr, CaseWhen) and expr.otherwise is not None and expr.branches:
+        if any(can_overflow(cond) for cond, _ in expr.branches):
+            return False
+        values = [value for _, value in expr.branches]
+        values.append(expr.otherwise)
+        key = values[0].canonical()
+        if any(value.canonical() != key for value in values):
+            return False
+        # Only lift when ``v`` is a leaf: a CASE of two fat copies would dump
+        # duplicated spec arith into the helper and blow the grind cone.
+        if not is_leaf(values[0]):
+            return False
+        return any(
+            child.index == child_spec_id and child.expr.canonical() == key
+            for child in parent.children
+        )
     return False
+
+
+def _shareable_keys(expr: Expr) -> set[str]:
+    """Canonical keys codegen CSE-lets at depth 0 (overflow-free, used twice)."""
+    counts: dict[str, int] = {}
+    for node in walk(expr):
+        if isinstance(node, (Column, Literal, CastNull)):
+            continue
+        if can_overflow(node):
+            continue
+        key = node.canonical()
+        counts[key] = counts.get(key, 0) + 1
+    return {key for key, n in counts.items() if n > 1}
 
 
 def _identity_parent_spec_id(

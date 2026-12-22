@@ -99,10 +99,12 @@ successful value, a `NULL`, or an ANSI/CHECKED overflow.
 | and-true | `x AND TRUE` / `TRUE AND x` → `x` | Kleene: `NULL AND TRUE` is NULL. Overflow of `x` is evaluated |
 | or-false | `x OR FALSE` / `FALSE OR x` → `x` | Kleene: `NULL OR FALSE` is NULL. Overflow of `x` is evaluated |
 | double-not | `NOT (NOT x)` → `x` | `NOT NULL` is NULL |
-| not-compare | `NOT (a op b)` → negated op | NULL comparisons and `NOT NULL` are both NULL |
+| not-compare | `NOT (a op b)` → negated op | NULL comparisons and `NOT NULL` are both NULL. **Guarded to INT32/INT64/BOOL** so a later float/double dtype cannot introduce a NaN bug (`NOT (NaN <= x)` is True, `NaN > x` is False) |
+| not-is-null | `NOT (x IS NULL)` → `x IS NOT NULL` (and the dual) | `IS NULL` never yields NULL and never overflows; overflow of `x` is kept |
 | flatten-nested-case | ELSE CASE → multi-WHEN | NULL/FALSE outer WHEN is not taken. Inner CASE heavier than 5 ops stays nested (helper boundary) |
 | case-false-drop | `WHEN FALSE` / `WHEN NULL` dropped | never taken; untaken THEN overflow is skipped |
 | case-true-collapse | leading `WHEN TRUE THEN a` → `a` | later TRUE becomes ELSE so earlier WHENs still run |
+| case-same-branches | `CASE WHEN c THEN v ELSE v END` → `v` | **only** when every `c` is overflow-free (column/literal/compare/`IS NULL` with no checked arith). Dropping an overflowing `c` is unsound |
 | and-same / or-same | `x AND x` → `x` | left-to-right of the same cone |
 | optimize() | dead branch, const-fold, boolean, IS NULL of non-null | already Milestone 1 |
 | 5-op helpers | split cones behind `unfoldable pub` | avoids the ~10-op SMT cliff; same IR tree |
@@ -110,8 +112,11 @@ successful value, a `NULL`, or an ANSI/CHECKED overflow.
 
 Associativity of `+`, distributivity of `*`, `(a+b)-b → a`, `x*0 → 0`,
 `x AND FALSE → FALSE` (drops overflow of `x`), `x OR TRUE → TRUE` (drops
-overflow of `x`), and `x * (-1)` (INT32_MIN overflow; grind needs a lemma)
-are **not** in this catalog. They are negative controls or explicit omissions.
+overflow of `x`), `x * (-1)` (INT32_MIN overflow; grind needs a lemma),
+`0 - x → x` (drops negation and INT32_MIN overflow), `-(-x) → x`
+(`0-(0-x)` overflows on the inner negation at INT_MIN), and collapsing
+`CASE WHEN overflowing-cond THEN v ELSE v` to `v` are **not** in this
+catalog. They are negative controls or explicit omissions.
 
 `x AND FALSE → FALSE` is **not** a NULL bug: `NULL AND FALSE` is FALSE in
 SQL 3VL. It is unsound because `x` is evaluated first and ANSI overflow of
@@ -134,6 +139,9 @@ short-circuits). See `docs/semantics.md`.
 | `TRUE AND x → TRUE` | drops overflow of `x`; sound form is `→ x` | `a=INT32_MAX, b=1` |
 | `NOT (a > b) → a < b` | equality; must be `a <= b` | `a=b=100` |
 | `x * (-1) → 0` | drops values and `INT32_MIN` overflow | `a=INT32_MIN` |
+| `CASE WHEN (a+b)>0 THEN v ELSE v END → v` | drops ANSI overflow of the cond | `a=INT32_MAX, b=1` |
+| `0 - x → x` | drops negation and `INT32_MIN` overflow | `a=INT32_MIN` |
+| `0-(0-x) → x` | inner `0-x` overflows at `INT32_MIN` | `a=INT32_MIN` |
 | mutated `h_eN` body | helper no longer matches orig spec | `rattle theorem` fails |
 
 ## Workloads
@@ -145,7 +153,10 @@ are sized to sit on the helper-split / 10-op cliff. `pricing` / `score`
 cover repeated subexpressions and compound predicates. `tax_bracket` (4-tier
 progressive CASE), `risk_score` (weighted score + negated comparisons +
 clamp), and `clamped_kpi` (bounded KPI, nested CASE, dead FALSE branch) are
-15–25+ op analytics cones. `sql_null_pred` / `sql_pricing_null` cover SQL
+15–25+ op analytics cones. `fee_schedule` and `credit_limit` exercise `*1`,
+`-0`, and same-branch CASE on overflow-free predicates. Catalog: 16 named
+workloads / 12 cross-language pairs / 28 `name.python`+`name.sql` refs.
+`sql_null_pred` / `sql_pricing_null` cover SQL
 3VL; Python frontends still refuse `nullable=True` (F-097).
 
 Cross-language: a Python function and a SQL expression lower to IR that
@@ -184,7 +195,21 @@ rows, and is labeled `smoke_check: True`. A `.so` is refused.
 with any explicit `workload.rows`.
 
 The batch harness (`rattle_core/decompositions/bench.py`) times CPython
-row-loop, verified PIE one-shot (F-109), and verified PIE persistent FIFO
-`--worker` (`ipc_s` / `decode_s` per F-110) on 100k/1M deterministic
-in-range rows with bit-for-bit `.rso1` parity. It never claims a verdict
+row-loop (an interpreted Python baseline, not a verdict), verified PIE
+one-shot (F-109), and verified PIE persistent FIFO `--worker`
+(`worker_ipc` / `worker_decode` / `worker_total = ipc+decode` per F-110)
+on 100k/1M deterministic in-range rows with bit-for-bit `.rso1` parity.
+It also microbenches `decode_output` (Python list) and
+`decode_output_numpy` (columnar NumPy views). It never claims a verdict
 when `RATTLE_BIN` is unset.
+
+## Vectorized `.rsi1` / `.rso1` codec
+
+`rattle_core/codec.py` keeps the frozen `RSK1` / `RSO1` wire format.
+`encode_input` / `decode_output` use NumPy buffer views when `numpy` is
+installed (`array.array` / `memoryview` otherwise). `decode_output` still
+returns a Python `list` (bit-identical to the row loop). `decode_output_numpy`
+/ `encode_input_numpy` are the zero-copy columnar APIs for Arrow/NumPy
+callers. Overflow-return site counts in `proofs/Lib.antt` are taken from
+`_Emit.overflow_return_sites` / `HelperPlan.overflow_return_site_count`,
+not from string-searching generated Rust.

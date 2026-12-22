@@ -1127,17 +1127,15 @@ row-width bytes row =
     impl_expr = project.outputs[0][1]
     spec_expr = spec_project.outputs[0][1]
     plan, spec_plan = aligned_plans(impl_expr, spec_expr)
-    from rattle_core.codegen import generate_program
-
-    source = generate_program(project, spec_project=spec_project, variant=variant)
+    branchless = variant.branchless
     helper_goals: list[str] = []
     for node in plan.extra_helpers():
         fn = plan.helper_fn(node.index)
-        n_over = _overflow_return_count(source, fn)
+        n_over = plan.overflow_return_site_count(node.index, branchless=branchless)
         helper_goals.append(f"{fn}-returns-goal")
         helper_goals.extend(_overflow_goal_names(fn, n_over))
         helper_goals.extend(_err_goal_names(fn, plan.helper_call_count(node.index)))
-    eval_over = _overflow_return_count(source, "eval_row")
+    eval_over = plan.overflow_return_site_count(0, branchless=branchless)
     if eval_over > 1:
         # The first eval_row-returns-then-overflow-goal is already in PROOFS.
         helper_goals.extend(_overflow_goal_names("eval_row", eval_over)[1:])
@@ -1200,31 +1198,8 @@ row-width bytes row =
         text += generate_tile8_proof(
             project, used_posts=used_posts, extra_unfold=spec_names
         )
-    text += _returns_proofs(plan, spec_plan, source)
+    text += _returns_proofs(plan, spec_plan, branchless=branchless)
     return text
-
-
-_OVERFLOW_RETURN = "if overflow { return Err(1); }"
-
-
-def _fn_source(source: str, fn: str) -> str:
-    start = source.find(f"fn {fn}(")
-    if start < 0:
-        return ""
-    rest = source[start:]
-    next_fn = rest.find("\nfn ", 1)
-    return rest if next_fn < 0 else rest[:next_fn]
-
-
-def _overflow_return_count(source: str, fn: str) -> int:
-    """How many overflow early-returns Rattle will number for ``fn``.
-
-    Each ``if overflow { return Err(1); }`` in the emitted body is its own
-    goal (``returns-then-overflow``, ``returns-then-overflow-2``, …), the
-    same way helper ``return Err(code)`` sites become ``returns-in-Err-K``.
-    ``_emit_fn`` always writes one site at the end, so the count is ≥ 1.
-    """
-    return max(1, _fn_source(source, fn).count(_OVERFLOW_RETURN))
 
 
 def _numbered_stems(stem: str, n: int) -> list[str]:
@@ -1242,15 +1217,17 @@ def _overflow_goal_names(fn: str, n_sites: int) -> list[str]:
 def _returns_proofs(
     plan: HelperPlan,
     spec_plan: HelperPlan | None = None,
-    source: str = "",
+    *,
+    branchless: bool = False,
 ) -> str:
     """Open only the inlined cone of each helper so grind stays under five ops."""
     chunks = ["\n"]
 
     def emit(fn: str, root_index: int, err_calls: int = 0) -> None:
         opened = " ".join(unfolding_names(plan, root_index, spec_plan=spec_plan))
+        n_over = plan.overflow_return_site_count(root_index, branchless=branchless)
         suffixes = ["returns"]
-        suffixes.extend(_numbered_stems("returns-then-overflow", _overflow_return_count(source, fn)))
+        suffixes.extend(_numbered_stems("returns-then-overflow", n_over))
         suffixes.extend(_numbered_stems("returns-in-Err", err_calls))
         for suffix in suffixes:
             chunks.append(f"pub {fn}-{suffix} {{𝓁}} : {fn}-{suffix}-goal {{𝓁}}\n")

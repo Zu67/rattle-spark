@@ -68,11 +68,17 @@ class _Emit:
     tnodes: dict[int, TNode] = field(default_factory=dict)
     branchless: bool = False
     helper_err_guard: str | None = None
+    overflow_return_sites: int = 0
 
     def temp(self) -> str:
         name = f"t{self.next_id}"
         self.next_id += 1
         return name
+
+    def emit_overflow_return(self, indent: str = "    ") -> None:
+        """Emit ``if overflow { return Err(1); }`` and count the site."""
+        self.lines.append(f"{indent}if overflow {{ return Err(1); }}")
+        self.overflow_return_sites += 1
 
 
 def generate_program(
@@ -136,12 +142,42 @@ def generate_library(project: Project) -> str:
     )
 
 
+def overflow_return_sites_by_fn(
+    project: Project,
+    spec_project: Project | None = None,
+    variant: KernelVariant | str | None = None,
+) -> dict[str, int]:
+    """Per-function counts incremented by ``_Emit.emit_overflow_return``.
+
+    Used so proofs can number ``returns-then-overflow-K`` without
+    string-searching generated source. ``HelperPlan.overflow_return_site_count``
+    must match these numbers.
+    """
+    if len(project.outputs) != 1:
+        raise ValueError("Milestone 1 kernels currently emit one output column")
+    requested = coerce_variant(variant)
+    from rattle_core.simd_lowering import effective_variant
+
+    variant = effective_variant(project, requested)
+    sites: dict[str, int] = {}
+    _emit_kernel(
+        project,
+        project.outputs[0][1],
+        spec_project=spec_project,
+        variant=variant,
+        contracts=True,
+        overflow_sites=sites,
+    )
+    return sites
+
+
 def _emit_kernel(
     project: Project,
     expr: Expr,
     spec_project: Project | None = None,
     variant: KernelVariant = DEFAULT_VARIANT,
     contracts: bool = True,
+    overflow_sites: dict[str, int] | None = None,
 ) -> str:
     spec_expr = expr if spec_project is None else spec_project.outputs[0][1]
     plan, _spec_plan = aligned_plans(expr, spec_expr)
@@ -178,6 +214,7 @@ def _emit_kernel(
                 param_list=param_list,
                 branchless=variant.branchless,
                 contracts=contracts,
+                overflow_sites=overflow_sites,
             )
         )
     parts.append(
@@ -193,6 +230,7 @@ def _emit_kernel(
             param_list=param_list,
             branchless=variant.branchless,
             contracts=contracts,
+            overflow_sites=overflow_sites,
         )
     )
     return "\n".join(parts)
@@ -222,6 +260,7 @@ def _emit_fn(
     param_list: str,
     branchless: bool = False,
     contracts: bool = True,
+    overflow_sites: dict[str, int] | None = None,
 ) -> str:
     emitter = _Emit(
         overflow_mode=project.overflow,
@@ -231,8 +270,8 @@ def _emit_fn(
         branchless=branchless,
     )
     null_name, val_name = _emit_expr(emitter, expr, project, shareable, force=True)
+    emitter.emit_overflow_return()
     body_lines = list(emitter.lines)
-    body_lines.append("    if overflow { return Err(1); }")
     # `row_bytes` stores zeros for a NULL, so the returned placeholder must be
     # zero even when a CASE otherwise is a live column.
     zero = _zero(expr.dtype)
@@ -247,6 +286,8 @@ def _emit_fn(
     # Keep helper/`eval_row` bodies inlinable into `run_batch`. `run_batch`
     # itself stays `#[inline(never)]` so F-069 can objdump the symbol.
     header = f"#[inline(always)]\n{header}"
+    if overflow_sites is not None:
+        overflow_sites[name] = emitter.overflow_return_sites
     return f"""{header}
 {{
     let mut overflow = false;
@@ -390,7 +431,7 @@ def _contains_helper(emitter: _Emit, expr: Expr) -> bool:
 def _return_if_overflow_before_helper_right(emitter: _Emit, right: Expr) -> None:
     """If left already overflowed, do not `match h_eN` on the right (F-046)."""
     if _contains_helper(emitter, right):
-        emitter.lines.append("    if overflow { return Err(1); }")
+        emitter.emit_overflow_return()
 
 
 def _emit_helper_call(emitter: _Emit, expr: Expr, project: Project) -> tuple[str, str]:
@@ -454,7 +495,7 @@ def _emit_and(emitter, expr, project, shareable, null_name, val_name) -> None:
     emitter.lines.append(f"        {val_name} = false;")
     emitter.lines.append("    } else {")
     if _contains_helper(emitter, expr.right):
-        emitter.lines.append("        if overflow { return Err(1); }")
+        emitter.emit_overflow_return(indent="        ")
     emitter.depth += 1
     r_null, r_val = _emit_expr(emitter, expr.right, project, shareable)
     emitter.depth -= 1
@@ -501,7 +542,7 @@ def _emit_or(emitter, expr, project, shareable, null_name, val_name) -> None:
     emitter.lines.append(f"        {val_name} = true;")
     emitter.lines.append("    } else {")
     if _contains_helper(emitter, expr.right):
-        emitter.lines.append("        if overflow { return Err(1); }")
+        emitter.emit_overflow_return(indent="        ")
     emitter.depth += 1
     r_null, r_val = _emit_expr(emitter, expr.right, project, shareable)
     emitter.depth -= 1

@@ -284,6 +284,56 @@ def not_gt_as_lt() -> NegativeCase:
     )
 
 
+def same_branch_case_drops_overflow() -> NegativeCase:
+    """``CASE WHEN (a+b)>0 THEN v ELSE v END → v`` drops overflow of the cond."""
+    pred = _overflow_gt_zero()
+    value = int_lit(7, I32)
+    orig_expr = select(pred, value, value)
+    unsound_expr = value
+    return NegativeCase(
+        name="overflow-same-branch-case",
+        reason="CASE WHEN overflowing cond THEN v ELSE v END → v drops ANSI overflow of cond",
+        orig=_proj(("a", False), ("b", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), unsound_expr),
+        witness_row=(INT32_MAX, 1),
+        notes="orig=OVERFLOW, unsound=7",
+    )
+
+
+def sub_zero_flipped() -> NegativeCase:
+    """``0 - x → x`` is unsound: it drops negation and INT32_MIN overflow.
+
+    ``x - 0 → x`` is the sound rewrite. ``0 - x`` is unary minus; at
+    ``INT32_MIN`` the subtraction overflows under ANSI.
+    """
+    a = _a()
+    orig_expr = arith("sub", int_lit(0, I32), a, ANSI)
+    unsound_expr = a
+    return NegativeCase(
+        name="overflow-sub-zero-flipped",
+        reason="0 - x → x drops negation and INT32_MIN overflow",
+        orig=_proj(("a", False), orig_expr),
+        unsound=_proj(("a", False), unsound_expr),
+        witness_row=(INT32_MIN,),
+        notes="orig=OVERFLOW, unsound=INT32_MIN",
+    )
+
+
+def double_neg_as_id() -> NegativeCase:
+    """``-(-x) → x`` i.e. ``0-(0-x) → x`` overflows on the inner negation at INT_MIN."""
+    a = _a()
+    orig_expr = arith("sub", int_lit(0, I32), arith("sub", int_lit(0, I32), a, ANSI), ANSI)
+    unsound_expr = a
+    return NegativeCase(
+        name="overflow-double-neg",
+        reason="0-(0-x) → x drops INT32_MIN overflow of the inner 0-x",
+        orig=_proj(("a", False), orig_expr),
+        unsound=_proj(("a", False), unsound_expr),
+        witness_row=(INT32_MIN,),
+        notes="orig=OVERFLOW, unsound=INT32_MIN",
+    )
+
+
 def mul_neg_one_as_zero() -> NegativeCase:
     """Pretending ``x * (-1)`` never overflows: rewrite to a constant 0.
 
@@ -353,4 +403,7 @@ NEGATIVE_CASES: tuple[NegativeCase, ...] = (
     true_and_as_true_drops_overflow(),
     not_gt_as_lt(),
     mul_neg_one_as_zero(),
+    same_branch_case_drops_overflow(),
+    sub_zero_flipped(),
+    double_neg_as_id(),
 )

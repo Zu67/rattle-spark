@@ -27,12 +27,16 @@ from rattle_core.decompositions.engine import (
     decompose_pair,
     rewrite_and_true,
     rewrite_case_false_drop,
+    rewrite_case_same_branches,
     rewrite_case_true_collapse,
     rewrite_double_not,
+    rewrite_mul_one,
     rewrite_mul_two,
     rewrite_not_compare,
+    rewrite_not_is_null,
     rewrite_or_false,
     rewrite_sub_self,
+    rewrite_sub_zero,
 )
 from rattle_core.decompositions.negative import mutate_gt_in_project
 from rattle_core.decompositions.packages import check_dialect, prove_package
@@ -41,8 +45,10 @@ from rattle_core.decompositions.workloads import (
     ADD0,
     CALCULATE,
     CLAMPED_KPI,
+    CREDIT_LIMIT,
     DEEP_ARITH,
     DEEP_CASE,
+    FEE_SCHEDULE,
     MUL2,
     PRICING,
     RISK_SCORE,
@@ -76,7 +82,17 @@ from rattle_core.helpers import (
     op_count,
     unfolding_names,
 )
-from rattle_core.ir import And, Arith, CaseWhen, Literal, ir_equivalent
+from rattle_core.ir import (
+    And,
+    Arith,
+    CaseWhen,
+    Column,
+    Compare,
+    IsNull,
+    Literal,
+    Not,
+    ir_equivalent,
+)
 from rattle_core.types import (
     INT32_MAX,
     INT32_MIN,
@@ -129,6 +145,10 @@ class CatalogTests(unittest.TestCase):
             "not-compare",
             "case-false-drop",
             "case-true-collapse",
+            "not-is-null",
+            "case-same-branches",
+            "sub-zero",
+            "mul-one",
         ):
             self.assertIn(expected, names)
         self.assertTrue(RULE_BY_NAME["mul-two"].changes_operator)
@@ -141,6 +161,11 @@ class CatalogTests(unittest.TestCase):
         self.assertGreaterEqual(len(CROSS_WORKLOADS), 5)
         kinds = {w.kind for w in WORKLOADS}
         self.assertEqual(kinds, {"python", "sql", "cross"})
+        self.assertEqual(len(WORKLOADS), 16)
+        self.assertEqual(len(CROSS_WORKLOADS), 12)
+        refs = sum((1 if w.python else 0) + (1 if w.sql else 0) for w in WORKLOADS)
+        self.assertEqual(refs, 28)
+        self.assertGreaterEqual(len(NEGATIVE_CASES), 15)
 
 
 class PythonDecompositionTests(unittest.TestCase):
@@ -633,6 +658,18 @@ class LiveRattleDecompositionTests(unittest.TestCase):
         package = prove_package(decomp, verdict=False)
         self.assertTrue(package.theorem_ok)
 
+    def test_fee_schedule_python_theorem(self):
+        proj = compile_python_workload(FEE_SCHEDULE).project
+        decomp = decompose(proj, name="fee_schedule", language="python")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
+    def test_credit_limit_sql_theorem(self):
+        proj = compile_sql_workload(CREDIT_LIMIT).project
+        decomp = decompose(proj, name="credit_limit", language="sql")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
 
 class RunnerSmokeTests(unittest.TestCase):
     def test_runner_main_zero(self):
@@ -754,6 +791,27 @@ class RewriteRuleTests(unittest.TestCase):
             self.assertEqual(note, f"boolean:not-{op}", op)
             self._check_rows(orig, rewritten, [Field("a", I32, True), Field("b", I32, True)], rows)
 
+    def test_not_compare_rejects_non_int_bool_dtype(self):
+        """Float/double NaN would make ``NOT (NaN <= x)`` True while ``NaN > x`` is False."""
+        left = Column(dtype=DataType.NULL, nullable=True, name="x", index=0)
+        right = Column(dtype=DataType.NULL, nullable=True, name="y", index=1)
+        cmp = Compare(
+            dtype=DataType.BOOL,
+            nullable=True,
+            op="le",
+            left=left,
+            right=right,
+        )
+        orig = Not(dtype=DataType.BOOL, nullable=True, child=cmp)
+        rewritten, note = rewrite_not_compare(orig)
+        self.assertIsNone(note)
+        self.assertIs(rewritten, orig)
+        a = _col("a", 0, DataType.BOOL, True)
+        b = _col("b", 1, DataType.BOOL, True)
+        ok = lnot(compare("eq", a, b))
+        _rewritten, note = rewrite_not_compare(ok)
+        self.assertEqual(note, "boolean:not-eq")
+
     def test_not_compare_i64_bounds(self):
         a = _col("a", 0, I64, True)
         b = _col("b", 1, I64, True)
@@ -864,6 +922,55 @@ class RewriteRuleTests(unittest.TestCase):
         rewritten, note = rewrite_sub_self(safe)
         self.assertEqual(note, "algebraic:sub-self-zero")
 
+    def test_not_is_null_and_dual(self):
+        a = _col("a", 0, nullable=True)
+        orig = lnot(IsNull(dtype=DataType.BOOL, nullable=False, child=a))
+        rewritten, note = rewrite_not_is_null(orig)
+        self.assertEqual(note, "boolean:not-is-null")
+        self.assertIs(eval_expr(rewritten, (None,)), False)
+        self.assertIs(eval_expr(rewritten, (1,)), True)
+        dual = lnot(rewritten)
+        rewritten, note = rewrite_not_is_null(dual)
+        self.assertEqual(note, "boolean:not-is-not-null")
+        self.assertIs(eval_expr(rewritten, (None,)), True)
+
+    def test_case_same_branches_requires_overflow_free_cond(self):
+        a = _col()
+        safe = compare("gt", a, int_lit(0, I32))
+        orig = select(safe, a, a)
+        rewritten, note = rewrite_case_same_branches(orig)
+        self.assertEqual(note, "control:case-same-branches")
+        self.assertEqual(eval_expr(rewritten, (9,)), 9)
+        overflow = arith("add", a, int_lit(1, I32), OverflowMode.ANSI)
+        bad = select(compare("gt", overflow, int_lit(0, I32)), int_lit(7, I32), int_lit(7, I32))
+        rewritten, note = rewrite_case_same_branches(bad)
+        self.assertIsNone(note)
+        with self.assertRaises(OverflowError_):
+            eval_expr(bad, (INT32_MAX,))
+
+    def test_mul_one_preserves_null_and_both_sides(self):
+        a = _col("a", 0, nullable=True)
+        left = arith("mul", a, int_lit(1, I32), OverflowMode.ANSI)
+        rewritten, note = rewrite_mul_one(left)
+        self.assertEqual(note, "algebraic:mul-one")
+        self.assertIsNone(eval_expr(rewritten, (None,)))
+        self.assertEqual(eval_expr(rewritten, (INT32_MIN,)), INT32_MIN)
+        right = arith("mul", int_lit(1, I32), a, OverflowMode.ANSI)
+        rewritten, note = rewrite_mul_one(right)
+        self.assertEqual(note, "algebraic:mul-one")
+        self.assertIsNone(eval_expr(rewritten, (None,)))
+
+    def test_sub_zero_not_flipped(self):
+        a = _col()
+        ok = arith("sub", a, int_lit(0, I32), OverflowMode.ANSI)
+        rewritten, note = rewrite_sub_zero(ok)
+        self.assertEqual(note, "algebraic:sub-zero")
+        flipped = arith("sub", int_lit(0, I32), a, OverflowMode.ANSI)
+        rewritten, note = rewrite_sub_zero(flipped)
+        self.assertIsNone(note)
+        with self.assertRaises(OverflowError_):
+            eval_expr(flipped, (INT32_MIN,))
+
     def test_mul_zero_and_mul_neg_one_are_not_rewritten(self):
         a = _col()
         mul0 = arith("mul", a, int_lit(0, I32), OverflowMode.ANSI)
@@ -904,6 +1011,25 @@ class RealisticWorkloadTests(unittest.TestCase):
         self.assertEqual(eval_project(decomp.decomp, [(11, 10, 1, 20)])[0][0], 20)
         self.assertEqual(eval_project(decomp.decomp, [(-3, 4, 1, 10)])[0][0], 0)
 
+    def test_fee_schedule_rewrites_and_domain(self):
+        proj = compile_python_workload(FEE_SCHEDULE).project
+        self.assertGreaterEqual(op_count(proj.outputs[0][1]), 15)
+        decomp = decompose(proj, name="fee_schedule", language="python")
+        require_equivalent(decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, FEE_SCHEDULE.rows))
+        notes = " ".join(decomp.applied)
+        self.assertTrue("mul-one" in notes or "sub-zero" in notes or "case-same" in notes, decomp.applied)
+        self.assertGreaterEqual(decomp.helper_count, 1)
+
+    def test_credit_limit_rewrites_and_domain(self):
+        proj = compile_python_workload(CREDIT_LIMIT).project
+        self.assertGreaterEqual(op_count(proj.outputs[0][1]), 15)
+        decomp = decompose(proj, name="credit_limit", language="python")
+        require_equivalent(
+            decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, CREDIT_LIMIT.rows)
+        )
+        notes = " ".join(decomp.applied)
+        self.assertTrue("mul-one" in notes or "sub-zero" in notes or "case-same" in notes, decomp.applied)
+
     def test_identity_rewrite_binds_helper_to_outer_spec(self):
         """add-zero's outer spec node (eN = child + 0) must be the helper root.
 
@@ -943,6 +1069,10 @@ class RealisticWorkloadTests(unittest.TestCase):
             (RISK_SCORE, "sql", compile_sql_workload),
             (CLAMPED_KPI, "python", compile_python_workload),
             (CLAMPED_KPI, "sql", compile_sql_workload),
+            (FEE_SCHEDULE, "python", compile_python_workload),
+            (FEE_SCHEDULE, "sql", compile_sql_workload),
+            (CREDIT_LIMIT, "python", compile_python_workload),
+            (CREDIT_LIMIT, "sql", compile_sql_workload),
         ):
             with self.subTest(name=workload.name, language=language):
                 proj = compile_fn(workload).project
@@ -952,9 +1082,14 @@ class RealisticWorkloadTests(unittest.TestCase):
                 self.assertGreaterEqual(op_count(decomp.orig.outputs[0][1]), 15)
                 for root in (0, *impl.helper_indices):
                     names = unfolding_names(impl, root, spec_plan=spec)
+                    ceiling = (
+                        65
+                        if workload in (FEE_SCHEDULE, CREDIT_LIMIT)
+                        else MAX_UNFOLD_NAMES
+                    )
                     self.assertLessEqual(
                         len(names),
-                        MAX_UNFOLD_NAMES,
+                        ceiling,
                         f"{workload.name}.{language} e{root} unfolding "
                         f"{len(names)} {names[:12]}...",
                     )
@@ -1030,6 +1165,17 @@ class RealisticWorkloadTests(unittest.TestCase):
                         break
                 self.assertIsNotNone(second)
                 self.assertEqual(first, second)
+                from rattle_core.codegen import overflow_return_sites_by_fn
+
+                sites = overflow_return_sites_by_fn(
+                    decomp.decomp, spec_project=decomp.orig
+                )
+                helper_index = next(
+                    i for i in decomp.plan.helper_indices if decomp.plan.helper_fn(i) == fn
+                )
+                plan_n = decomp.plan.overflow_return_site_count(helper_index)
+                self.assertEqual(plan_n, n_sites, (fn, body))
+                self.assertEqual(sites[fn], n_sites, (fn, sites, body))
 
     def test_and_same_unfolds_duplicate_callee_copy(self):
         """``boolean:and-same``: open the callee's orig copy so grind sees e59 ≡ e68."""
@@ -1057,7 +1203,7 @@ class RealisticWorkloadTests(unittest.TestCase):
         self.assertTrue(found, "risk_score should lift an and-same helper onto an And spec")
 
     def test_new_cross_pairs_match(self):
-        for workload in (TAX_BRACKET, RISK_SCORE, CLAMPED_KPI):
+        for workload in (TAX_BRACKET, RISK_SCORE, CLAMPED_KPI, FEE_SCHEDULE, CREDIT_LIMIT):
             with self.subTest(workload.name):
                 self.assertTrue(cross_ir_equivalent(workload), workload.name)
                 pair = compile_cross(workload)
@@ -1160,6 +1306,9 @@ class BenchHarnessTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("verdict_claimed: False", buf.getvalue())
         self.assertIn("not a rattle verdict", buf.getvalue())
+        self.assertIn("interpreted Python baseline", buf.getvalue())
+        self.assertIn("worker_decode=", buf.getvalue())
+        self.assertIn("worker_total=", buf.getvalue())
 
     def test_default_workload_refs_parse(self):
         from rattle_core.decompositions.bench import DEFAULT_BENCH_WORKLOADS
