@@ -338,8 +338,16 @@ def _emit_expr(
     elif isinstance(expr, Compare):
         l_null, l_val = _emit_expr(emitter, expr.left, project, shareable)
         op = {"eq": "==", "neq": "!=", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}[expr.op]
-        if can_overflow(expr.right):
-            # F-046: a NULL left must not evaluate an overflowing right child.
+        gate_right = (
+            not emitter.branchless
+            or can_overflow(expr.right)
+            or _contains_helper(emitter, expr.right)
+        )
+        if gate_right:
+            # F-046: a NULL left must not evaluate the right child (overflow
+            # *or* a helper `return Err`). Branchless overflow-free compares
+            # still evaluate both columns below.
+            _return_if_overflow_before_helper_right(emitter, expr.right)
             emitter.lines.append(f"    let mut {null_name} = true;")
             emitter.lines.append(f"    let mut {val_name} = false;")
             emitter.lines.append(f"    if !{l_null} {{")
@@ -353,19 +361,13 @@ def _emit_expr(
             emitter.lines.append("    }")
         else:
             r_null, r_val = _emit_expr(emitter, expr.right, project, shareable)
-            if emitter.branchless:
-                emitter.lines.append(
-                    f"    let {null_name} = if {l_null} {{ true }} else {{ {r_null} }};"
-                )
-                emitter.lines.append(f"    let {val_name}_cmp = {l_val} {op} {r_val};")
-                emitter.lines.append(
-                    f"    let {val_name} = if {null_name} {{ false }} else {{ {val_name}_cmp }};"
-                )
-            else:
-                emitter.lines.append(f"    let {null_name} = {l_null} || {r_null};")
-                emitter.lines.append(
-                    f"    let {val_name} = if {null_name} {{ false }} else {{ {l_val} {op} {r_val} }};"
-                )
+            emitter.lines.append(
+                f"    let {null_name} = if {l_null} {{ true }} else {{ {r_null} }};"
+            )
+            emitter.lines.append(f"    let {val_name}_cmp = {l_val} {op} {r_val};")
+            emitter.lines.append(
+                f"    let {val_name} = if {null_name} {{ false }} else {{ {val_name}_cmp }};"
+            )
     elif isinstance(expr, Arith):
         _emit_arith(emitter, expr, project, shareable, null_name, val_name)
     elif isinstance(expr, CaseWhen):
@@ -376,6 +378,19 @@ def _emit_expr(
     if emitter.depth == 0 and key in shareable and not can_overflow(expr):
         emitter.shared[key] = (null_name, val_name)
     return null_name, val_name
+
+
+def _contains_helper(emitter: _Emit, expr: Expr) -> bool:
+    """True when emitting `expr` will `match h_eN` (this node or a descendant)."""
+    if id(expr) in emitter.helper_ids:
+        return True
+    return any(_contains_helper(emitter, child) for child in expr.children())
+
+
+def _return_if_overflow_before_helper_right(emitter: _Emit, right: Expr) -> None:
+    """If left already overflowed, do not `match h_eN` on the right (F-046)."""
+    if _contains_helper(emitter, right):
+        emitter.lines.append("    if overflow { return Err(1); }")
 
 
 def _emit_helper_call(emitter: _Emit, expr: Expr, project: Project) -> tuple[str, str]:
@@ -438,6 +453,8 @@ def _emit_and(emitter, expr, project, shareable, null_name, val_name) -> None:
     emitter.lines.append(f"        {null_name} = false;")
     emitter.lines.append(f"        {val_name} = false;")
     emitter.lines.append("    } else {")
+    if _contains_helper(emitter, expr.right):
+        emitter.lines.append("        if overflow { return Err(1); }")
     emitter.depth += 1
     r_null, r_val = _emit_expr(emitter, expr.right, project, shareable)
     emitter.depth -= 1
@@ -483,6 +500,8 @@ def _emit_or(emitter, expr, project, shareable, null_name, val_name) -> None:
     emitter.lines.append(f"        {null_name} = false;")
     emitter.lines.append(f"        {val_name} = true;")
     emitter.lines.append("    } else {")
+    if _contains_helper(emitter, expr.right):
+        emitter.lines.append("        if overflow { return Err(1); }")
     emitter.depth += 1
     r_null, r_val = _emit_expr(emitter, expr.right, project, shareable)
     emitter.depth -= 1
@@ -503,8 +522,16 @@ def _emit_arith(emitter, expr: Arith, project, shareable, null_name, val_name) -
     l_null, l_val = _emit_expr(emitter, expr.left, project, shareable)
     ty = RATTLE_TYPES[expr.dtype]
     method = {"add": "add", "sub": "sub", "mul": "mul"}[expr.op]
-    if can_overflow(expr.right):
-        # F-046: NULL left returns NULL without evaluating an overflowing right.
+    gate_right = (
+        not emitter.branchless
+        or can_overflow(expr.right)
+        or _contains_helper(emitter, expr.right)
+    )
+    if gate_right:
+        # F-046: NULL left returns NULL without evaluating the right child.
+        # Helper calls on the right must sit in this guard: `can_overflow`
+        # is false for a CASE-of-literals helper that still `return Err`.
+        _return_if_overflow_before_helper_right(emitter, expr.right)
         emitter.lines.append(f"    let mut {null_name} = true;")
         emitter.lines.append(f"    let mut {val_name}: {ty} = {_zero(expr.dtype)};")
         emitter.lines.append(f"    if !{l_null} {{")

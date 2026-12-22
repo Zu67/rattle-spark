@@ -35,7 +35,12 @@ MAX_INLINE_OPS = 5
 # tax_bracket eval_row unfolds ~61 names and proves. A single grind goal
 # that also has to discharge `Fits 32 (x +ℤ 0)` / `2^this_target.are_powers`
 # falls over somewhere past ~80–100 names (clamped_kpi eval_row was 269).
-MAX_UNFOLD_NAMES = 70
+# and-same of two copies of `w` opens both orig subtrees (~74 names).
+MAX_UNFOLD_NAMES = 80
+# Split a cone once it exceeds the previous 70-name grind ceiling so a
+# Compare of a 4-op arith becomes `h_e59` + `w > 100`. tax_bracket
+# eval_row (~61) stays under this and is not split further.
+_SPLIT_UNFOLD_NAMES = 70
 
 _NEGATE_CMP = {
     "gt": "le",
@@ -204,6 +209,41 @@ def called_helper_spec_ids(plan: HelperPlan, root_index: int) -> frozenset[int]:
     return frozenset(found)
 
 
+def duplicated_callee_spec_ids(
+    plan: HelperPlan,
+    root_index: int,
+    spec_plan: HelperPlan | None,
+) -> frozenset[int]:
+    """Callee helpers that also appear as a non-callee copy in this spec cone.
+
+    ``boolean:and-same`` / ``or-same`` leave two orig copies of the same
+    subtree (``e59`` vs ``e68``). The body calls one helper, so F-038 would
+    keep that helper opaque; grind then cannot see ``e59 ≡ e68``. Open the
+    duplicated callee's orig symbols in this function's ``unfolding`` line.
+    """
+    if spec_plan is None:
+        return frozenset()
+    callees = called_helper_spec_ids(plan, root_index)
+    if not callees:
+        return frozenset()
+    by_canon: dict[str, int] = {}
+    for cid in callees:
+        if cid < len(spec_plan.nodes):
+            by_canon[spec_plan.nodes[cid].expr.canonical()] = cid
+    starts: list[int] = []
+    for index in plan.inlined_indices(root_index):
+        spec_id = plan.spec_ident_of(index)
+        if spec_id is not None:
+            starts.append(spec_id)
+    found: set[int] = set()
+    for spec_id in starts:
+        for desc in _spec_descendants(spec_plan, spec_id, stop_at=callees):
+            canon = spec_plan.nodes[desc].expr.canonical()
+            if canon in by_canon:
+                found.add(by_canon[canon])
+    return frozenset(found)
+
+
 def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | None = None) -> list[str]:
     names: list[str] = []
     if root_index == 0:
@@ -226,13 +266,14 @@ def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | N
             names.extend(spec_names_for(plan.nodes[index].expr, plan.ident(index)))
     # Spec descendants dropped by a semantics-preserving rewrite (F-036
     # constant folding) still have to be opened so grind can see `1+2`.
-    # Stop only at helpers this function calls (F-038). A spec helper that
-    # sits in this cone but is not a callee was inlined in the body
-    # (flatten + CSE): its ``eN_*`` must unfold here.
+    # Stop only at helpers this function calls (F-038), except when the
+    # same orig subtree also appears as a non-callee copy (and-same):
+    # those callee symbols must unfold so grind can equate the two copies.
     stop_at = called_helper_spec_ids(plan, root_index)
+    walk_stop = stop_at - duplicated_callee_spec_ids(plan, root_index, spec_plan)
     if spec_plan is not None:
         for spec_id in inlined_spec:
-            for desc in _spec_descendants(spec_plan, spec_id, stop_at=stop_at):
+            for desc in _spec_descendants(spec_plan, spec_id, stop_at=walk_stop):
                 if desc in mapped_spec:
                     continue
                 mapped_spec.add(desc)
@@ -586,12 +627,14 @@ def _extract_heavy_spec_helpers(
     spec_nodes: tuple[TNode, ...],
     mapping: tuple[int, ...],
 ) -> tuple[HelperPlan, tuple[int, ...]]:
-    """Split inlined children whose spec cones blow ``MAX_UNFOLD_NAMES``.
+    """Split inlined children whose spec cones blow ``_SPLIT_UNFOLD_NAMES``.
 
     ``plan_helpers`` budgets impl ``op_count``. Identity rewrites and
     duplicated spec CASE copies (SQL expanding a local) inflate the
     *spec* unfolding line without adding impl ops. Extract the heaviest
     mapped child until each function's unfolding fits, or no child helps.
+    A split that only drops impl ops is kept even when unfolding stays
+    large (``boolean:and-same`` reopens the callee copy).
     """
     helper_indices = set(impl.helper_indices)
     mapped = list(mapping)
@@ -605,9 +648,12 @@ def _extract_heavy_spec_helpers(
             if root in stuck:
                 continue
             names = unfolding_names(cur_impl, root, spec_plan=spec_plan)
-            if len(names) <= MAX_UNFOLD_NAMES:
+            if len(names) <= _SPLIT_UNFOLD_NAMES:
                 continue
             before = len(names)
+            before_ops = len(
+                [i for i in cur_impl.inlined_indices(root) if not is_leaf(cur_impl.nodes[i].expr)]
+            )
             inlined = set(cur_impl.inlined_indices(root))
             best: int | None = None
             best_size = -1
@@ -636,7 +682,13 @@ def _extract_heavy_spec_helpers(
                 trial, spec_nodes, trial_map, frozenset(helper_indices)
             )
             after = len(unfolding_names(trial_impl, root, spec_plan=trial_spec))
-            if after >= before:
+            after_ops = len(
+                [i for i in trial_impl.inlined_indices(root) if not is_leaf(trial_impl.nodes[i].expr)]
+            )
+            # Keep a split that shrinks unfolding *or* impl ops. and-same
+            # reopens the callee copy, so unfolding may stay large while
+            # `h_e59` still takes the arith cone out of the caller body.
+            if after > before or (after == before and after_ops >= before_ops):
                 helper_indices.discard(best)
                 stuck.add(root)
                 continue
@@ -669,7 +721,7 @@ def aligned_plans(impl_expr: Expr, spec_expr: Expr) -> tuple[HelperPlan, HelperP
     then lift a helper onto the *outer* spec node they replaced, so
     ``Fits 32 (x +ℤ 0)`` stays inside ``h_e5`` instead of ``eval_row``.
     Nested CASE nodes are helper roots, and remaining cones whose spec
-    unfolding exceeds ``MAX_UNFOLD_NAMES`` split one more child.
+    unfolding exceeds ``_SPLIT_UNFOLD_NAMES`` split one more child.
     """
     impl = plan_helpers(impl_expr)
     if impl_expr.canonical() == spec_expr.canonical():

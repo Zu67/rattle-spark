@@ -72,10 +72,11 @@ from rattle_core.helpers import (
     MAX_INLINE_OPS,
     MAX_UNFOLD_NAMES,
     called_helper_spec_ids,
+    duplicated_callee_spec_ids,
     op_count,
     unfolding_names,
 )
-from rattle_core.ir import Arith, CaseWhen, Literal, ir_equivalent
+from rattle_core.ir import And, Arith, CaseWhen, Literal, ir_equivalent
 from rattle_core.types import (
     INT32_MAX,
     INT32_MIN,
@@ -263,9 +264,13 @@ class PythonDecompositionTests(unittest.TestCase):
 
         def assert_unfolding(root_index: int, fn: str) -> None:
             called = called_helper_spec_ids(impl, root_index)
+            duplicated = duplicated_callee_spec_ids(impl, root_index, spec)
             names = unfolding_names(impl, root_index, spec_plan=spec)
             line = _proof_unfolding(package.proofs_text, fn)
             for spec_id in called:
+                if spec_id in duplicated:
+                    # and-same / or-same: grind must see both orig copies.
+                    continue
                 ident = spec.ident(spec_id)
                 for suffix in ("_null", "_val", "_over"):
                     opaque = f"{ident}{suffix}"
@@ -930,7 +935,7 @@ class RealisticWorkloadTests(unittest.TestCase):
         self.assertGreaterEqual(lifted, 1, "expected an add-zero outer-spec helper")
 
     def test_new_workload_cones_fit_grind_budget(self):
-        self.assertEqual(MAX_UNFOLD_NAMES, 70)
+        self.assertEqual(MAX_UNFOLD_NAMES, 80)
         for workload, language, compile_fn in (
             (TAX_BRACKET, "python", compile_python_workload),
             (TAX_BRACKET, "sql", compile_sql_workload),
@@ -968,6 +973,51 @@ class RealisticWorkloadTests(unittest.TestCase):
                         inner_case,
                         "risk_score inner boost CASE should be its own helper",
                     )
+
+    def test_binary_op_right_helper_is_gated_on_left_null(self):
+        """F-046: ``h_e18 + x + h_e30`` must not ``match h_e30`` when left is NULL."""
+        proj = compile_python_workload(RISK_SCORE).project
+        decomp = decompose(proj, name="risk_score", language="python")
+        source = emit_package(decomp).source_text
+        body = _fn_body(source, "h_e15")
+        self.assertIn("match h_e30(", body)
+        self.assertIn("checked_add", body)
+        call_at = body.index("match h_e30(")
+        add_at = body.rfind("checked_add", 0, call_at)
+        self.assertGreater(add_at, 0)
+        guard_at = body.rfind("if !", add_at, call_at)
+        self.assertGreater(
+            guard_at,
+            add_at,
+            "right-hand helper call must sit under a guard after the left add",
+        )
+        self.assertRegex(body[guard_at : guard_at + 24], r"if !t\d+_null")
+        self.assertIn("if overflow { return Err(1); }", body[:call_at])
+
+    def test_and_same_unfolds_duplicate_callee_copy(self):
+        """``boolean:and-same``: open the callee's orig copy so grind sees e59 ≡ e68."""
+        proj = compile_python_workload(RISK_SCORE).project
+        decomp = decompose(proj, name="risk_score", language="python")
+        impl, spec = decomp.plan, decomp.spec_plan
+        found = False
+        for index in impl.helper_indices:
+            sid = impl.spec_ident_of(index)
+            if sid is None or not isinstance(spec.nodes[sid].expr, And):
+                continue
+            found = True
+            duplicated = duplicated_callee_spec_ids(impl, index, spec)
+            self.assertTrue(
+                duplicated,
+                f"{impl.helper_fn(index)} should reopen an and-same callee copy",
+            )
+            names = unfolding_names(impl, index, spec_plan=spec)
+            line = _proof_unfolding(emit_package(decomp).proofs_text, impl.helper_fn(index))
+            for cid in duplicated:
+                for suffix in ("_null", "_val", "_over"):
+                    symbol = f"e{cid}{suffix}"
+                    self.assertIn(symbol, names, symbol)
+                    self.assertIn(symbol, line, symbol)
+        self.assertTrue(found, "risk_score should lift an and-same helper onto an And spec")
 
     def test_new_cross_pairs_match(self):
         for workload in (TAX_BRACKET, RISK_SCORE, CLAMPED_KPI):

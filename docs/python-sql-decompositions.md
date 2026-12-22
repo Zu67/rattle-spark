@@ -78,7 +78,9 @@ bound to the orig spec by origin, falling back to structural identity
 after `not-compare`) lift the helper onto the *outer* spec node they
 replaced, so `Fits 32 (x +ℤ 0)` is proved inside `h_e5` rather than
 `eval_row`. Nested CASE nodes are helper roots; remaining cones whose
-spec unfolding exceeds `MAX_UNFOLD_NAMES` (70) split one more child. If
+spec unfolding exceeds `_SPLIT_UNFOLD_NAMES` (70) split one more child,
+with a grind ceiling of `MAX_UNFOLD_NAMES` (80) so `boolean:and-same`
+can open both orig copies of a callee. If
 a rewrite would leave a helper root with no spec match, it is dropped
 (`align:drop-algebraic-unmatched-helpers`).
 
