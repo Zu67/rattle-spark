@@ -64,12 +64,39 @@ class Witness:
         return tuple(self.assignment[name] for name in names)
 
 
+# How ``check_extraction`` built the row domain. ``samples`` is how many rows
+# were actually compared (a witness can stop early); ``domain_rows`` is the
+# full constructed domain size.
+DOMAIN_MODE_EXHAUSTIVE = "exhaustive"
+DOMAIN_MODE_REDUCED_EXHAUSTIVE = "reduced_exhaustive"
+DOMAIN_MODE_SAMPLED = "sampled"
+
+
 @dataclass(frozen=True)
 class CheckResult:
     equivalent: bool
     elapsed: float
     samples: int
     witness: Optional[Witness] = None
+    domain_mode: str = DOMAIN_MODE_EXHAUSTIVE
+    domain_rows: int = 0
+
+    def as_dict(self) -> dict:
+        payload = {
+            "equivalent": self.equivalent,
+            "elapsed": self.elapsed,
+            "samples": self.samples,
+            "domain_mode": self.domain_mode,
+            "domain_rows": self.domain_rows,
+        }
+        if self.witness is not None:
+            payload["witness"] = {
+                "assignment": dict(self.witness.assignment),
+                "catalyst": self.witness.catalyst,
+                "ir": self.witness.ir,
+                "note": self.witness.note,
+            }
+        return payload
 
 
 class ExtractionMismatch(Exception):
@@ -87,15 +114,35 @@ def check_extraction(snapshot: CatalystSnapshot, project: Project) -> CheckResul
     started = time.perf_counter()
     mismatch = _schema_mismatch(snapshot, project)
     if mismatch is not None:
-        return CheckResult(False, time.perf_counter() - started, 0, mismatch)
+        return CheckResult(
+            False,
+            time.perf_counter() - started,
+            0,
+            mismatch,
+            DOMAIN_MODE_EXHAUSTIVE,
+            0,
+        )
     names = [field.name for field in snapshot.inputs]
-    domain = list(_domain(snapshot, project))
+    domain, domain_mode = _domain_with_mode(snapshot, project)
+    domain = list(domain)
     preferred = []
     for known in KNOWN_WITNESS_ROWS:
         if set(known) <= set(names):
             preferred.append(tuple(known.get(name, 0) for name in names))
     seen = set(preferred)
     domain = preferred + [row for row in domain if row not in seen]
+    domain_rows = len(domain)
+
+    def _fail(samples: int, witness: Witness) -> CheckResult:
+        return CheckResult(
+            False,
+            time.perf_counter() - started,
+            samples,
+            witness,
+            domain_mode,
+            domain_rows,
+        )
+
     for row in domain:
         assignment = {name: value for name, value in zip(names, row)}
         cat_vals = _capture(lambda: tuple(eval_snapshot(snapshot, row)))
@@ -108,9 +155,7 @@ def check_extraction(snapshot: CatalystSnapshot, project: Project) -> CheckResul
                 witness = Witness(
                     assignment=assignment, catalyst=cat_vals, ir=ir_vals, note=note
                 )
-                return CheckResult(
-                    False, time.perf_counter() - started, domain.index(row) + 1, witness
-                )
+                return _fail(domain.index(row) + 1, witness)
             continue
         for (snap_name, _), (ir_name, _), cat, ir in zip(
             snapshot.outputs, project.outputs, cat_vals, ir_vals
@@ -122,18 +167,21 @@ def check_extraction(snapshot: CatalystSnapshot, project: Project) -> CheckResul
                     ir=ir_name,
                     note="output name mismatch",
                 )
-                return CheckResult(
-                    False, time.perf_counter() - started, domain.index(row) + 1, witness
-                )
+                return _fail(domain.index(row) + 1, witness)
             if cat != ir:
                 note = _classify(assignment, cat, ir)
                 if len(project.outputs) > 1:
                     note = f"output {ir_name}: {note}"
                 witness = Witness(assignment=assignment, catalyst=cat, ir=ir, note=note)
-                return CheckResult(
-                    False, time.perf_counter() - started, domain.index(row) + 1, witness
-                )
-    return CheckResult(True, time.perf_counter() - started, len(domain), None)
+                return _fail(domain.index(row) + 1, witness)
+    return CheckResult(
+        True,
+        time.perf_counter() - started,
+        len(domain),
+        None,
+        domain_mode,
+        domain_rows,
+    )
 
 
 def require_equivalent(snapshot: CatalystSnapshot, project: Project) -> CheckResult:
@@ -475,7 +523,9 @@ def _bounded_rows(
     return rows
 
 
-def _domain(snapshot: CatalystSnapshot, project: Project) -> Iterable[tuple[SqlValue, ...]]:
+def _domain_with_mode(
+    snapshot: CatalystSnapshot, project: Project
+) -> tuple[Iterable[tuple[SqlValue, ...]], str]:
     extras: dict[str, set[int]] = {field.name: set() for field in snapshot.inputs}
     for _, expr in snapshot.outputs:
         for literal in catalyst_literals(expr):
@@ -490,13 +540,18 @@ def _domain(snapshot: CatalystSnapshot, project: Project) -> Iterable[tuple[SqlV
     for field, ir_field in zip(snapshot.inputs, project.inputs):
         axes.append(_interesting(ir_field.dtype, extras[field.name]))
     if _product_fits([len(axis) for axis in axes], DOMAIN_CAP):
-        return product(*axes)
+        return product(*axes), DOMAIN_MODE_EXHAUSTIVE
     reduced = []
     for field, ir_field in zip(snapshot.inputs, project.inputs):
         reduced.append(_interesting(ir_field.dtype, extras[field.name], compact=True))
     if _product_fits([len(axis) for axis in reduced], DOMAIN_CAP):
-        return product(*reduced)
-    return _bounded_rows(reduced, DOMAIN_CAP)
+        return product(*reduced), DOMAIN_MODE_REDUCED_EXHAUSTIVE
+    return _bounded_rows(reduced, DOMAIN_CAP), DOMAIN_MODE_SAMPLED
+
+
+def _domain(snapshot: CatalystSnapshot, project: Project) -> Iterable[tuple[SqlValue, ...]]:
+    rows, _mode = _domain_with_mode(snapshot, project)
+    return rows
 
 
 def _interesting(dtype: DataType, extra: set[int], compact: bool = False) -> list[SqlValue]:

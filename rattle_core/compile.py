@@ -117,6 +117,9 @@ def kernel_key(
 ) -> str:
     spec_project = spec_project or project
     variant = coerce_variant(variant)
+    from rattle_core.planner import current_decomposition
+
+    decomp = current_decomposition()
     return fingerprint(
         {
             "ir": IR_VERSION,
@@ -126,6 +129,7 @@ def kernel_key(
             "rattle": _rattle_id(),
             "compiler": "rattle-spark-0.1.14-simd",
             "variant": variant.value,
+            "decomp": decomp.fingerprint,
         }
     )
 
