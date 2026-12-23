@@ -14,8 +14,10 @@ from rattle_spark.compile import _bazel_user, contract_bundle
 from rattle_spark.optimize import optimize
 from rattle_spark.codec import encode_input
 from rattle_spark.evaluate import eval_project
+from rattle_core.cache import published_path
 from rattle_spark.superopt import (
     HERE,
+    VariantResult,
     _encode_rso1,
     bench_engines,
     compile_c_kernel,
@@ -26,6 +28,7 @@ from rattle_spark.superopt import (
     mutate_skip_null_check,
     periodic_columns,
     poison_null_lane_values,
+    prove_variant,
     rattle_ready,
     run_kernel_bytes,
     run_negative_mutation,
@@ -34,6 +37,7 @@ from rattle_spark.superopt import (
     simd_c_sources,
     specs_are_fixed,
     theorem_failure_kind,
+    variant_result_report,
 )
 from rattle_spark.variants import VARIANTS, KernelVariant
 from tests.kernels import int32_ansi_add, milestone_case
@@ -246,6 +250,141 @@ class SuperoptVariantTests(unittest.TestCase):
             theorem_failure_kind(False, "FAIL_THEOREM tactic doesn't prove\nfound 1 error", 1.2),
             "proof",
         )
+
+
+def _write_copy_stub(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('#!/bin/sh\ncp "$1" "$2"\n')
+    path.chmod(0o755)
+    return path.resolve()
+
+
+def _write_rso1_stub(path: Path) -> Path:
+    """File-to-file stub that writes a well-formed INT32 RSO1 (8 zeros)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    blob = _encode_rso1([0] * 8)
+    path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        f"open(sys.argv[2], 'wb').write({blob!r})\n"
+    )
+    path.chmod(0o755)
+    return path.resolve()
+
+
+class SuperoptOutOfRepoCacheTests(unittest.TestCase):
+    def test_prove_variant_keeps_absolute_binary_for_external_cache(self):
+        pre = int32_ansi_add()
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = _write_copy_stub(Path(tmp) / "external-cache" / "kernel")
+            compiled = type(
+                "Compiled",
+                (),
+                {"proved": True, "binary": binary, "log": "", "verdict": "ok"},
+            )()
+            with (
+                patch("rattle_spark.superopt.compile_project", return_value=compiled),
+                patch(
+                    "rattle_spark.superopt._elf_kind",
+                    return_value="ELF 64-bit LSB pie executable, static-pie",
+                ),
+            ):
+                vr = prove_variant(
+                    "int32_ansi_add",
+                    pre,
+                    KernelVariant.A_BASELINE,
+                    Path(tmp) / "work",
+                    proved=True,
+                )
+            self.assertTrue(vr.proved)
+            self.assertEqual(vr.binary, str(binary))
+            self.assertTrue(Path(vr.binary).is_absolute())
+            serialized = variant_result_report(vr)
+            self.assertEqual(serialized["binary"], published_path(binary))
+            here = Path.cwd()
+            try:
+                os.chdir(tmp)
+                run_dir = Path(tmp) / "run"
+                run_dir.mkdir()
+                got = run_kernel_bytes(Path(vr.binary), b"payload", run_dir)
+                self.assertEqual(got, b"payload")
+            finally:
+                os.chdir(here)
+
+    def test_workspace_style_published_path_is_not_executable(self):
+        style = Path(os.sep) / "workspace" / ".rattle-cache" / "deadbeef" / "kernel"
+        mangled = published_path(style)
+        self.assertTrue(mangled)
+        here = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                os.chdir(tmp)
+                self.assertFalse(Path(mangled).is_file())
+                with self.assertRaises(FileNotFoundError):
+                    Path(mangled).resolve(strict=True)
+            finally:
+                os.chdir(here)
+
+    def test_search_executes_out_of_repo_cache_and_redacts_report(self):
+        pre = int32_ansi_add()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            binary = _write_rso1_stub(tmp_path / "external-cache" / "kernel")
+
+            def fake_prove(name, project, variant, work, proved=True):
+                ok = variant is KernelVariant.A_BASELINE
+                return VariantResult(
+                    variant=variant.value,
+                    title=variant.title,
+                    kernel=name,
+                    source_changed=not ok,
+                    spec_unchanged=True,
+                    proved=ok,
+                    rejected=not ok,
+                    binary=str(binary) if ok else "",
+                    reason="ok" if ok else "skipped",
+                )
+
+            with (
+                patch("rattle_spark.superopt.prove_variant", side_effect=fake_prove),
+                patch("rattle_spark.superopt.available_c_compilers", return_value=[]),
+                patch(
+                    "rattle_spark.superopt.run_negative_mutation",
+                    return_value=(True, 0.1, "rejected"),
+                ),
+            ):
+                report = search(
+                    kernels={"int32_ansi_add": pre},
+                    sizes=(8,),
+                    prove=True,
+                    work=tmp_path / "work",
+                )
+            rec = report["kernels"]["int32_ansi_add"]
+            self.assertEqual(rec["variants"]["A"]["binary"], published_path(binary))
+            self.assertTrue(Path(binary).is_file())
+            self.assertTrue(Path(binary).is_absolute())
+            run_dir = tmp_path / "run"
+            run_dir.mkdir()
+            got = run_kernel_bytes(binary, b"ignored", run_dir)
+            self.assertTrue(got.startswith(b"RSO1"), got[:16])
+
+    def test_relative_report_path_fails_from_foreign_cwd(self):
+        with tempfile.TemporaryDirectory(dir=str(HERE)) as inner:
+            binary = _write_copy_stub(Path(inner) / "kernel")
+            rel = published_path(binary)
+            self.assertFalse(Path(rel).is_absolute())
+            here = Path.cwd()
+            with tempfile.TemporaryDirectory() as outside:
+                try:
+                    os.chdir(outside)
+                    self.assertTrue(Path(str(binary)).is_file())
+                    self.assertFalse(Path(rel).is_file())
+                    run_dir = Path(outside) / "run"
+                    run_dir.mkdir()
+                    got = run_kernel_bytes(Path(str(binary)), b"xyz", run_dir)
+                    self.assertEqual(got, b"xyz")
+                finally:
+                    os.chdir(here)
 
 
 @unittest.skipUnless(

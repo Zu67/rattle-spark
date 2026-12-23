@@ -4,7 +4,7 @@
 # the adversarial gate, and pytest (including PySpark + PyArrow tests).
 #
 # It does NOT prove Rattle theorems and does NOT replace a zero-skip live
-# Rattle box (F-085). The following still require the pinned Anthropic
+# self-hosted Linux runner (F-085). The following still require the pinned Anthropic
 # Rattle toolchain at commit 3237c1496bb7566637d2bacf51c67d8c984d4e56,
 # typically via RATTLE_BIN / RATTLE_ROOT / RATTLE_HOME on a self-hosted
 # runner or a cached compiler:

@@ -217,13 +217,24 @@ def prove_variant(
             result.reason = f"verdict binary is not static-PIE: {kind}"
             return result
         result.proved = True
-        result.binary = published_path(compiled.binary) or ""
+        # Keep the real path for later Path(vr.binary) execution. Reports
+        # call variant_result_report() so published_path never feeds run_kernel_bytes.
+        result.binary = str(Path(compiled.binary).resolve())
         result.reason = compiled.verdict
         return result
 
     result.rejected = True
     result.reason = last_error or "rattle verdict failed"
     return result
+
+
+def variant_result_report(vr: VariantResult) -> dict:
+    """Serialize a variant result for JSON. Never used as an execution path."""
+    rec = asdict(vr)
+    rec["binary"] = published_path(vr.binary) or ""
+    rec["reason"] = redact_host_paths(rec.get("reason") or "")
+    rec["mutation_log_tail"] = redact_host_paths(rec.get("mutation_log_tail") or "")
+    return rec
 
 
 def _elf_kind(binary: Path) -> str:
@@ -778,7 +789,7 @@ def search(
         proved_binaries: dict[str, Path] = {}
         for variant in VARIANTS:
             vr = prove_variant(name, pre, variant, work, proved=prove)
-            rec["variants"][variant.value] = asdict(vr)
+            rec["variants"][variant.value] = variant_result_report(vr)
             if vr.proved and vr.binary:
                 proved_binaries[f"rattle_{variant.value}"] = Path(vr.binary)
         fused = {}

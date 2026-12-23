@@ -45,17 +45,17 @@ Pytest on hosted runners **skips** live Rattle work when
 A green hosted job is not a Rattle proof and is not F-085 zero-skip
 verification.
 
-## Pinned Rattle box (not this workflow)
+## Pinned Rattle on a self-hosted Linux runner (not this workflow)
 
 The following require the pinned `3237c1496` compiler on a self-hosted
-runner or a cached `RATTLE_BIN`. They are **not** executed on
+Linux runner or a cached `RATTLE_BIN`. They are **not** executed on
 GitHub-hosted CI, so they cannot fail a normal PR:
 
 - `rattle theorem`
 - `rattle verdict -O3` static-PIE proofs
 - full zero-skip `pytest` (F-085)
 
-On a box that already has that pin:
+On a self-hosted Linux runner that already has that pin:
 
 ```
 export RATTLE_ROOT=/path/to/rattle

@@ -14,7 +14,7 @@ PYTHONPATH=. python3 -m rattle_spark.check
 PYTHONPATH=. python3 -m rattle_spark.gate
 ```
 
-Live `rattle verdict -O3` (Rattle box, `RATTLE_BIN` set — these tests do
+Live `rattle verdict -O3` (self-hosted Linux runner, `RATTLE_BIN` set — these tests do
 **not** skip when that env var is present):
 
 ```
@@ -241,7 +241,7 @@ python3 scripts/bench_decompositions.py --rows 100000 [--workloads ...] [--repea
 ```
 
 `--prove` / `--verdict` run `rattle theorem` / `rattle verdict -O3` when
-Rattle is present. On a Rattle box the runner proves by default. Timings
+Rattle is present. On a self-hosted Linux runner the harness proves by default. Timings
 from the IR evaluator are `PROXY-ir-evaluator`. The runner's verified-PIE
 sample goes through `require_verified_pie` + `run_fileio_oneshot` (F-109),
 asserts exit 0, decodes `.rso1` against `eval_project(orig)` on non-overflow

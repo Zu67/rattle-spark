@@ -2,7 +2,7 @@
 
 **Parent:** PR #15 head `a21cc84059056584790f240566d1cd77c9283b05`  
 **This VM date:** 2026-12-21  
-**Rattle on this VM:** not installed when this section was written. The `skipped-no-rattle` labels below are historical placeholders for that skip path; live `rattle verdict -O3` results are in "Live box results" below.  
+**Rattle on this VM:** not installed when this section was written. The `skipped-no-rattle` labels below are historical placeholders for that skip path; live `rattle verdict -O3` results are in "Live Linux host results" below.  
 **What was measured here:** generated source, `rustc -C opt-level=3 -C target-cpu=native -C lto=fat` LLVM proxy of that source, and `clang -O3 -march=native` C with the same null/overflow contract.
 
 Never read an unproved `.so` time as verified-executable performance. G1-B’s cached kernel table is the ctypes `.so` path (`unproved-so`). This note cites those numbers only as prior in-process ABI context.
@@ -87,13 +87,13 @@ We did **not** delete the per-lane `prove!` or `out0..out7` snapshots: `batch_pr
 
 `eval_tile8` **has no ELF symbol** once `#[inline(always)]` is on it (body sits in `run_batch`). F-069 still sees `run_batch`.
 
-With `#[inline(always)]` on the stubs, those two `callq`s disappear. Real `rattle_simd_lib` is `asm fn` (`vpaddd` + overflow mask); box objdump of the **verdict PIE** must confirm `call` vs inlined `vpaddd`. G1-B’s live test already allowed either SIMD mnemonics **or** `callq v_*`.
+With `#[inline(always)]` on the stubs, those two `callq`s disappear. Real `rattle_simd_lib` is `asm fn` (`vpaddd` + overflow mask); objdump of the **verdict PIE** on a self-hosted Linux runner must confirm `call` vs inlined `vpaddd`. G1-B’s live test already allowed either SIMD mnemonics **or** `callq v_*`.
 
 ### Hypothesis: `load_i32` / `store_i32` remain as calls (slice bounds tax)
 
 **Disproved on rustc -O3 after `#[inline(always)]`.** `helpers_called` for `run_batch` does not list `load_i32`, `store_i32`, `read_byte`, or `window4`. LLVM turned the eight consecutive `load_i32` into `vmovups` of 32 bytes. The remaining cost is the **stack tile copy**, not a call per cell.
 
-Without the attribute, Rattle’s per-function contract compilation *might* still emit calls; that is a box question. The attribute is proof-preserving (same `ensures`, same `prove!` sites).
+Without the attribute, Rattle’s per-function contract compilation *might* still emit calls; that is a question for a self-hosted Linux runner. The attribute is proof-preserving (same `ensures`, same `prove!` sites).
 
 ### Hypothesis: `vec![0u8; n]` is free
 
@@ -148,7 +148,7 @@ Not done (would need proof-shape work, deferred):
 
 - Variant E’s 8-lane `asm fn` path is **not** a drop-in win over auto-vectorized / unrolled C. G1-B already measured E slower in-process; this VM’s proxy still `callq`s `v_*` and copies tiles.
 - File I/O of RSK1/RSO1 at 100 k rows is ~2 ms, ~10× the in-process C kernel. A verified PIE that pays that on every batch loses before `vpaddd` runs.
-- This VM **cannot** claim a verified-executable speedup. `rustc` of stripped Rattle is an LLVM proxy. Box must run `rattle verdict -O3` and time that binary.
+- This VM **cannot** claim a verified-executable speedup. `rustc` of stripped Rattle is an LLVM proxy. A self-hosted Linux runner must run `rattle verdict -O3` and time that binary.
 
 ## Harness
 
@@ -162,7 +162,7 @@ PYTHONPATH=. python3 benchmarks/phase3_verified_bench.py --skip-rattle-on-vm --o
 
 `--verify-mode` is an alias of `--skip-rattle-on-vm`. Default mode raises `UnprovedArtifactError` if Rattle is missing or the artifact is a `.so`.
 
-## Box commands (once the shared box is free of Phase 2)
+## Self-hosted Linux runner commands
 
 ```
 export RATTLE_ROOT=/tmp/rattle/rattle
@@ -175,7 +175,7 @@ PYTHONPATH=. python3 -m rattle_spark.check
 PYTHONPATH=. python3 -m rattle_spark.gate
 
 # Live verdict + 4-way breakdown of the actual static-PIE:
-PYTHONPATH=. python3 benchmarks/phase3_verified_bench.py --out /tmp/phase3-box --rows 100000 --repeats 5
+PYTHONPATH=. python3 benchmarks/phase3_verified_bench.py --out /tmp/phase3-linux --rows 100000 --repeats 5
 
 # Confirm the PIE that ran is the verdict binary:
 python3 - <<'PY'
@@ -199,7 +199,7 @@ Compare JSON fields:
 Do not copy `.so` medians into the verified columns.
 
 
-## Live box results: rattle verdict -O3 verified static-PIE (shared 8-core box)
+## Live Linux host results: rattle verdict -O3 verified static-PIE (shared 8-core Linux host)
 
 Environment: pinned Rattle 3237c1496, Python 3.12, live PySpark 4.0.1 (ANSI), medians of 5 repeats after 1 warmup. Every timed PIE is a rattle verdict -O3 static-PIE checked by require_verified_pie (a .so is refused). Only the persistent FIFO --worker and the one-shot file mode are timed.
 
@@ -221,7 +221,7 @@ The FIFO `--worker` boundary is different: its wall time covers two FIFO open/wr
 
 ### Timings (ms) with the symmetric one-shot timer, and separate build phases (seconds)
 
-Outputs on the box: `/tmp/f109b-100000`, `/tmp/f109b-1000000` (committed as `benchmarks/phase3_f109_symmetric/phase3_100000.json` and `phase3_1000000.json`; the earlier symmetric run is `earlier_run_phase3_*.json`); branch `fix/f109-f110-timing-symmetry`. Box load average was about 2.7-4.0 (1-minute) during these runs.
+Outputs on the Linux host: `/tmp/f109b-100000`, `/tmp/f109b-1000000` (committed as `benchmarks/phase3_f109_symmetric/phase3_100000.json` and `phase3_1000000.json`; the earlier symmetric run is `earlier_run_phase3_*.json`); branch `fix/f109-f110-timing-symmetry`. Host load average was about 2.7-4.0 (1-minute) during these runs.
 
 | rows | query | variant | cold theorem (s) | formal verdict (s) | C -O3 -march=native file-I/O (one-shot) | PIE one-shot (shared timer) | PIE FIFO --worker (descriptive) | worker decode after t1 (not in wall) |
 |---|---|---|---|---|---|---|---|---|
@@ -247,13 +247,13 @@ Boundary notes:
 - FIFO worker = two FIFO open/read/close round trips + run_batch, including reading the reply. This is a different boundary from one-shot file-I/O; compare descriptively only.
 - F-110: worker `ipc_s` is now `t1 - t0` (= `wall_s`). The structural RSO1 decode/validation runs after t1 and is reported separately (last column). It is a host-side Python validation cost, not part of the worker latency.
 - Like-for-like one-shot comparison at 1M in this run: PIE A is faster than C file-I/O on a + b (11.000 vs 15.275), a * b + c (15.265 vs 15.567) and CASE a>100 (12.272 vs 12.774), and slower on five-col (24.454 vs 23.453). PIE E is faster than C only on a + b (12.121 vs 15.275) and slower on the other three. At 100k the picture is mixed (A faster than C on 3/4, E on 1/4).
-- Run-to-run variance is large. An earlier symmetric-timer run of the same code on the same box (load about 2.3-4.1) gave, at 1M: a + b C 13.776, A one-shot 14.543, E one-shot 15.260; a * b + c C 19.019, A 19.824, E 19.371; CASE a>100 C 12.597, A 13.476, E 17.371; five-col C 23.090, A 24.048, E 28.320. So one-shot gaps of a few ms at 1M, including the a + b PIE-vs-C gap, are not stable across runs and should not be quoted as a speedup.
+- Run-to-run variance is large. An earlier symmetric-timer run of the same code on the same Linux host (load about 2.3-4.1) gave, at 1M: a + b C 13.776, A one-shot 14.543, E one-shot 15.260; a * b + c C 19.019, A 19.824, E 19.371; CASE a>100 C 12.597, A 13.476, E 17.371; five-col C 23.090, A 24.048, E 28.320. So one-shot gaps of a few ms at 1M, including the a + b PIE-vs-C gap, are not stable across runs and should not be quoted as a speedup.
 - Verified SIMD Variant E trails verified scalar Variant A on most cells (in the symmetric rerun, E slower than A on 7/8 one-shot and 8/8 FIFO cells across both sizes).
 - No demo.py Spark toArrow vs unproved .so ratio appears in any table here or in benchmarks/phase3_verified_bench.py (F-090(d)).
 
 ### Previous live table (before the F-109 fix; asymmetric timers, superseded)
 
-These numbers were measured when C file-I/O was charged for stale-output unlink and readback and the PIE one-shot was not (F-109). They are kept for history only. Box load average was 6-7.
+These numbers were measured when C file-I/O was charged for stale-output unlink and readback and the PIE one-shot was not (F-109). They are kept for history only. Host load average was 6-7.
 
 | rows | query | variant | cached one-shot PIE (subprocess only) | cached FIFO --worker PIE | C file-I/O (incl. unlink + readback) |
 |---|---|---|---|---|---|
