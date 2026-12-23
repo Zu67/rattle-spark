@@ -171,6 +171,9 @@ class DeepChainStrategyTests(unittest.TestCase):
                     self.assertIn("active: u8", source)
                     for chunk in plan.unique_helpers():
                         self.assertGreaterEqual(chunk.ops, 8, chunk.fn_name)
+                    if strategy is not DecompositionStrategy.A_MONOLITHIC:
+                        self.assertIn("known.args.out.now", proofs)
+                        self.assertNotIn("borrow-v_select_i32.new", proofs.split("pub eval_tile8-returns")[0])
 
 
 class SharedDagStrategyTests(unittest.TestCase):
@@ -234,6 +237,7 @@ class NestedCaseStrategyTests(unittest.TestCase):
                 self.assertIn("fn eval_tile8_part_0(", source)
                 self.assertIn("CaseWhen", type(pre.outputs[0][1]).__name__)
                 self.assertIn("_take", source)
+                self.assertIn("known.args.out.now", proofs)
 
     def test_nested_case_arith_splits_under_spec_aware(self):
         pre = nested_case_arith(extra_adds=24)

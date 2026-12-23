@@ -199,6 +199,9 @@ class SimdCall:
     result: str | None
     post: str
     mut_out: bool = False
+    # ``out`` when the call writes the function's ``out`` argument (no
+    # ``borrow-{fn}.new`` crate field — use ``known.args.out.now``).
+    dest: str | None = None
 
 
 # SIMD ops that take `&mut [T; 8]` and expose `borrow-{fn}[-N].new`.
@@ -264,12 +267,13 @@ class Lowering:
         post: str | None = None,
         result: str | None = None,
         mut_out: bool = False,
+        dest: str | None = None,
     ) -> None:
         self.used_fns.add(fn)
         if post:
             self.used_posts.add(post)
             self.calls.append(
-                SimdCall(fn=fn, result=result, post=post, mut_out=mut_out)
+                SimdCall(fn=fn, result=result, post=post, mut_out=mut_out, dest=dest)
             )
 
     def add(self, line: str) -> None:
@@ -396,7 +400,7 @@ def generate_eval_tile8(
         ty = "i32" if expr.dtype is DataType.INT32 else "i64"
         zeros = lowering.temp("_zero")
         sel, post = SELECT_FN[expr.dtype]
-        lowering.note(sel, post)
+        lowering.note(sel, post, dest="out")
         lowering.add(f"    let {zeros}: [{ty}; 8] = [0; 8];")
         lowering.add(
             f"    rattle_simd_lib::{sel}(out, {root.valid}, &{root.vals}, &{zeros});"
@@ -558,7 +562,7 @@ def _wrap_tile_fn(
         ty = "i32" if expr.dtype is DataType.INT32 else "i64"
         zeros = lowering.temp("_zero")
         sel, post = SELECT_FN[expr.dtype]
-        lowering.note(sel, post)
+        lowering.note(sel, post, dest="out")
         lowering.add(f"    let {zeros}: [{ty}; 8] = [0; 8];")
         if is_helper:
             # Full-lane copy into the helper's ``out`` so the post talks about
@@ -1024,7 +1028,11 @@ def _call_terms(calls: list[SimdCall]) -> tuple[list[str], list[str], list[str]]
             tag = call.fn if n == 1 else f"{call.fn}-{n}"
             ensures.append(f"known.{tag}.ensures.value")
             results.append(f"known.{tag}.result")
-        if call.mut_out or call.fn in _MUT_OUT_FNS:
+        if call.dest == "out":
+            # Writes the function ``out`` argument: crate field is
+            # ``args.out.now``, not ``borrow-v_select_*.new``.
+            out_news.append("known.args.out.now")
+        elif call.mut_out or call.fn in _MUT_OUT_FNS:
             bkey = f"borrow-{call.fn}"
             borrow_counts[bkey] = borrow_counts.get(bkey, 0) + 1
             bn = borrow_counts[bkey]
@@ -1085,7 +1093,7 @@ def _step_vals_crate(
 ) -> str:
     name = step.tile.vals
     if not name:
-        return "known.args.out.new"
+        return "known.args.out.now"
     for index, field in enumerate(project.inputs):
         ident = col_ident(index)
         if name == ident:
