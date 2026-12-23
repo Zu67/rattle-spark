@@ -557,7 +557,15 @@ def generate_specs(project: Project, impl_project: Project | None = None) -> str
         impl_expr, current_decomposition(), ident_of=ident_of
     )
     if not simd_plan.monolithic:
-        extra = generate_tile8_part_specs(project, simd_plan)
+        declared: set[str] = set()
+        for line in emitter.lines:
+            for prefix in ("abbrev pub ", "unfoldable pub ", "pub "):
+                if line.startswith(prefix) and " :" in line:
+                    declared.add(line[len(prefix) :].split(" :", 1)[0].strip())
+                    break
+        extra = generate_tile8_part_specs(
+            project, simd_plan, declared=declared, spec_plan=plan
+        )
         if extra.strip():
             lines.append(extra)
     return "\n".join(lines)

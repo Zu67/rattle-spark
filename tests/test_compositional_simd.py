@@ -7,6 +7,9 @@ import re
 import unittest
 from pathlib import Path
 
+from rattle_core.decompositions.engine import decompose
+from rattle_core.decompositions.packages import emit_package
+from rattle_core.decompositions.workloads import CLAMPED_KPI, compile_python_workload
 from rattle_core.helpers import op_count, plan_helpers
 from rattle_core.planner import (
     DecompositionStrategy,
@@ -15,11 +18,11 @@ from rattle_core.planner import (
     using_decomposition,
 )
 from rattle_spark.compile import contract_bundle, run_theorem
-from rattle_spark.ir import And, Arith, CaseWhen, Compare, Column, Literal, Or, Project
+from rattle_spark.ir import And, Arith, CaseWhen, Column, Compare, Literal, Or, Project
 from rattle_spark.optimize import optimize
 from rattle_spark.types import DataType, Field, OverflowMode
 from rattle_spark.variants import SIMD_VARIANT
-from tests.kernels import add_chain, col, lit, nested_case_arith
+from tests.kernels import add_chain, col, deep_compound_20, lit, nested_case_arith
 
 RATTLE = bool(
     os.environ.get("RATTLE_HOME")
@@ -251,6 +254,58 @@ class NestedCaseStrategyTests(unittest.TestCase):
         _assert_well_formed(self, source, proofs, specs)
         self.assertFalse(plan.monolithic)
         self.assertIn("eval_tile8_part_0", source)
+
+
+def _declared_pub_names(specs: str) -> set[str]:
+    names: set[str] = set()
+    for line in specs.splitlines():
+        for prefix in ("abbrev pub ", "unfoldable pub ", "pub "):
+            if line.startswith(prefix) and " :" in line:
+                names.add(line[len(prefix) :].split(" :", 1)[0].strip())
+                break
+    return names
+
+
+def _dag_bridge_unfoldings(specs: str) -> list[str]:
+    lines = specs.splitlines()
+    found: list[str] = []
+    for index, line in enumerate(lines):
+        if "_over_of_" in line and line.startswith("pub ") and " :" in line:
+            nxt = lines[index + 1] if index + 1 < len(lines) else ""
+            if nxt.startswith("unfolding "):
+                found.append(nxt)
+    return found
+
+
+class EmitterHygieneTests(unittest.TestCase):
+    def test_strategy_f_unfolding_omits_undeclared_case_helpers(self):
+        proj = compile_python_workload(CLAMPED_KPI).project
+        decomp = decompose(proj, name="clamped_kpi", language="python")
+        with using_decomposition("F"):
+            package = emit_package(decomp, variant=SIMD_VARIANT)
+        specs = package.specs_text
+        declared = _declared_pub_names(specs)
+        unfoldings = _dag_bridge_unfoldings(specs)
+        self.assertTrue(unfoldings, "expected Strategy F DAG-bridge unfolding lines")
+        for line in unfoldings:
+            for name in line.split()[1:]:
+                self.assertIn(name, declared, line)
+
+    def test_case_helper_boundary_does_not_double_wrap_known(self):
+        pre = deep_compound_20()
+        with using_decomposition("F", chunk_size=12):
+            source, _specs, proofs, _inv = _simd_bundle(pre)
+        self.assertIn("fn eval_tile8_part_0(", source)
+        self.assertIn("_cv_eq", proofs)
+        self.assertNotIn("known.(", proofs)
+        decomp = decompose(
+            compile_python_workload(CLAMPED_KPI).project,
+            name="clamped_kpi",
+            language="python",
+        )
+        with using_decomposition("F"):
+            package = emit_package(decomp, variant=SIMD_VARIANT)
+        self.assertNotIn("known.(", package.proofs_text)
 
 
 @unittest.skipUnless(RATTLE, "rattle theorem requires a live Rattle toolchain")

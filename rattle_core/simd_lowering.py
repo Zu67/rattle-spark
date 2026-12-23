@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from rattle_core.helpers import TNode, aligned_plans, spec_names_for
+from rattle_core.helpers import HelperPlan, TNode, aligned_plans, spec_names_for
 from rattle_core.ir import (
     And,
     Arith,
@@ -832,15 +832,39 @@ def generate_tile8_part_spec(
 """
 
 
-def _cone_spec_names(node: TNode, simd_plan: SimdDecompPlan) -> list[str]:
-    """All `eN_*` spec names in ``node``'s cone, for DAG-bridge unfolding."""
+def _ident_index(ident: str) -> int | None:
+    if ident.startswith("e") and ident[1:].isdigit():
+        return int(ident[1:])
+    return None
+
+
+def _cone_spec_names(
+    node: TNode,
+    simd_plan: SimdDecompPlan,
+    *,
+    declared: set[str] | None = None,
+    spec_plan: HelperPlan | None = None,
+) -> list[str]:
+    """Declared `eN_*` spec names in ``node``'s cone, for DAG-bridge unfolding.
+
+    Case-specific helpers (`_else_*`, `_b0_*`, …) are included only when the
+    matching spec node actually declares them. SIMD numbering can map a
+    CaseWhen onto a spec ident that is not a CASE.
+    """
     found: list[str] = []
     seen: set[str] = set()
     stack = [node]
     while stack:
         cur = stack.pop()
         ident = simd_plan.node_ident(cur.index)
-        for name in spec_names_for(cur.expr, ident):
+        expr = cur.expr
+        if spec_plan is not None:
+            idx = _ident_index(ident)
+            if idx is not None and idx < len(spec_plan.nodes):
+                expr = spec_plan.nodes[idx].expr
+        for name in spec_names_for(expr, ident):
+            if declared is not None and name not in declared:
+                continue
             if name not in seen:
                 seen.add(name)
                 found.append(name)
@@ -867,7 +891,13 @@ def dag_bridge_lemma_names(simd_plan: SimdDecompPlan) -> list[str]:
     return names
 
 
-def generate_tile8_part_specs(project: Project, simd_plan: SimdDecompPlan) -> str:
+def generate_tile8_part_specs(
+    project: Project,
+    simd_plan: SimdDecompPlan,
+    *,
+    declared: set[str] | None = None,
+    spec_plan: HelperPlan | None = None,
+) -> str:
     """All unique SIMD helper posts, plus DAG ident-conversion lemmas."""
     by_index = {node.index: node for node in simd_plan.nodes}
     lines: list[str] = []
@@ -890,8 +920,12 @@ def generate_tile8_part_specs(project: Project, simd_plan: SimdDecompPlan) -> st
         site_node = by_index[chunk.index]
         repr_node = by_index[chunk.repr_index]
         unfold = " ".join(
-            _cone_spec_names(repr_node, simd_plan)
-            + _cone_spec_names(site_node, simd_plan)
+            _cone_spec_names(
+                repr_node, simd_plan, declared=declared, spec_plan=spec_plan
+            )
+            + _cone_spec_names(
+                site_node, simd_plan, declared=declared, spec_plan=spec_plan
+            )
         )
         lines.append(
             f"""pub {site_ident}_over_of_{repr_ident} : {typed} → {repr_ident}_over {names} → {site_ident}_over {names}
@@ -1056,6 +1090,22 @@ def _known_lane_args(project: Project) -> str:
     return " ".join(parts)
 
 
+def _is_crate_term(term: str) -> bool:
+    """True when ``term`` is already a crate projection or a 0/255 literal."""
+    t = _strip_antt_parens(term.strip())
+    if t in ("0", "255", "0u8", "255u8"):
+        return True
+    return t.startswith("known.")
+
+
+def _as_crate_result(term: str) -> str:
+    """`known.{name}.result` unless ``term`` is already a crate expression."""
+    raw = term.strip()
+    if not raw or _is_crate_term(raw):
+        return raw
+    return f"known.{raw}.result"
+
+
 def _crate_nat(
     name: str,
     project: Project,
@@ -1068,6 +1118,8 @@ def _crate_nat(
         return "0"
     if raw in ("255u8", "255"):
         return "255"
+    if _is_crate_term(raw):
+        return raw
     if "." in raw and re.match(r"s\d+_", raw.split(".", 1)[0]):
         base, proj = raw.rsplit(".", 1)
         return f"{_crate_nat(base, project, calls, results)}.{proj}"
@@ -1082,7 +1134,7 @@ def _crate_nat(
     for call, result_term in zip(calls, results):
         if call.result == raw:
             return result_term
-    return f"known.{raw}.result"
+    return _as_crate_result(raw)
 
 
 def _step_vals_crate(
@@ -1101,7 +1153,7 @@ def _step_vals_crate(
     for i in reversed(step.call_idxs):
         if out_news[i]:
             return out_news[i]
-    return f"known.{name}.result"
+    return _as_crate_result(name)
 
 
 def _node_idx(ident: str) -> str:
@@ -3415,6 +3467,8 @@ def _case_ovf_tactic(
 def _case_mask_term(name: str) -> str:
     """Crate term for a tile valid mask (`sN_live` let or input `*_valid`)."""
     raw = name.strip()
+    if _is_crate_term(raw):
+        return raw
     if raw in ("255u8", "255"):
         return "255"
     if raw in ("0u8", "0"):
@@ -3427,7 +3481,7 @@ def _case_mask_term(name: str) -> str:
         if call.result == raw:
             return f"known.{call.fn}-{call.result}.result"
     if re.match(r"s\d+_", raw):
-        return f"known.{raw}.result"
+        return _as_crate_result(raw)
     return f"known.args.{raw}"
 
 
@@ -4287,7 +4341,7 @@ def _nested_else_val_bridge(
     st = _step_by_idx(else_idx)
     if st is None or not _nested_case(st):
         return "", ""
-    cv = else_valid_term if else_valid_term.startswith("known.") else f"known.{else_valid_term}.result"
+    cv = _as_crate_result(else_valid_term)
     cid = st.ident
     block = (
         f"          let n{else_idx}_cv_eq : test_bit {cv} k ≡ cond ({cid}_b0_null {args}) false true =\n"
@@ -4317,12 +4371,7 @@ def _nested_then_val_bridge(
     st = _step_by_idx(then_idx)
     if st is None or not _nested_case(st):
         return "", ""
-    raw = then_valid_term.strip()
-    cv = (
-        raw
-        if raw.startswith("known.") or raw in ("0", "255")
-        else f"known.{raw}.result"
-    )
+    cv = _as_crate_result(then_valid_term)
     cid = st.ident
     idx = _idx_str(then_idx)
     block = (
