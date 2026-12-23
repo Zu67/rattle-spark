@@ -52,6 +52,14 @@ def _helpers(proofs: str) -> str:
     return proofs.split("pub eval_tile8-returns", 1)[0]
 
 
+def _eval_tile8_fn(source: str) -> str:
+    """Body of composing / monolithic `eval_tile8`, not `eval_tile8_part_i`."""
+    start = source.rfind("fn eval_tile8(")
+    if start < 0:
+        return ""
+    return source[start:]
+
+
 def _gt(left, value: int):
     return Compare(DataType.BOOL, True, "gt", left, lit(value))
 
@@ -424,7 +432,7 @@ class KleeneOrDecomposedBitsTests(unittest.TestCase):
         self.assertIn("eval_tile8_part_0_post", specs)
         helpers = _helpers(proofs)
         self.assertIn("_val_out", helpers)
-        self.assertRegex(helpers, r"\(n\d+_ovf, n\d+_val_out, n\d+_valid\)")
+        self.assertRegex(helpers, r"\(n\d+_ovf(?:_out)?, n\d+_val_out, n\d+_valid\)")
         self.assertRegex(
             helpers,
             r"tile_bit known\.s\d+_bits\.result k ≡ \(e\d+_val ",
@@ -436,6 +444,38 @@ class KleeneOrDecomposedBitsTests(unittest.TestCase):
         tile = _tile(proofs)
         self.assertRegex(tile, r"let n0_val_out :")
         self.assertRegex(tile, r"tile_bit known\.s\d+_bits\.result k ≡ \(e0_val ")
+        # Composing eval_tile8_post is (out_bits, out_valid, out_ovf) on a
+        # (valid, bits, ovf) return, so valid is result.0.
+        self.assertRegex(
+            _eval_tile8_fn(source),
+            r"ensures \{ specs\.eval_tile8_post [^}]*result\.1 result\.0 result\.2",
+        )
+        self.assertRegex(
+            source,
+            r"fn eval_tile8_part_0\([^)]*\)[^{]*ensures \{ specs\.eval_tile8_part_0_post [^}]*result\.0 result\.1 result\.2",
+        )
+        # Nested-helper overflow wrap crate (`sN_ret_ovf`) is what the helper
+        # post's out_ovf names; n*_ovf_out rewrites the inner result.2 onto it.
+        if re.search(r"let s\d+_ret_ovf = ", source):
+            self.assertRegex(helpers, r"let n\d+_ovf_out :")
+            self.assertRegex(
+                helpers,
+                r"test_bit known\.s\d+_ret_ovf\.result k ≡ true",
+            )
+            self.assertRegex(
+                helpers,
+                r"\(n\d+_ovf_out, n\d+_val_out, n\d+_valid\)",
+            )
+        # Overflow hit projects e0_over from n0_ovf instead of grinding
+        # the Kleene-OR spec (`e1_over`, `e5_null`, …) under `only`.
+        self.assertRegex(
+            tile,
+            r"inl hit ↦ inl \(\s*elim n0_ovf(?:_out)? \[",
+        )
+        self.assertNotRegex(
+            tile,
+            r"inl hit ↦ inl \([^)]*grind only \(hit,",
+        )
 
     def test_strategy_d_kleene_or_also_bridges_wrap_crate(self):
         pre = kleene_or_chain(50)

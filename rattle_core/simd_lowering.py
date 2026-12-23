@@ -557,9 +557,16 @@ def _wrap_tile_fn(
         body_ret = f"    ({root.valid}, {bits}, {root.ovf})"
         ret_ty = "(u8, u8, u8)"
         header_args = _tile_params(project, out_mut=None) + active_param
+        # Helper post is `active out_valid out_bits out_ovf`; eval_tile8_post
+        # is `out_bits out_valid out_ovf`. The return is `(valid, bits, ovf)`,
+        # so the composing `eval_tile8` must swap `.0`/`.1` like the
+        # monolithic path. Otherwise batch `miss.2` is the bits crate.
+        result_args = (
+            "result.0 result.1 result.2" if is_helper else "result.1 result.0 result.2"
+        )
         ensures = (
             f"specs.{post_name} {_ensures_args(project)} {extra_ensures}"
-            "result.0 result.1 result.2"
+            f"{result_args}"
         )
     else:
         ty = "i32" if expr.dtype is DataType.INT32 else "i64"
@@ -5172,11 +5179,46 @@ def generate_tile8_proof(
             f"        rw (tile_bit_eq _ k, known.{bits_mask}.is, test_bit-bit_and _ _ k) "
             f"(grind_qf only (veq, hvt, tile_bit_eq _ k)) in\n"
         )
+    ovf_out_let = ""
+    ovf_fact = f"n{root_idx}_ovf"
+    root_step = next((s for s in steps if _node_idx(s.ident) == root_idx), None)
+    inner_ovf_t = (
+        _crate_nat(root_step.tile.ovf, project, calls, results)
+        if root_step is not None
+        else ovf_term
+    )
+    inner_active_t = (
+        _crate_nat(root_step.active, project, calls, results)
+        if root_step is not None
+        else "255"
+    )
+    if (
+        expr.dtype is DataType.BOOL
+        and ovf_term is not None
+        and inner_ovf_t
+        and inner_ovf_t != ovf_term
+        and ovf_name
+        and ovf_name in last_lets
+    ):
+        # `_finish_tile_root` wraps a nested helper's `s0_part.2` as
+        # `sN_ret_ovf = s0_part.2 | 0u8`. The helper post's `out_ovf` is
+        # that wrap crate; `n*_ovf` is still the inner `result.2`.
+        spec_id = _helper_spec_id(root_ident, expr)
+        over_tm = f"{spec_id}_over {args}"
+        ovf_out_let = (
+            f"    let n{root_idx}_ovf_out :\n"
+            f"      ((test_bit {ovf_term} k ≡ true) × (test_bit {inner_active_t} k ≡ true) × ({over_tm}))\n"
+            f"      ⊎ ((test_bit {ovf_term} k ≡ false) × ((test_bit {inner_active_t} k ≡ false) ⊎ (¬ {over_tm}))) =\n"
+            f"      let wrap_bit : test_bit {inner_ovf_t} k ≡ test_bit {ovf_term} k =\n"
+            f"        grind_qf only (known.{ovf_name}.is, test_bit-bit_or _ _ k, zero-test_bit k) in\n"
+            f"      rw wrap_bit n{root_idx}_ovf in\n"
+        )
+        ovf_fact = f"n{root_idx}_ovf_out"
     if is_helper:
         if expr.dtype is DataType.BOOL and bits_mask is not None:
             body = f"""{h_block}  λ k hk.
-{node_block}{val_out_let}
-    ({root_facts[0]}, n{root_idx}_val_out, {root_facts[2]})"""
+{node_block}{val_out_let}{ovf_out_let}
+    ({ovf_fact}, n{root_idx}_val_out, {root_facts[2]})"""
         else:
             body = f"""{h_block}  λ k hk.
 {node_block}    ({root_facts[0]}, {root_facts[1]}, {root_facts[2]})"""
@@ -5226,7 +5268,7 @@ def generate_tile8_proof(
                 f"            let masked = n0_val_out nover hvt in\n"
             )
         bool_miss = (
-            f"elim n0_ovf [\n"
+            f"elim {ovf_fact} [\n"
             f"        inl lhit ↦ absurd (grind_qf only (lhit.0, miss))\n"
             f"      | inr lmiss ↦\n"
             f"{nover_lets}"
@@ -5246,11 +5288,22 @@ def generate_tile8_proof(
             f"        ]\n"
             f"      ]"
         )
+        over_wit = (
+            f"e0_over_of_b0 {args} lhit.2"
+            if isinstance(expr, CaseWhen)
+            else "lhit.2"
+        )
+        bool_hit = (
+            f"elim {ovf_fact} [\n"
+            f"        inl lhit ↦ (hit, {over_wit})\n"
+            f"      | inr lmiss ↦ absurd (grind_qf only (lmiss.0, hit))\n"
+            f"      ]"
+        )
         body = f"""{h_block}  λ k hk.
-{node_block}{val_out_let}    let ovf_bit : (test_bit {ovf_term} k ≡ true) ⊎ (test_bit {ovf_term} k ≡ false) =
+{node_block}{val_out_let}{ovf_out_let}    let ovf_bit : (test_bit {ovf_term} k ≡ true) ⊎ (test_bit {ovf_term} k ≡ false) =
       bool_dec (test_bit {ovf_term} k) in
     elim ovf_bit [
-      inl hit ↦ inl ({close_unfold}grind only (hit, {close_hyps}))
+      inl hit ↦ inl ({bool_hit})
     | inr miss ↦ inr ({bool_miss})
     ]"""
     else:

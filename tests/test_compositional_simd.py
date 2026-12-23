@@ -423,7 +423,7 @@ class EmitterHygieneTests(unittest.TestCase):
         self.assertTrue(bool_helpers, proofs[-2500:])
         for chunk in bool_helpers:
             self.assertRegex(chunk, r"tile_bit known\.s\d+_bits\.result k")
-            self.assertRegex(chunk, r"\(n\d+_ovf, n\d+_val_out, n\d+_valid\)")
+            self.assertRegex(chunk, r"\(n\d+_ovf(?:_out)?, n\d+_val_out, n\d+_valid\)")
             self.assertTrue(
                 any(f"known.{name}.result" in chunk for name in bits_lets),
                 chunk[:800],
