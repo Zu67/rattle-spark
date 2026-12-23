@@ -321,6 +321,12 @@ class BoolNestedRwTests(unittest.TestCase):
         )
         self.assertNotRegex(tile, r"rw \(sym hbits")
         self.assertNotRegex(tile, r"rw \(sym ebits")
+        # CASE `n0_ovf` is `e0_b0_over`; the BOOL miss closer converts to
+        # `¬ e0_over` and keeps `n_b0` for `n0_val` / `n0_valid`.
+        self.assertRegex(tile, r"let n_b0 : ¬ \(e0_b0_over ")
+        self.assertRegex(tile, r"n_b0 \(e0_b0_of_over ")
+        self.assertIn("n0_valid n_b0", tile)
+        self.assertIn("n0_val n_b0", tile)
 
     def test_nested_int_case_rw_has_no_leading_comma(self):
         tile = _tile(_simd_bundle(nested_int_case())[2])
@@ -329,13 +335,19 @@ class BoolNestedRwTests(unittest.TestCase):
         self.assertNotIn("rw (,", tile)
         # Nested CASE then-arm: `eN_val ≡ eN_b0_val` and a crate-specific
         # `tile_lane_z` (a wildcard `_` also matches input `lane_z`).
+        # Leaf `lit8` closers use `_` after `sym rv_hit`: the CASE crate is
+        # already the literal list.
         self.assertRegex(
             tile,
             r"let n\d+_val_eq : e\d+_val .* ≡ e\d+_b0_val ",
         )
         self.assertRegex(
             tile,
-            r"sym \(tile_lane_z known\.borrow-v_select_i32-\d+\.new k\)",
+            r"n\d+_val_eq, sym \(tile_lane_z known\.borrow-v_select_i32-\d+\.new k\)",
+        )
+        self.assertRegex(
+            tile,
+            r"sym rv_hit, sym \(tile_lane_z _ k\)",
         )
 
 
@@ -390,7 +402,16 @@ class HypothesisScopeTests(unittest.TestCase):
         # Prior WHEN spec-taken false before this WHEN's vtkhit, while the
         # `{ident}_b{j}_taken` name still occurs.
         self.assertRegex(tile, r"rw \([^)]*nv0_sk[^)]*vtkhit1")
-        self.assertNotRegex(tile, r"sym \(tile_lane_z _ k\)")
+        # Nested-child closer spells the child's crate; leaf `lit8` uses `_`
+        # after `sym rv_hit` once that crate is the literal list.
+        self.assertRegex(
+            tile,
+            r"n\d+_val_eq, sym \(tile_lane_z known\.borrow-v_select_i32-\d+\.new k\)",
+        )
+        self.assertRegex(
+            tile,
+            r"sym rv_hit, sym \(tile_lane_z _ k\)",
+        )
 
 
 class RvHitLiteralTests(unittest.TestCase):
@@ -423,6 +444,14 @@ class RvHitLiteralTests(unittest.TestCase):
         self.assertIn("lit8 (negsuc 4) k hk", tile)
         self.assertIn("lit8 (pos 1) k hk", tile)
         self.assertIn("sym rv_hit", tile)
+        self.assertRegex(
+            tile,
+            r"sym rv_hit, sym \(tile_lane_z _ k\)",
+        )
+        self.assertNotRegex(
+            tile,
+            r"sym rv_hit, sym \(tile_lane_z known\.",
+        )
 
 
 class ScalarStillEmitsNegsucTests(unittest.TestCase):

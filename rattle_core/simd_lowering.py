@@ -3584,7 +3584,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 apply = "grind_qf only (hvalid, zero_lane k hk)"
             elif lit_close is not None:
                 rv_let = f"          {lit_close[0]}\n"
-                extra_rw = _csv("sym rv_hit", _step_lane_z_rw(step))
+                extra_rw = _csv("sym rv_hit", "sym (tile_lane_z _ k)")
                 apply = lit_close[1]
             elif else_leaf:
                 apply = f"n{else_idx}_val"
@@ -3653,7 +3653,11 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         extra_rw = ""
         if lit_close is not None:
             rv_let = f"          {lit_close[0]}\n"
-            extra_rw = _csv("sym rv_hit", _step_lane_z_rw(step))
+            # After `sym rv_hit`, v_select has already replaced the CASE
+            # vals crate with the literal list. Spelling that crate in
+            # `tile_lane_z` looks for a term that no longer occurs; `_`
+            # unifies with the remaining `lane_z` / `get_or` of the list.
+            extra_rw = _csv("sym rv_hit", "sym (tile_lane_z _ k)")
             then_app = lit_close[1]
         elif _node_leaf(then_idx):
             then_app = f"n{then_idx}_val"
@@ -3731,10 +3735,14 @@ def _nested_case(step: NodeStep) -> bool:
 
 
 def _step_lane_z_rw(st: NodeStep | None) -> str:
-    """`sym (tile_lane_z <crate> k)` for an INT tile's vals crate.
+    """`sym (tile_lane_z <crate> k)` for a nested CASE child's vals crate.
 
-    A wildcard `_` also matches input `lane_z known.args.in_*.now k`
-    inside spec arguments once `tile_lane` unfolds.
+    The parent's goal is `lane_z`; the child's `n*_val` concludes
+    `tile_lane`. Spell the child's crate — a wildcard `_` also matches
+    input `lane_z known.args.in_*.now k` inside spec arguments.
+
+    Do not use this after `sym rv_hit` on a leaf closer: v_select has
+    already replaced that crate with the literal list.
     """
     if st is None or st.tile.is_bool:
         return ""
@@ -4217,19 +4225,39 @@ def generate_tile8_proof(
 {node_block}    {close_unfold}grind only ({close_hyps})"""
     elif expr.dtype is DataType.BOOL and bits_mask is not None:
         # out_bits = root.bits & root.valid; n0_val talks about unmasked bits.
+        # CASE `n0_ovf` is stated on `e0_b0_over`; the postcondition wants
+        # `¬ e0_over`. Convert with `e0_b0_of_over` and keep `n_b0` for
+        # `n0_val` / `n0_valid`, which still expect `¬ e0_b0_over`.
+        if isinstance(expr, CaseWhen):
+            nover_lets = (
+                f"        let n_b0 : ¬ (e0_b0_over {args}) =\n"
+                f"          elim lmiss.1 [\n"
+                f"            inl na ↦ absurd (grind_qf only (na, hk, test_bit-two-pow-sub-one 8 k))\n"
+                f"          | inr n ↦ n\n"
+                f"          ] in\n"
+                f"        let nover : ¬ (e0_over {args}) =\n"
+                f"          λ h. n_b0 (e0_b0_of_over {args} h) in\n"
+                f"        let hv = n0_valid n_b0 in\n"
+            )
+            val_app = "n0_val n_b0 hvt"
+        else:
+            nover_lets = (
+                f"        let nover : ¬ (e0_over {args}) =\n"
+                f"          elim lmiss.1 [\n"
+                f"            inl na ↦ absurd (grind_qf only (na, hk, test_bit-two-pow-sub-one 8 k))\n"
+                f"          | inr n ↦ n\n"
+                f"          ] in\n"
+                f"        let hv = n0_valid nover in\n"
+            )
+            val_app = "n0_val nover hvt"
         bool_miss = (
             f"elim n0_ovf [\n"
             f"        inl lhit ↦ absurd (grind_qf only (lhit.0, miss))\n"
             f"      | inr lmiss ↦\n"
-            f"        let nover : ¬ (e0_over {args}) =\n"
-            f"          elim lmiss.1 [\n"
-            f"            inl na ↦ absurd (grind_qf only (na, hk, test_bit-two-pow-sub-one 8 k))\n"
-            f"          | inr n ↦ n\n"
-            f"          ] in\n"
-            f"        let hv = n0_valid nover in\n"
+            f"{nover_lets}"
             f"        elim (bool_dec (test_bit {valid_t} k)) [\n"
             f"          inl hvt ↦\n"
-            f"            let veq = n0_val nover hvt in\n"
+            f"            let veq = {val_app} in\n"
             f"            let masked : tile_bit known.{bits_mask}.result k ≡ (e0_val {args}) =\n"
             f"              rw (known.{bits_mask}.is, test_bit-bit_and _ _ k) (grind_qf only (veq, hvt)) in\n"
             f"            (miss, nover, hv, masked)\n"
