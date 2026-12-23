@@ -208,6 +208,31 @@ class DifferentialTests(unittest.TestCase):
             self.assertEqual(result.backend, "rattle", result.fallback_reason)
             self.assertEqual(result.rows, self._spark_rows(sql))
 
+    def test_if_and_nullif_match_spark_including_nulls(self):
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+        _view(
+            self.spark,
+            "if_input",
+            [
+                (None, 1),
+                (101, None),
+                (101, 10),
+                (None, None),
+                (0, 0),
+                (-3, 4),
+                (5, 5),
+                (2147483647, 0),
+            ],
+            [("a", IntegerType()), ("b", IntegerType())],
+        )
+        for sql in (
+            "SELECT IF(a > 0, a, b) AS result FROM if_input",
+            "SELECT NULLIF(a, b) AS result FROM if_input",
+        ):
+            result = execute_sql(self.spark, sql, cache=self.cache)
+            self.assertEqual(result.backend, "rattle", result.fallback_reason)
+            self.assertEqual(result.rows, self._spark_rows(sql))
+
     def test_boolean_and_or_three_valued_logic(self):
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
         _view(

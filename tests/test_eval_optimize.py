@@ -138,15 +138,15 @@ class EvalTests(unittest.TestCase):
 
 class OptimizeTests(unittest.TestCase):
     def test_nullability_and_constant_fold(self):
-        a = col("a", 0, nullable=False)
+        five = lit(5)
         expr = And(
             dtype=DataType.BOOL,
             nullable=False,
-            left=IsNull(dtype=DataType.BOOL, nullable=False, child=a),
+            left=IsNull(dtype=DataType.BOOL, nullable=False, child=five),
             right=lit(True, DataType.BOOL),
         )
         project = Project(
-            inputs=(Field("a", DataType.INT32, False),),
+            inputs=(),
             outputs=(("result", expr),),
             overflow=OverflowMode.ANSI,
         )
@@ -155,6 +155,19 @@ class OptimizeTests(unittest.TestCase):
         folded = result.project.outputs[0][1]
         self.assertIsInstance(folded, Literal)
         self.assertIs(folded.value, False)
+
+    def test_schema_non_nullable_column_isnull_not_specialized(self):
+        """eval_row quantifies over free in_i_null; schema NOT NULL is not a proof."""
+        a = col("a", 0, nullable=False)
+        expr = IsNull(dtype=DataType.BOOL, nullable=False, child=a)
+        project = Project(
+            inputs=(Field("a", DataType.INT32, False),),
+            outputs=(("result", expr),),
+            overflow=OverflowMode.ANSI,
+        )
+        result = optimize(project)
+        self.assertFalse(any(note.startswith("nullability-specialization") for note in result.applied))
+        self.assertIsInstance(result.project.outputs[0][1], IsNull)
 
     def test_dead_case_branch_with_overflow_is_dropped(self):
         overflow = Arith(

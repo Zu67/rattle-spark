@@ -334,6 +334,106 @@ class CodecParityTests(unittest.TestCase):
         self.assertEqual(decoded[1][1], [3, 4, 5])
         self.assertEqual(decoded[2][1], [True, False, True])
 
+    def test_int_columns_reject_non_integer_dtypes(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        import numpy as np
+
+        i32 = Field("a", I32, False)
+        i64 = Field("b", I64, False)
+        rejects = [
+            np.array([True, False], dtype=np.bool_),
+            np.array([1.5, 2.0], dtype=np.float64),
+            np.array([1.0], dtype=np.float32),
+            np.array([1 + 0j], dtype=np.complex128),
+            np.array(["1", "2"], dtype="U8"),
+            np.array([b"1"], dtype="S2"),
+            np.array(["2020-01-01"], dtype="datetime64[D]"),
+            np.array([1], dtype="timedelta64[s]"),
+        ]
+        for arr in rejects:
+            with self.subTest(dtype=str(arr.dtype)):
+                with self.assertRaises(TypeError):
+                    encode_input_numpy((i32,), (arr,))
+                with self.assertRaises(TypeError):
+                    encode_input_numpy((i64,), (np.asarray(arr),))
+
+    def test_int_object_arrays_reject_bool_float_decimal_str_complex(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        import numpy as np
+        from decimal import Decimal
+
+        field = Field("score", I32, False)
+        for value in (True, False, 1.5, Decimal("2"), "3", 1 + 0j, np.bool_(True)):
+            arr = np.array([value], dtype=object)
+            with self.subTest(value=repr(value)):
+                with self.assertRaises(TypeError):
+                    encode_input_numpy((field,), (arr,))
+        ok = np.array([1, np.int64(-4), 0], dtype=object)
+        packed = encode_input_numpy((field,), (ok,))
+        _, decoded = decode_input(packed)
+        self.assertEqual(decoded[0][1], [1, -4, 0])
+
+    def test_bool_columns_reject_floats_and_non_bool_non_int_dtypes(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        import numpy as np
+
+        field = Field("flag", BOOL, False)
+        for arr in (
+            np.array([0.5, 1.0], dtype=np.float64),
+            np.array([0.0], dtype=np.float32),
+            np.array([np.nan], dtype=np.float64),
+            np.array(["true"], dtype="U4"),
+            np.array([1 + 0j], dtype=np.complex128),
+            np.array(["2020-01-01"], dtype="datetime64[D]"),
+        ):
+            with self.subTest(dtype=str(arr.dtype)):
+                with self.assertRaises(TypeError):
+                    encode_input_numpy((field,), (arr,))
+        # Integer-to-bool coercion is intentional (256 must stay True).
+        packed = encode_input_numpy((field,), (np.array([256, 0, 1], dtype=np.int64),))
+        _, decoded = decode_input(packed)
+        self.assertEqual(decoded[0][1], [True, False, True])
+
+    def test_object_null_mask_skips_validation_on_masked_slots(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        import numpy as np
+        from decimal import Decimal
+
+        field = Field("a", I32, True)
+        garbage = np.array([Decimal("1.5"), 7, "nope"], dtype=object)
+        mask = np.array([True, False, True])
+        packed = encode_input_numpy((field,), (garbage,), (mask,))
+        _, decoded = decode_input(packed)
+        self.assertEqual(decoded[0][1], [None, 7, None])
+        bool_field = Field("flag", BOOL, True)
+        bool_garbage = np.array([0.5, True, "x"], dtype=object)
+        packed_b = encode_input_numpy((bool_field,), (bool_garbage,), (mask,))
+        _, decoded_b = decode_input(packed_b)
+        self.assertEqual(decoded_b[0][1], [None, True, None])
+
+    def test_unmasked_object_int_none_names_column_and_null_mask(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        import numpy as np
+
+        field = Field("qty", I32, True)
+        arr = np.array([None, 3], dtype=object)
+        with self.assertRaises(TypeError) as ctx:
+            encode_input_numpy((field,), (arr,))
+        msg = str(ctx.exception)
+        self.assertIn("qty", msg)
+        self.assertIn("nulls mask", msg.lower())
+        self.assertNotIn("int() argument", msg)
+        mask = np.array([True, False])
+        packed = encode_input_numpy((field,), (arr,), (mask,))
+        _, decoded = decode_input(packed)
+        self.assertEqual(decoded[0][1], [None, 3])
+
 
 if __name__ == "__main__":
     unittest.main()
+

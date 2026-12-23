@@ -549,6 +549,24 @@ def f(a: Optional[int], b: int) -> int:
         self.assertEqual(eval_project(py, [(None, 4)])[0][0], 4)
         self.assertEqual(eval_project(sql, [(None, 4)])[0][0], 4)
 
+    def test_sql_if_matches_python_ternary(self):
+        py = compile_python_project(
+            "def f(a: int, b: int) -> int:\n"
+            "    return a if a > 0 else b\n",
+            width="i32",
+        )
+        sql = compile_sql_project(
+            "IF(a > 0, a, b)", (("a", "i32", False), ("b", "i32", False))
+        )
+        self.assertTrue(ir_equivalent(py, sql))
+        self.assertEqual(eval_project(py, [(5, 9)])[0][0], 5)
+        self.assertEqual(eval_project(sql, [(-1, 9)])[0][0], 9)
+        # Spark ANSI: NULL cond takes falseValue. SQL frontend keeps 3VL.
+        sql_null = compile_sql_project(
+            "IF(a > 0, a, b)", (("a", "i32", True), ("b", "i32", False))
+        )
+        self.assertEqual(eval_project(sql_null, [(None, 9)])[0][0], 9)
+
     def test_sql_three_valued_null_still_supported(self):
         eq = compile_sql_project("a = b", (("a", "i32", True), ("b", "i32", True)))
         self.assertTrue(eq.inputs[0].nullable)

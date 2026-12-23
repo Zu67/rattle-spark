@@ -43,6 +43,7 @@ from rattle_core.ir import (
     inherit_origin,
     is_literal_false,
     is_literal_true,
+    is_structurally_non_null,
     replace_children,
     stamp_origins,
 )
@@ -453,6 +454,65 @@ def rewrite_cmp_literal_left(expr: Expr) -> tuple[Expr, Optional[str]]:
     return node, f"compare:literal-left-{expr.op}"
 
 
+def rewrite_coalesce_non_null(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``COALESCE(x, fallback) → x`` when ``x`` is structurally non-null.
+
+    ``COALESCE(x, f)`` is ``CASE WHEN x IS NOT NULL THEN x ELSE f END``.
+    ``x`` must be non-null in the IR even when every ``in_i_null : Bool`` is
+    unconstrained (Rattle ``eval_row``). A bare ``Column`` is never eligible
+    — schema ``nullable=False`` is not a proof. Non-null literals,
+    ``COALESCE(a, 0)`` (last fallback structurally non-null), and
+    ``IF(c, 1, 2)`` (every branch structurally non-null) are. Overflow of
+    ``x`` is still evaluated by ``IS NOT NULL`` and by returning ``x``.
+    """
+    if not isinstance(expr, CaseWhen) or len(expr.branches) != 1 or expr.otherwise is None:
+        return expr, None
+    cond, value = expr.branches[0]
+    if not isinstance(cond, IsNotNull):
+        return expr, None
+    x = cond.child
+    if x.canonical() != value.canonical():
+        return expr, None
+    if not is_structurally_non_null(x):
+        return expr, None
+    return x, "control:coalesce-non-null"
+
+
+def rewrite_case_duplicate_guard(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """Drop a later ``WHEN c1`` that duplicates an earlier ``WHEN c1``.
+
+    ``CASE WHEN c1 THEN t1 WHEN c1 THEN t2 ELSE f END``: if ``c1`` is TRUE
+    the first branch fires; if ``c1`` is FALSE/NULL the second ``c1`` is
+    also FALSE/NULL, so ``t2`` is unreachable. ``c1`` was already evaluated
+    in branch 1, so overflow of ``c1`` is unchanged. Intervening distinct
+    guards stay (they may still fire when ``c1`` is FALSE/NULL).
+    """
+    if not isinstance(expr, CaseWhen) or len(expr.branches) < 2:
+        return expr, None
+    seen: set[str] = set()
+    kept: list[tuple[Expr, Expr]] = []
+    changed = False
+    for cond, value in expr.branches:
+        key = cond.canonical()
+        if key in seen:
+            changed = True
+            continue
+        seen.add(key)
+        kept.append((cond, value))
+    if not changed:
+        return expr, None
+    nullable = True if expr.otherwise is None else expr.otherwise.nullable
+    nullable = nullable or any(v.nullable for _, v in kept)
+    node = CaseWhen(
+        dtype=expr.dtype,
+        nullable=nullable,
+        branches=tuple(kept),
+        otherwise=expr.otherwise,
+    )
+    inherit_origin(node, expr)
+    return node, "control:case-duplicate-guard"
+
+
 def rewrite_coalesce_idempotent(expr: Expr) -> tuple[Expr, Optional[str]]:
     """``COALESCE(x, x) → x`` when ``x`` is a column, leaf, or overflow-free.
 
@@ -623,13 +683,34 @@ SOUND_RULES: tuple[RewriteRule, ...] = (
         "Duplicated overflowing cones that are not the same IR node are not rewritten.",
         rewrite_coalesce_idempotent,
     ),
+    RewriteRule(
+        "coalesce-non-null",
+        "COALESCE(x, fallback) → x when x is structurally non-null",
+        "x must be non-null even with unconstrained in_i_null (literal / "
+        "COALESCE with a structurally non-null fallback / CASE whose every "
+        "branch is structurally non-null). A ColumnRef is never eligible. "
+        "Fallback is never evaluated.",
+        rewrite_coalesce_non_null,
+    ),
+    RewriteRule(
+        "case-duplicate-guard",
+        "CASE WHEN c1 THEN t1 WHEN c1 THEN t2 ELSE f → CASE WHEN c1 THEN t1 ELSE f",
+        "The second identical c1 is unreachable: TRUE already took branch 1; "
+        "FALSE/NULL c1 is FALSE/NULL again. c1 was already evaluated in branch 1.",
+        rewrite_case_duplicate_guard,
+    ),
 )
 
-# COALESCE / NULLIF are not themselves IR operators: SQL ``COALESCE`` /
-# ``NULLIF`` and Python ``a if a is not None else b`` / ``None if a == b else a``
-# lower in the frontends to CASE (``ir_build.coalesce`` / ``ir_build.nullif``).
-# ``coalesce-same`` then rewrites ``COALESCE(x, x) → x`` on that CASE tree.
-# Literal-on-left comparisons are canonicalized after the frontends.
+# COALESCE / NULLIF / IF are not themselves IR operators: SQL ``COALESCE`` /
+# ``NULLIF`` / ``IF(cond, t, f)`` and Python ``a if a is not None else b`` /
+# ``None if a == b else a`` / ``t if cond else f`` lower in the frontends to
+# CASE (``ir_build.coalesce`` / ``ir_build.nullif`` / ``ir_build.select``).
+# ``coalesce-same`` rewrites ``COALESCE(x, x) → x``; ``coalesce-non-null``
+# collapses ``COALESCE(x, f) → x`` when x is structurally non-null (never a
+# ColumnRef); ``case-same-branches``
+# is ``IF(cond, x, x) → x`` when cond is overflow-free; ``case-duplicate-guard``
+# drops an unreachable second identical WHEN. Literal-on-left comparisons are
+# canonicalized after the frontends.
 
 RULE_BY_NAME = {rule.name: rule for rule in SOUND_RULES}
 
