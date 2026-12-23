@@ -477,6 +477,10 @@ class KleeneOrDecomposedBitsTests(unittest.TestCase):
                 proofs,
                 r"grind_qf only \(known\.s\d+_ret_ovf\.is, test_bit-bit_or",
             )
+            # wrap_bit is inner ≡ wrap; the n*_ovf_out goal names the wrap
+            # crate, so rewrite with the reversed path.
+            self.assertRegex(proofs, r"rw \(sym wrap_bit\) n\d+_ovf")
+            self.assertNotRegex(proofs, r"rw wrap_bit n\d+_ovf")
         # Overflow hit projects e0_over from n0_ovf instead of grinding
         # the Kleene-OR spec (`e1_over`, `e5_null`, …) under `only`.
         self.assertRegex(

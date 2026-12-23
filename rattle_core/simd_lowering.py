@@ -5212,7 +5212,7 @@ def generate_tile8_proof(
             f"      let wrap_bit : test_bit {inner_ovf_t} k ≡ test_bit {ovf_term} k =\n"
             f"        rw (known.{ovf_name}.is, test_bit-bit_or _ _ k, zero-test_bit k) "
             f"(grind_qf only (hk)) in\n"
-            f"      rw wrap_bit n{root_idx}_ovf in\n"
+            f"      rw (sym wrap_bit) n{root_idx}_ovf in\n"
         )
         ovf_fact = f"n{root_idx}_ovf_out"
     if is_helper:
