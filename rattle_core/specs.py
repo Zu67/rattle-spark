@@ -29,6 +29,7 @@ from rattle_core.ir import (
     Not,
     Or,
     Project,
+    antt_int,
 )
 from rattle_core.batch_proofs import (
     column_spec_imports,
@@ -877,10 +878,7 @@ def _lit(expr: Literal) -> str:
         return _zero(expr.dtype)
     if expr.dtype is DataType.BOOL:
         return "true" if expr.value else "false"
-    value = int(expr.value)
-    if value < 0:
-        return f"negsuc {abs(value) - 1}"
-    return f"pos {value}"
+    return antt_int(int(expr.value))
 
 
 def _batch_specs(project: Project, null_name: str, val_name: str, over_name: str) -> list[str]:
@@ -1178,7 +1176,7 @@ row-width bytes row =
         text = text.replace(
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n",
             "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n"
-            "from native.Bits use bit_not, bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, one-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-two-pow-sub-one, bit_and-le_right, bit_or-lt-two-pow\n"
+            "from native.Bits use bit_not, bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not, test_bit-two-pow, test_bit-two-pow-sub-one, zero-test_bit, one-test_bit, eq_of_test_bit-eq, eq_of_test_bit-eq_of_lt, bit_and-two-pow, bit_and-le_right, bit_or-lt-two-pow\n"
             "from native.List use get_elem?\n"
             "from std.Option use some\n"
             "from RattleGenerated.Prelude use ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌&&◌, ◌||◌\n"
@@ -1195,9 +1193,17 @@ row-width bytes row =
         )
     text += "\n" + generate_loop_proofs(project, variant)
     if uses_simd(project, variant):
-        text += generate_tile8_proof(
+        tile8 = generate_tile8_proof(
             project, used_posts=used_posts, extra_unfold=spec_names
         )
+        text += tile8
+        if "negsuc" in tile8 and "from RattleIntegers.Integer use negsuc" not in text:
+            text = text.replace(
+                "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n",
+                "from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌\n"
+                "from RattleIntegers.Integer use negsuc\n",
+                1,
+            )
     text += _returns_proofs(plan, spec_plan, branchless=branchless)
     return text
 

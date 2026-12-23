@@ -256,6 +256,17 @@ def int_lit(value: Optional[int], dtype: DataType) -> Literal:
     return Literal(dtype=dtype, nullable=value is None, value=value)
 
 
+def antt_int(value: int) -> str:
+    """AnTT encoding of a signed integer: `pos n` or `negsuc (|n|-1)`.
+
+    Spec abbreviations and Variant E proof terms must use this helper so a
+    literal never appears as `pos 5` on one side and `negsuc 4` on the other.
+    """
+    if value < 0:
+        return f"negsuc {abs(value) - 1}"
+    return f"pos {value}"
+
+
 def recompute_nullable(expr: Expr) -> bool:
     if isinstance(expr, (Column, Literal)):
         return expr.nullable
