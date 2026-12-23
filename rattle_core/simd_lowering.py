@@ -200,7 +200,7 @@ class SimdCall:
     post: str
     mut_out: bool = False
     # ``out`` when the call writes the function's ``out`` argument (no
-    # ``borrow-{fn}.new`` crate field — use ``known.args.out.now``).
+    # ``borrow-{fn}.new`` crate field — use ``known.args.out.new``).
     dest: str | None = None
 
 
@@ -1030,8 +1030,8 @@ def _call_terms(calls: list[SimdCall]) -> tuple[list[str], list[str], list[str]]
             results.append(f"known.{tag}.result")
         if call.dest == "out":
             # Writes the function ``out`` argument: crate field is
-            # ``args.out.now``, not ``borrow-v_select_*.new``.
-            out_news.append("known.args.out.now")
+            # ``args.out.new``, not ``borrow-v_select_*.new``.
+            out_news.append("known.args.out.new")
         elif call.mut_out or call.fn in _MUT_OUT_FNS:
             bkey = f"borrow-{call.fn}"
             borrow_counts[bkey] = borrow_counts.get(bkey, 0) + 1
@@ -1093,7 +1093,7 @@ def _step_vals_crate(
 ) -> str:
     name = step.tile.vals
     if not name:
-        return "known.args.out.now"
+        return "known.args.out.new"
     for index, field in enumerate(project.inputs):
         ident = col_ident(index)
         if name == ident:
