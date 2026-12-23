@@ -466,6 +466,17 @@ class KleeneOrDecomposedBitsTests(unittest.TestCase):
                 helpers,
                 r"\(n\d+_ovf_out, n\d+_val_out, n\d+_valid\)",
             )
+            # `grind_qf` is quantifier-free and cannot instantiate
+            # `test_bit-bit_or _ _ k`; `rw` does, as on `n*_val_out`.
+            self.assertRegex(
+                proofs,
+                r"rw \(known\.s\d+_ret_ovf\.is, test_bit-bit_or _ _ k, "
+                r"zero-test_bit k\) \(grind_qf only \(\)\)",
+            )
+            self.assertNotRegex(
+                proofs,
+                r"grind_qf only \(known\.s\d+_ret_ovf\.is, test_bit-bit_or",
+            )
         # Overflow hit projects e0_over from n0_ovf instead of grinding
         # the Kleene-OR spec (`e1_over`, `e5_null`, …) under `only`.
         self.assertRegex(
