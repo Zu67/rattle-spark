@@ -828,6 +828,41 @@ def generate_tile8_part_spec(
 """
 
 
+def _cone_spec_names(node: TNode, simd_plan: SimdDecompPlan) -> list[str]:
+    """All `eN_*` spec names in ``node``'s cone, for DAG-bridge unfolding."""
+    found: list[str] = []
+    seen: set[str] = set()
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        ident = simd_plan.node_ident(cur.index)
+        for name in spec_names_for(cur.expr, ident):
+            if name not in seen:
+                seen.add(name)
+                found.append(name)
+        stack.extend(reversed(cur.children))
+    return found
+
+
+def dag_bridge_lemma_names(simd_plan: SimdDecompPlan) -> list[str]:
+    """Spec names of DAG ident-conversion lemmas (imported into proofs)."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for chunk in simd_plan.chunks:
+        if not chunk.reused or chunk.site_ident == chunk.ident:
+            continue
+        for stem in (
+            f"{chunk.site_ident}_over_of_{chunk.ident}",
+            f"{chunk.ident}_over_of_{chunk.site_ident}",
+            f"{chunk.site_ident}_val_of_{chunk.ident}",
+            f"{chunk.site_ident}_null_of_{chunk.ident}",
+        ):
+            if stem not in seen:
+                seen.add(stem)
+                names.append(stem)
+    return names
+
+
 def generate_tile8_part_specs(project: Project, simd_plan: SimdDecompPlan) -> str:
     """All unique SIMD helper posts, plus DAG ident-conversion lemmas."""
     by_index = {node.index: node for node in simd_plan.nodes}
@@ -848,22 +883,28 @@ def generate_tile8_part_specs(project: Project, simd_plan: SimdDecompPlan) -> st
         if key in seen or site_ident == repr_ident:
             continue
         seen.add(key)
+        site_node = by_index[chunk.index]
+        repr_node = by_index[chunk.repr_index]
+        unfold = " ".join(
+            _cone_spec_names(repr_node, simd_plan)
+            + _cone_spec_names(site_node, simd_plan)
+        )
         lines.append(
             f"""{site_ident}_over_of_{repr_ident} : {typed} → {repr_ident}_over {names} → {site_ident}_over {names}
-unfolding {repr_ident}_over {site_ident}_over
+unfolding {unfold}
 {site_ident}_over_of_{repr_ident} {names} h = h
 
 {repr_ident}_over_of_{site_ident} : {typed} → {site_ident}_over {names} → {repr_ident}_over {names}
-unfolding {site_ident}_over {repr_ident}_over
+unfolding {unfold}
 {repr_ident}_over_of_{site_ident} {names} h = h
 
 {site_ident}_val_of_{repr_ident} : {typed} → {site_ident}_val {names} ≡ {repr_ident}_val {names}
-unfolding {site_ident}_val {repr_ident}_val
-{site_ident}_val_of_{repr_ident} {names} = refl
+unfolding {unfold}
+{site_ident}_val_of_{repr_ident} {names} = λ i. {site_ident}_val {names}
 
 {site_ident}_null_of_{repr_ident} : {typed} → {site_ident}_null {names} ≡ {repr_ident}_null {names}
-unfolding {site_ident}_null {repr_ident}_null
-{site_ident}_null_of_{repr_ident} {names} = refl
+unfolding {unfold}
+{site_ident}_null_of_{repr_ident} {names} = λ i. {site_ident}_null {names}
 """
         )
     return "\n".join(lines)
@@ -4993,21 +5034,21 @@ wrapped_fits64 : (x : ℤ) → Fits 64 x → wrapped 64 x ≡ x
 unfolding Fits wrapped
 wrapped_fits64 x h = grind
 
-{ _case_e0_bridges(project) if isinstance(expr, CaseWhen) and not is_helper else "" }
-pub {fn_name}-returns {{𝓁}} : {fn_name}-returns-goal {{𝓁}}
+"""
+    theorem = f"""pub {fn_name}-returns {{𝓁}} : {fn_name}-returns-goal {{𝓁}}
 unfolding {posts}
 {fn_name}-returns known =
 {body}
 
 """
     if is_helper:
-        return f"""pub {fn_name}-returns {{𝓁}} : {fn_name}-returns-goal {{𝓁}}
-unfolding {posts}
-{fn_name}-returns known =
-{body}
-
-"""
-    return helper_prefix + shared
+        # Helper theorems are emitted after the shared lemmas so `zero_ovf`
+        # (and `lit8` / `fits32_*` / `checked_ovf*`) are already in scope.
+        return theorem
+    case_bridges = (
+        _case_e0_bridges(project) if isinstance(expr, CaseWhen) else ""
+    )
+    return shared + helper_prefix + case_bridges + theorem
 
 
 def _emit_simd_part_call(low: Lowering, node: TNode, gate: str) -> Tile:

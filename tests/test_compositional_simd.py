@@ -105,6 +105,12 @@ def _assert_well_formed(self: unittest.TestCase, source: str, proofs: str, specs
     self.assertIsNone(_AXIOM.search(proofs), proofs[:500])
     self.assertNotIn("RattleAssembly", proofs)
     self.assertIn("#[inline(always)]", source)
+    if "pub eval_tile8_part_0-returns" in proofs:
+        self.assertIn("zero_ovf :", proofs)
+        self.assertLess(
+            proofs.index("zero_ovf :"),
+            proofs.index("pub eval_tile8_part_0-returns"),
+        )
 
 
 class StrategyCoerceTests(unittest.TestCase):
@@ -188,6 +194,21 @@ class SharedDagStrategyTests(unittest.TestCase):
         self.assertEqual(src_f.count("fn eval_tile8_part_0("), 1)
         self.assertLessEqual(len(unique_f), max(1, len(plan_b.unique_helpers())))
         self.assertLessEqual(proofs_f.count("pub eval_tile8_part_"), proofs_b.count("pub eval_tile8_part_") + 1)
+        reused = next(chunk for chunk in plan_f.chunks if chunk.reused)
+        unfold = next(
+            line
+            for line in specs_f.splitlines()
+            if line.startswith("unfolding ")
+            and f"{reused.ident}_over" in line
+            and f"{reused.site_ident}_over" in line
+        )
+        self.assertGreater(len(unfold.split()), 4, unfold)
+        val_lemma = f"{reused.site_ident}_val_of_{reused.ident}"
+        self.assertIn(f"{val_lemma} ", specs_f)
+        self.assertIn("= λ i.", specs_f)
+        self.assertNotRegex(specs_f, r"_val_of_\w+[^\n]*= refl")
+        self.assertNotRegex(specs_f, r"_null_of_\w+[^\n]*= refl")
+        self.assertIn(f"{reused.site_ident}_over_of_{reused.ident}", proofs_f)
 
     def test_other_strategies_still_emit_the_diamond(self):
         pre = _shared_add_diamond(20)

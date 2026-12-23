@@ -270,6 +270,13 @@ class SimdDecompPlan:
     chunks: tuple[SimdChunk, ...]
     reuse_of: tuple[tuple[int, int], ...]
     monolithic: bool
+    ident_of: tuple[tuple[int, str], ...] = ()
+
+    def node_ident(self, index: int) -> str:
+        for idx, name in self.ident_of:
+            if idx == index:
+                return name
+        return f"e{index}"
 
     def fn_name_of(self, index: int) -> str | None:
         for chunk in self.chunks:
@@ -584,8 +591,13 @@ def plan_simd_decomposition(
     """Choose coarse SIMD helper roots for ``expr`` under ``config``."""
     cfg = resolve_decomposition(config)
     nodes = number_nodes(expr)
+
+    def idents() -> tuple[tuple[int, str], ...]:
+        mapping = ident_of or {}
+        return tuple((node.index, mapping.get(node.index, f"e{node.index}")) for node in nodes)
+
     if not nodes:
-        return SimdDecompPlan(cfg, (), frozenset(), (), (), True)
+        return SimdDecompPlan(cfg, (), frozenset(), (), (), True, ())
     root = nodes[0]
     total_ops = op_count(expr)
     counts = _canonical_counts(nodes)
@@ -596,13 +608,13 @@ def plan_simd_decomposition(
         for count in [counts.get(node.expr.canonical(), 0)]
     )
     if cfg.strategy is DecompositionStrategy.A_MONOLITHIC:
-        return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True)
+        return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
     if not cfg.apply_to_simd:
-        return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True)
+        return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
     if total_ops <= cfg.small_expr_ops and not (
         cfg.strategy is DecompositionStrategy.F_REUSABLE_DAG and heavy_reuse
     ):
-        return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True)
+        return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
 
     depths = _depth_map(nodes)
     reuse: dict[int, int] = {}
@@ -659,6 +671,7 @@ def plan_simd_decomposition(
         chunks=tuple(chunks),
         reuse_of=tuple(reuse_pairs),
         monolithic=monolithic,
+        ident_of=idents(),
     )
 
 

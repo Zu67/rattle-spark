@@ -39,6 +39,7 @@ from rattle_core.batch_proofs import (
 )
 from rattle_core.planner import current_decomposition, plan_simd_decomposition
 from rattle_core.simd_lowering import (
+    dag_bridge_lemma_names,
     effective_variant,
     generate_tile8_part_specs,
     generate_tile8_proof,
@@ -1149,6 +1150,7 @@ row-width bytes row =
         helper_goals.extend(_overflow_goal_names("eval_row", eval_over)[1:])
     helper_goals.extend(_err_goal_names("eval_row", plan.helper_call_count(0)))
     simd_part_posts: list[str] = []
+    simd_plan = None
     if uses_simd(project, variant):
         helper_goals.append("eval_tile8-returns-goal")
         ident_of = {node.index: plan.ident(node.index) for node in plan.nodes}
@@ -1167,7 +1169,15 @@ row-width bytes row =
         )
     spec_names = all_expression_spec_names(spec_plan)
     if uses_simd(project, variant):
-        spec_names.extend(["eval_tile8_post", "tile_bit", "tile_lane", *simd_part_posts])
+        spec_names.extend(
+            [
+                "eval_tile8_post",
+                "tile_bit",
+                "tile_lane",
+                *simd_part_posts,
+                *(dag_bridge_lemma_names(simd_plan) if simd_plan is not None else ()),
+            ]
+        )
     col_imports = column_spec_imports(project)
     col_part = f"{col_imports}, " if col_imports else ""
     spec_line = (
