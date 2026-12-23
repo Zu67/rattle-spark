@@ -39,6 +39,7 @@ from rattle_core.ir import (
     Not,
     Or,
     Project,
+    antt_int,
     can_overflow,
     walk,
 )
@@ -633,8 +634,10 @@ def _node_idx(ident: str) -> str:
     return ident[1:] if ident.startswith("e") else ident
 
 
-def _is_leaf_node(idx: int | str) -> bool:
-    want = str(idx)
+def _is_leaf_node(idx: int | str | None) -> bool:
+    want = _idx_str(idx)
+    if want is None:
+        return False
     for st in getattr(generate_eval_tile8, "last_steps", []):
         if _node_idx(st.ident) == want:
             return isinstance(st.expr, (Column, Literal, CastNull))
@@ -714,7 +717,104 @@ def _lt256_prf(term: str) -> str:
 
 def _z_lit(expr: Literal) -> str:
     lit_v = int(expr.value) if expr.value is not None else 0
-    return f"negsuc {abs(lit_v) - 1}" if lit_v < 0 else f"pos {lit_v}"
+    return antt_int(lit_v)
+
+
+def _csv(*parts: str) -> str:
+    """Join AnTT `rw` / `grind only` names, dropping empty entries.
+
+    Empty strings used to produce `rw (, lemma)` (a leading comma) when a
+    BOOL nested CASE had no `v_select_post` rewrites to put first.
+    """
+    items: list[str] = []
+    for part in parts:
+        if not part:
+            continue
+        for item in str(part).split(","):
+            item = item.strip()
+            if item:
+                items.append(item)
+    return ", ".join(items)
+
+
+def _idx_str(idx: int | str | None) -> str | None:
+    if idx is None:
+        return None
+    text = str(idx)
+    return None if text in ("", "None") else text
+
+
+def _over_tm(idx: int | str | None, args: str) -> str:
+    """Overflow proposition for a lowered node, matching that node's `n*_ovf`.
+
+    CASE lemmas are stated on `eN_b0_over`, not `eN_over`. Using the latter
+    (or a bare `_over` / `_b0_over`) is an out-of-scope name in the closer.
+    """
+    st = _step_by_idx(idx)
+    if st is None:
+        return "⊥"
+    spec_id = f"{st.ident}_b0" if isinstance(st.expr, CaseWhen) else st.ident
+    return f"{spec_id}_over {args}"
+
+
+def _taken_accum_false_hyps(
+    step: NodeStep,
+    acc_name: str,
+    take_false_stem: str,
+    j: int,
+    *prior_false: str,
+) -> str:
+    """Facts that discharge `test_bit (bit_or prev take) k ≡ false`.
+
+    Multi-WHEN `_taken` is `prev_taken | this_take`. After `test_bit-bit_or`,
+    both bits must be false: every prior WHEN take-false (`n0`/`nv0` …), any
+    already-proved accumulated-false facts, each earlier `_taken`.is so grind
+    can see through nested ORs, plus `zero-test_bit k` for `0 | take0`.
+    """
+    hyps: list[str] = []
+    for i in range(j):
+        hyps.append(f"{take_false_stem}{i}")
+    hyps.extend(prior_false)
+    for name in step.lets:
+        if name.endswith("_taken"):
+            hyps.append(f"known.{name}.is")
+            if name == acc_name:
+                break
+    hyps.append("zero-test_bit k")
+    return _csv(*hyps)
+
+
+def _child_valid_app(
+    idx: int | str | None,
+    nover: str | None = None,
+    hactive: str | None = None,
+) -> str:
+    """Apply `n*_valid` with the hypotheses that lemma actually binds."""
+    key = _idx_str(idx)
+    if key is None:
+        return "grind_qf only (zero-test_bit k)"
+    if _node_leaf(key):
+        return f"n{key}_valid"
+    app = f"n{key}_valid {nover}" if nover else f"n{key}_valid"
+    st = _step_by_idx(key)
+    if st is not None and _nested_case(st) and hactive:
+        app = f"{app} {hactive}"
+    return app
+
+
+def _case_int_lit_close(idx: int | str | None) -> tuple[str, str] | None:
+    """(`rv_hit` let, closer) for an INT CASE branch that is a literal.
+
+    Leaf `n*_val` is `spec_val ≡ pos n` / `negsuc n`. The CASE goal is
+    `tile_lane ≡ spec_val`, so rewrite with `sym rv_hit` using the same
+    `antt_int` term as the spec — never `pos 5` against `negsuc 4`.
+    """
+    st = _step_by_idx(idx)
+    if st is None or not isinstance(st.expr, Literal) or st.expr.dtype is DataType.BOOL:
+        return None
+    key = _idx_str(idx)
+    z = _z_lit(st.expr)
+    return (f"let rv_hit = n{key}_val in", f"lit8 ({z}) k hk")
 
 
 def _step_of(ident: str) -> NodeStep | None:
@@ -2264,7 +2364,7 @@ def _case_ovf_tactic(
     groups = _case_ovf_groups(step, calls)
 
     def qf(*parts: str) -> str:
-        named = ", ".join(p for p in parts if p)
+        named = _csv(*parts)
         return f"grind_qf only ({named})"
 
     def taken_tm(j: int) -> str:
@@ -2341,11 +2441,11 @@ def _case_ovf_tactic(
                 f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
                 f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, zero-test_bit k)) in\n"
             )
-        prev_take = f"n{j - 1}"
+        taken_hyps = _taken_accum_false_hyps(step, acc, "n", j)
         return (
             f"{pad}let {fact}_acc : test_bit known.{acc}.result k ≡ false =\n"
             f"{pad}  rw (known.{acc}.is, test_bit-bit_or _ _ k) "
-            f"(grind_qf only ({prev_take}, zero-test_bit k)) in\n"
+            f"(grind_qf only ({taken_hyps})) in\n"
             f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
             f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
             f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
@@ -2413,8 +2513,12 @@ def _case_ovf_tactic(
                 take_i += 1
             elif name.endswith("_taken"):
                 fact = f"etk_{n}"
-                hyps = ", ".join(
-                    p for p in (last_n, last_false, "zero-test_bit k") if p
+                hyps = _taken_accum_false_hyps(
+                    step,
+                    name,
+                    "n",
+                    take_i,
+                    *([last_false] if last_false else []),
                 )
                 lines.append(
                     f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
@@ -2486,22 +2590,11 @@ def _case_ovf_tactic(
             c_name, r_name, th_name, sk_name = f"c{d}", f"r{d}", f"th{d}", f"sk{d}"
             live_abs = f"lvabs{d}"
             live_abs_block = live_true_lets(d, "            ", live_abs, live_src)
-            if live_abs_block and active_t.strip() != "255":
-                # Nested CASE: the WHEN live mask is a subset of the parent
-                # mask, so it may be false here; the condition's own overflow
-                # witness c{d} is what gets refuted.
-                cond_absurd = (
-                    f"elim cmiss{d}.1 [\n"
-                    f"          inl na ↦ unfold e{cond_idxs[d]}_over in elim {c_name} [\n"
-                    f"          | inl hl ↦ elim hl [ ]\n"
-                    f"          | inr hr ↦ elim hr.1 [ ]\n"
-                    f"          ]\n"
-                    f"        | inr ncond ↦ grind_qf only (ncond, {c_name})\n"
-                    f"        ]"
-                )
-            elif live_abs_block:
-                # Top-level CASE: the WHEN live mask bit is true (active is
-                # 255), which contradicts `na` (live-mask bit false).
+            if live_abs_block:
+                # WHEN live-mask bit is true on this path (top-level active
+                # is 255, or nested CASE is active via `live_src` / `dact`).
+                # That contradicts `na` (live-mask bit false). Do not elim
+                # `c_name` as `inl hl` against `⊥` / a coproduct.
                 cond_absurd = (
                     f"elim cmiss{d}.1 [\n"
                     f"          inl na ↦\n"
@@ -2882,10 +2975,11 @@ def _live_true_for_take(
     if acc is None:
         return "", ""
     acc_f = f"{fact}_acc"
+    taken_hyps = _taken_accum_false_hyps(step, acc, "nv", j)
     block = (
         f"{pad}let {acc_f} : test_bit known.{acc}.result k ≡ false =\n"
         f"{pad}  rw (known.{acc}.is, test_bit-bit_or _ _ k) "
-        f"(grind_qf only (nv{j - 1}, zero-test_bit k)) in\n"
+        f"(grind_qf only ({taken_hyps})) in\n"
         f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
         f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
         f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
@@ -2932,13 +3026,12 @@ def _spec_taken_let(
         )
     cond_valid = "255"
     cond_bits = "255"
-    cond_over = f"e{cond_idx}_over {args}"
+    cond_over = _over_tm(cond_idx, args)
     for st in getattr(generate_eval_tile8, "last_steps", []):
-        if _node_idx(st.ident) == cond_idx:
+        if _node_idx(st.ident) == _idx_str(cond_idx):
             cond_valid = _case_mask_term(st.tile.valid)
             if st.tile.bits:
                 cond_bits = _case_mask_term(st.tile.bits)
-            cond_over = f"{st.ident}_over {args}"
             break
     lc = _lc_before_take(step, take)
     lc_term = _case_mask_term(lc) if lc else "255"
@@ -2958,6 +3051,7 @@ def _spec_taken_let(
             f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k) in"
         )
     hv = f"{fact}_hv"
+    n_valid = _child_valid_app(cond_idx, vncond, live_f or None)
     if want_true:
         peeled = f"{fact}_peel"
         split = f"{fact}_split"
@@ -2974,7 +3068,7 @@ def _spec_taken_let(
             f"{live_block}{vncond_let}{hv_let}"
             f"{pad}let {fact} : {step.ident}_b{j}_taken {args} ≡ true =\n"
             f"{pad}  grind only (hk, {n_fact}, known.{take}.is, "
-            f"n{cond_idx}_val {vncond} {hv}, n{cond_idx}_valid {vncond}{live}, "
+            f"n{cond_idx}_val {vncond} {hv}, {n_valid}{live}, "
             f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k) in"
         )
     hn = f"{fact}_hn"
@@ -2983,10 +3077,10 @@ def _spec_taken_let(
         f"{pad}let {fact} : {step.ident}_b{j}_taken {args} ≡ false =\n"
         f"{pad}  elim (bool_dec (test_bit {cond_valid} k)) [\n"
         f"{pad}    inl {hv} ↦ grind only (hk, {n_fact}, known.{take}.is, "
-        f"n{cond_idx}_val {vncond} {hv}, n{cond_idx}_valid {vncond}{live}, "
+        f"n{cond_idx}_val {vncond} {hv}, {n_valid}{live}, "
         f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k)\n"
         f"{pad}  | inr {hn} ↦ grind only (hk, {n_fact}, known.{take}.is, "
-        f"n{cond_idx}_valid {vncond}, {hn}{live}, "
+        f"{n_valid}, {hn}{live}, "
         f"test_bit-bit_and _ _ k, test_bit-two-pow-sub-one 8 k, zero-test_bit k)\n"
         f"{pad}  ] in"
     )
@@ -3055,11 +3149,12 @@ def _case_later_off(step: NodeStep, index: int, t_fact: str, pad: str) -> tuple[
     return block, offs
 
 
-def _node_leaf(idx: int | None) -> bool:
-    if idx is None:
+def _node_leaf(idx: int | str | None) -> bool:
+    want = _idx_str(idx)
+    if want is None:
         return False
     for st in getattr(generate_eval_tile8, "last_steps", []):
-        if _node_idx(st.ident) == idx:
+        if _node_idx(st.ident) == want:
             return isinstance(st.expr, (Column, Literal, CastNull))
     return False
 
@@ -3214,8 +3309,12 @@ def _case_hv_else(
             if else_true is not None:
                 continue
             fact = f"etk_{n}"
-            hyps = ", ".join(
-                p for p in (last_take_nv, last_taken_false, "zero-test_bit k") if p
+            hyps = _taken_accum_false_hyps(
+                step,
+                name,
+                "nv",
+                n + 1,
+                *([last_taken_false] if last_taken_false else []),
             )
             lines.append(
                 f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
@@ -3277,7 +3376,8 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         for i in step.call_idxs
         if calls[i].post == "v_select_post"
     ]
-    sel_rws = ", ".join(reversed(sel_hyps))
+    sel_rws = _csv(*reversed(sel_hyps))
+    sel_unfold = "          unfold v_select_post in\n" if sel_hyps else ""
     cv_lets = ", ".join(
         f"known.{name}.is"
         for name in step.lets
@@ -3288,11 +3388,10 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
     def nest(index: int) -> str:
         if index == n_when:
             else_valid_term = "255"
-            else_over = "⊥"
+            else_over = _over_tm(else_idx, args)
             for st in getattr(generate_eval_tile8, "last_steps", []):
-                if else_idx is not None and _node_idx(st.ident) == else_idx:
+                if else_idx is not None and _node_idx(st.ident) == _idx_str(else_idx):
                     else_valid_term = _case_mask_term(st.tile.valid)
-                    else_over = f"e{else_idx}_over {args}"
                     break
             skip_lets: list[str] = []
             skip_names: list[str] = []
@@ -3329,8 +3428,15 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                     f"          let hv_else : test_bit {else_valid_term} k ≡ true =\n"
                     f"            rw (sym {cv_eq}) hvalid in\n"
                 )
+            lit_close = _case_int_lit_close(else_idx)
+            rv_let = ""
+            extra_rw = ""
             if else_idx is None:
                 apply = "grind_qf only (hvalid, zero_lane)"
+            elif lit_close is not None:
+                rv_let = f"          {lit_close[0]}\n"
+                extra_rw = _csv("sym rv_hit", "sym (tile_lane_z _ k)")
+                apply = lit_close[1]
             elif else_leaf:
                 apply = f"n{else_idx}_val"
             else:
@@ -3340,31 +3446,31 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 bridge_block, bridge_rw = _nested_else_val_bridge(
                     step, else_idx, else_valid_term, else_true, args
                 )
+            rw_list = _csv(
+                sel_rws,
+                "bit_at_eq _ k",
+                else_true,
+                *skip_names,
+                _nested_child_lane(else_idx),
+                bridge_rw,
+                extra_rw,
+            )
             return (
-                f"{skip_block}{nelse}{else_block}{hv_else}{bridge_block}"
-                f"          unfold v_select_post in\n"
-                f"          rw ({sel_rws}, bit_at_eq _ k, {else_true}"
-                f"{', ' + ', '.join(skip_names) if skip_names else ''}"
-                f"{_nested_child_lane(else_idx)}{bridge_rw}) ({apply})"
+                f"{skip_block}{nelse}{else_block}{hv_else}{bridge_block}{rv_let}"
+                f"{sel_unfold}"
+                f"          rw ({rw_list}) ({apply})"
             )
         t_fact, n_fact = f"tv{index}", f"nv{index}"
         then_idx = then_idxs[index] if index < len(then_idxs) else None
         cond_idx = cond_idxs[index] if index < len(cond_idxs) else None
-        then_facts = (
-            f"n{then_idx}_val, n{then_idx}_valid" if then_idx is not None else ""
-        )
-        cond_facts = (
-            f"n{cond_idx}_val, n{cond_idx}_valid" if cond_idx is not None else ""
-        )
         off_block, offs = _case_later_off(step, index, t_fact, "          ")
         off_hyps = ", ".join(offs)
-        then_over = f"e{then_idx}_over {args}" if then_idx is not None else "⊥"
+        then_over = _over_tm(then_idx, args)
         then_valid_term = "255"
         for st in getattr(generate_eval_tile8, "last_steps", []):
-            if then_idx is not None and _node_idx(st.ident) == then_idx:
+            if then_idx is not None and _node_idx(st.ident) == _idx_str(then_idx):
                 then_valid_term = _case_mask_term(st.tile.valid)
                 break
-        taken_tm = f"{step.ident}_b{index}_taken {args}"
         tk = f"vtkhit{index}"
         nthen = f"vnthen{index}"
         skip_lets: list[str] = []
@@ -3386,32 +3492,55 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         tk_let = _spec_taken_let(
             step, index, tk, t_fact, True, args, "          ", cond_idx
         )
-        then_app = (
-            f"n{then_idx}_val"
-            if _node_leaf(then_idx)
-            else f"n{then_idx}_val {nthen} hv_then{index}"
+        lit_close = _case_int_lit_close(then_idx)
+        rv_let = ""
+        extra_rw = ""
+        if lit_close is not None:
+            rv_let = f"          {lit_close[0]}\n"
+            extra_rw = _csv("sym rv_hit", "sym (tile_lane_z _ k)")
+            then_app = lit_close[1]
+        elif _node_leaf(then_idx):
+            then_app = f"n{then_idx}_val"
+        else:
+            then_app = f"n{then_idx}_val {nthen} hv_then{index}"
+        nthen_let = (
+            ""
+            if _node_leaf(then_idx) or then_idx is None
+            else f"          let {nthen} : ¬ {then_over} = λ th. nover ({intro}) in\n"
+        )
+        rw_list = _csv(
+            sel_rws,
+            "bit_at_eq _ k",
+            t_fact,
+            tk,
+            off_hyps,
+            *skip_names,
+            _nested_child_lane(then_idx),
+            extra_rw,
         )
         return (
             f"elim (bool_dec (test_bit known.{takes[index]}.result k)) [\n"
             f"        inl {t_fact} ↦\n"
             f"{off_block}{skip_block}"
             f"{tk_let}\n"
-            f"          let {nthen} : ¬ {then_over} = λ th. nover ({intro}) in\n"
+            f"{nthen_let}"
             f"{hv_block}"
-            f"          unfold v_select_post in\n"
-            f"          rw ({sel_rws}, bit_at_eq _ k, {t_fact}, {tk}"
-            f"{', ' + off_hyps if off_hyps else ''}"
-            f"{', ' + ', '.join(skip_names) if skip_names else ''}"
-            f"{_nested_child_lane(then_idx)}) "
+            f"{rv_let}"
+            f"{sel_unfold}"
+            f"          rw ({rw_list}) "
             f"({then_app})\n"
             f"      | inr {n_fact} ↦ {nest(index + 1)}\n"
             f"      ]"
         )
 
     if not takes:
-        return (
-            f"λ nover hvalid. rw ({sel_rws}) (grind_qf only (hk, hvalid, bit_at_eq _ k))"
-        )
+        rw_list = _csv(sel_rws)
+        if rw_list:
+            return (
+                f"λ nover hvalid. rw ({rw_list}) "
+                f"(grind_qf only (hk, hvalid, bit_at_eq _ k))"
+            )
+        return "λ nover hvalid. grind_qf only (hk, hvalid, bit_at_eq _ k)"
     return f"λ nover hvalid.\n      {nest(0)}"
 
 
@@ -3425,18 +3554,21 @@ def _nested_case(step: NodeStep) -> bool:
     )
 
 
-def _nested_child_lane(idx: int | None) -> str:
+def _nested_child_lane(idx: int | str | None) -> str:
     """A nested CASE child's `n*_val` concludes `tile_lane …`; the parent's
     goal is stated with `lane_z …`, so rewrite with `tile_lane_z`."""
-    for st in getattr(generate_eval_tile8, "last_steps", []):
-        if idx is not None and _node_idx(st.ident) == idx and _nested_case(st):
-            return ", sym (tile_lane_z _ k)"
+    st = _step_by_idx(idx)
+    if st is not None and _nested_case(st) and not st.tile.is_bool:
+        return "sym (tile_lane_z _ k)"
     return ""
 
 
-def _step_by_idx(idx: int | None) -> NodeStep | None:
+def _step_by_idx(idx: int | str | None) -> NodeStep | None:
+    want = _idx_str(idx)
+    if want is None:
+        return None
     for st in getattr(generate_eval_tile8, "last_steps", []):
-        if idx is not None and _node_idx(st.ident) == idx:
+        if _node_idx(st.ident) == want:
             return st
     return None
 
@@ -3460,16 +3592,7 @@ def _nested_else_val_bridge(
         f"          let n{else_idx}_val_eq : {step.ident}_else_val {args} ≡ {cid}_b0_val {args} =\n"
         f"            rw (n{else_idx}_notnull) refl in\n"
     )
-    return block, f", n{else_idx}_val_eq"
-
-
-
-def _nested_child_valid(idx: int | None, child: str, active_fact: str) -> str:
-    """Pass the child's active bit when the child CASE is nested (see its lemma)."""
-    for st in getattr(generate_eval_tile8, "last_steps", []):
-        if idx is not None and _node_idx(st.ident) == idx and _nested_case(st):
-            return f"{child} {active_fact}"
-    return child
+    return block, f"n{else_idx}_val_eq"
 
 
 def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
@@ -3480,12 +3603,11 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
 
     def nest(index: int) -> str:
         if index == n_when:
-            else_valid_term = "255"
-            else_over = "⊥"
+            else_valid_term = "0" if else_idx is None else "255"
+            else_over = _over_tm(else_idx, args)
             for st in getattr(generate_eval_tile8, "last_steps", []):
-                if else_idx is not None and _node_idx(st.ident) == else_idx:
+                if else_idx is not None and _node_idx(st.ident) == _idx_str(else_idx):
                     else_valid_term = _case_mask_term(st.tile.valid)
-                    else_over = f"e{else_idx}_over {args}"
                     break
             skip_lets: list[str] = []
             skip_names: list[str] = []
@@ -3511,31 +3633,26 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 if else_idx is not None and not else_leaf
                 else ""
             )
-            child = (
-                f"n{else_idx}_valid"
-                if else_leaf or else_idx is None
-                else f"n{else_idx}_valid vnelse"
+            child = _child_valid_app(
+                else_idx,
+                None if else_leaf else "vnelse",
+                else_true,
             )
-            child = _nested_child_valid(else_idx, child, else_true)
             cv_rw = cv_eq or "bit_at_eq _ k"
-            sk_rw = (", " + ", ".join(skip_names)) if skip_names else ""
+            rw_list = _csv(cv_rw, *skip_names)
             return (
                 f"{skip_block}{nelse}{hv_block}"
-                f"          rw ({cv_rw}{sk_rw}) ({child})"
+                f"          rw ({rw_list}) ({child})"
             )
         t_fact, n_fact = f"tv{index}", f"nv{index}"
         then_idx = then_idxs[index] if index < len(then_idxs) else None
         cond_idx = cond_idxs[index] if index < len(cond_idxs) else None
-        cond_facts = (
-            f"n{cond_idx}_val, n{cond_idx}_valid" if cond_idx is not None else ""
-        )
-        then_over = f"e{then_idx}_over {args}" if then_idx is not None else "⊥"
+        then_over = _over_tm(then_idx, args)
         then_valid_term = "255"
         for st in getattr(generate_eval_tile8, "last_steps", []):
-            if then_idx is not None and _node_idx(st.ident) == then_idx:
+            if then_idx is not None and _node_idx(st.ident) == _idx_str(then_idx):
                 then_valid_term = _case_mask_term(st.tile.valid)
                 break
-        taken_tm = f"{step.ident}_b{index}_taken {args}"
         tk = f"vtkhit{index}"
         nthen = f"vnthen{index}"
         skip_lets: list[str] = []
@@ -3556,25 +3673,29 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         cv_block, eq_facts = _case_cv_chain(
             step, index, t_fact, then_valid_term, "          "
         )
-        chain = ", ".join(reversed(eq_facts)) if eq_facts else "bit_at_eq _ k"
+        chain = _csv(*reversed(eq_facts)) if eq_facts else "bit_at_eq _ k"
         tk_let = _spec_taken_let(
             step, index, tk, t_fact, True, args, "          ", cond_idx
         )
-        child = (
-            f"n{then_idx}_valid"
-            if _node_leaf(then_idx)
-            else f"n{then_idx}_valid {nthen}"
+        child = _child_valid_app(
+            then_idx,
+            None if _node_leaf(then_idx) else nthen,
+            t_fact,
         )
-        child = _nested_child_valid(then_idx, child, t_fact)
+        nthen_let = (
+            ""
+            if _node_leaf(then_idx) or then_idx is None
+            else f"          let {nthen} : ¬ {then_over} = λ th. nover ({intro}) in\n"
+        )
+        rw_list = _csv(chain, tk, *skip_names)
         return (
             f"elim (bool_dec (test_bit known.{takes[index]}.result k)) [\n"
             f"        inl {t_fact} ↦\n"
             f"{skip_block}"
             f"{tk_let}\n"
-            f"          let {nthen} : ¬ {then_over} = λ th. nover ({intro}) in\n"
+            f"{nthen_let}"
             f"{cv_block}"
-            f"          rw ({chain}, {tk}"
-            f"{', ' + ', '.join(skip_names) if skip_names else ''}) ({child})\n"
+            f"          rw ({rw_list}) ({child})\n"
             f"      | inr {n_fact} ↦ {nest(index + 1)}\n"
             f"      ]"
         )
@@ -3673,7 +3794,7 @@ def generate_tile8_proof(
         spec_id = f"{step.ident}_b0" if isinstance(step.expr, CaseWhen) else step.ident
         if isinstance(step.expr, Literal) and step.expr.dtype is not DataType.BOOL:
             lit_v = int(step.expr.value) if step.expr.value is not None else 0
-            z_lit = f"negsuc {abs(lit_v) - 1}" if lit_v < 0 else f"pos {lit_v}"
+            z_lit = antt_int(lit_v)
             val_eq = f"({spec_id}_val {args}) ≡ {z_lit}"
         elif step.tile.is_bool:
             bits_t = _crate_nat(step.tile.bits or "0u8", project, calls, results)
