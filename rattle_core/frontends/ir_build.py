@@ -6,6 +6,7 @@ from rattle_core.ir import (
     And,
     Arith,
     CaseWhen,
+    CastNull,
     Column,
     Compare,
     Expr,
@@ -124,6 +125,27 @@ def coalesce(*args: Expr) -> CaseWhen:
         )
     assert isinstance(acc, CaseWhen)
     return acc
+
+
+def nullif(left: Expr, right: Expr) -> CaseWhen:
+    """``NULLIF(a, b)`` → ``CASE WHEN a = b THEN NULL ELSE a END``.
+
+    3VL: if ``a`` is NULL, ``a = b`` is NULL (not TRUE) so the ELSE returns
+    ``a`` (NULL). If ``a = b`` is TRUE the THEN is NULL. Otherwise ``a``.
+    Overflow: the comparison evaluates ``a`` then ``b`` (F-046). ELSE ``a``
+    is a second evaluation only when not equal; an overflowing ``a`` already
+    trapped in the comparison, so overflow is unchanged.
+    """
+    if left.dtype is not right.dtype:
+        raise TypeError(f"NULLIF dtype mismatch {left.dtype} vs {right.dtype}")
+    cond = compare("eq", left, right)
+    null = CastNull(dtype=left.dtype, nullable=True)
+    return CaseWhen(
+        dtype=left.dtype,
+        nullable=True,
+        branches=((cond, null),),
+        otherwise=left,
+    )
 
 
 def project(

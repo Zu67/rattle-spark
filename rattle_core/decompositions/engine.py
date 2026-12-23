@@ -66,6 +66,18 @@ _NEGATE_CMP = {
     "neq": "eq",
 }
 
+# Literal-on-left comparison flip. Integer/bool literals never overflow;
+# NULL propagation is symmetric for a non-null literal (F-046 still evaluates
+# the non-literal first after the flip, matching "eval literal (no-op) then x").
+_FLIP_CMP = {
+    "lt": "gt",
+    "le": "ge",
+    "gt": "lt",
+    "ge": "le",
+    "eq": "eq",
+    "neq": "neq",
+}
+
 RewriteFn = Callable[[Expr], tuple[Expr, Optional[str]]]
 
 
@@ -409,6 +421,61 @@ def rewrite_case_false_drop(expr: Expr) -> tuple[Expr, Optional[str]]:
     return node, "control:case-false-drop"
 
 
+def rewrite_cmp_literal_left(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``const < x → x > const`` (and the other five comparisons).
+
+    Exact under 3-valued NULL and checked overflow: a non-null INT32/INT64/BOOL
+    literal never overflows, and ``NULL < x`` / ``x > NULL`` are both NULL.
+    Guarded to those dtypes so a later float/NaN dtype cannot sneak in.
+    Two-literal comparisons are left alone (would ping-pong / fight const-fold).
+    A NULL literal on the left is **not** flipped: original skips evaluating
+    ``x`` (F-046), but ``x > NULL`` would evaluate overflowing ``x`` first.
+    """
+    if not isinstance(expr, Compare):
+        return expr, None
+    if not isinstance(expr.left, Literal) or isinstance(expr.right, Literal):
+        return expr, None
+    if expr.left.value is None or expr.left.nullable:
+        return expr, None
+    if expr.left.dtype not in _COMPARE_DTYPES or expr.right.dtype not in _COMPARE_DTYPES:
+        return expr, None
+    flipped = _FLIP_CMP.get(expr.op)
+    if flipped is None:
+        return expr, None
+    node = Compare(
+        dtype=expr.dtype,
+        nullable=expr.nullable,
+        op=flipped,
+        left=expr.right,
+        right=expr.left,
+    )
+    inherit_origin(node, expr)
+    return node, f"compare:literal-left-{expr.op}"
+
+
+def rewrite_coalesce_idempotent(expr: Expr) -> tuple[Expr, Optional[str]]:
+    """``COALESCE(x, x) → x`` when ``x`` is a column, leaf, or overflow-free.
+
+    ``COALESCE(x, x)`` is ``CASE WHEN x IS NOT NULL THEN x ELSE x END``:
+    non-NULL ``x`` returns ``x``; NULL ``x`` returns ELSE ``x`` = NULL.
+    Overflow of ``x`` is evaluated by ``IS NOT NULL``; rewriting to ``x``
+    still evaluates it once. Duplicated overflowing cones that are not the
+    same IR node are left alone so evaluation count cannot change.
+    """
+    if not isinstance(expr, CaseWhen) or len(expr.branches) != 1 or expr.otherwise is None:
+        return expr, None
+    cond, value = expr.branches[0]
+    if not isinstance(cond, IsNotNull):
+        return expr, None
+    x = cond.child
+    if x.canonical() != value.canonical() or x.canonical() != expr.otherwise.canonical():
+        return expr, None
+    same_obj = x is value and value is expr.otherwise
+    if not (isinstance(x, Column) or is_leaf(x) or not can_overflow(x) or same_obj):
+        return expr, None
+    return x, "control:coalesce-same"
+
+
 def rewrite_case_true_collapse(expr: Expr) -> tuple[Expr, Optional[str]]:
     """``WHEN TRUE THEN a`` collapses: leading TRUE → ``a``; later TRUE → ELSE.
 
@@ -540,13 +607,29 @@ SOUND_RULES: tuple[RewriteRule, ...] = (
         "NULL/FALSE outer WHEN is not taken, matching sequential WHEN order.",
         rewrite_flatten_case,
     ),
+    RewriteRule(
+        "cmp-literal-left",
+        "const < x → x > const (and the other five comparisons)",
+        "Non-null INT32/INT64/BOOL literals never overflow; NULL propagation "
+        "is symmetric. A NULL literal is not flipped (F-046 would start "
+        "evaluating overflowing x). Two-literal comparisons are not flipped.",
+        rewrite_cmp_literal_left,
+        changes_operator=True,
+    ),
+    RewriteRule(
+        "coalesce-same",
+        "COALESCE(x, x) → x when x is a column/leaf/overflow-free/same node",
+        "Non-NULL x → x; NULL x → x (NULL). Overflow of x is still evaluated. "
+        "Duplicated overflowing cones that are not the same IR node are not rewritten.",
+        rewrite_coalesce_idempotent,
+    ),
 )
 
-# COALESCE is not an IR rewrite: SQL ``COALESCE(a, b, …)`` and Python
-# ``a if a is not None else b`` lower in the frontends to
-# ``CASE WHEN a IS NOT NULL THEN a ELSE b END`` (``ir_build.coalesce``),
-# which already short-circuits so ``b`` is not evaluated when ``a`` is
-# non-NULL. Identity / boolean / CASE rules above then apply to that tree.
+# COALESCE / NULLIF are not themselves IR operators: SQL ``COALESCE`` /
+# ``NULLIF`` and Python ``a if a is not None else b`` / ``None if a == b else a``
+# lower in the frontends to CASE (``ir_build.coalesce`` / ``ir_build.nullif``).
+# ``coalesce-same`` then rewrites ``COALESCE(x, x) → x`` on that CASE tree.
+# Literal-on-left comparisons are canonicalized after the frontends.
 
 RULE_BY_NAME = {rule.name: rule for rule in SOUND_RULES}
 

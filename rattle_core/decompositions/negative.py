@@ -19,6 +19,7 @@ from rattle_core.frontends.ir_build import (
     land,
     lnot,
     lor,
+    nullif,
     project,
     select,
 )
@@ -416,6 +417,60 @@ def coalesce_drop_isnull_guard() -> NegativeCase:
     )
 
 
+def case_bool_collapse() -> NegativeCase:
+    """``CASE WHEN nullable_cond THEN TRUE ELSE FALSE END → nullable_cond``.
+
+    When ``nullable_cond`` is NULL, CASE is not taken (NULL is not TRUE) so
+    ELSE yields FALSE. Rewriting to the condition yields NULL.
+    """
+    cond = compare("gt", _a(nullable=True), int_lit(0, I32))
+    orig_expr = select(cond, bool_lit(True), bool_lit(False))
+    unsound_expr = cond
+    return NegativeCase(
+        name="null-case-bool-collapse",
+        reason="CASE WHEN nullable_cond THEN TRUE ELSE FALSE END → cond is NULL when cond is NULL",
+        orig=_proj(("a", True), orig_expr),
+        unsound=_proj(("a", True), unsound_expr),
+        witness_row=(None,),
+        notes="orig=FALSE, unsound=NULL",
+    )
+
+
+def nullif_swapped() -> NegativeCase:
+    """``NULLIF(a, b) → NULLIF(b, a)`` is not symmetric under 3VL.
+
+    ``a=NULL, b=7``: ``NULLIF(a, b)`` is NULL (ELSE a); ``NULLIF(b, a)`` is 7
+    (``b = a`` is NULL, ELSE b).
+    """
+    a = _a(nullable=True)
+    b = _b()
+    orig_expr = nullif(a, b)
+    unsound_expr = nullif(b, a)
+    return NegativeCase(
+        name="null-nullif-swapped",
+        reason="NULLIF(a, b) → NULLIF(b, a) returns b instead of NULL when a is NULL",
+        orig=_proj(("a", True), ("b", False), orig_expr),
+        unsound=_proj(("a", True), ("b", False), unsound_expr),
+        witness_row=(None, 7),
+        notes="orig=NULL, unsound=7",
+    )
+
+
+def nullif_drop_check() -> NegativeCase:
+    """``NULLIF(a, b) → a`` drops the equal-to-sentinel → NULL rewrite."""
+    a, b = _a(), _b()
+    orig_expr = nullif(a, b)
+    unsound_expr = a
+    return NegativeCase(
+        name="null-nullif-drop-check",
+        reason="NULLIF(a, b) → a keeps a when a == b instead of NULL",
+        orig=_proj(("a", False), ("b", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), unsound_expr),
+        witness_row=(5, 5),
+        notes="orig=NULL, unsound=5",
+    )
+
+
 def mutate_gt_in_project(project: Project) -> Project:
     """Replace the first ``gt`` compare with ``ge`` (extractor escape class)."""
 
@@ -471,4 +526,7 @@ NEGATIVE_CASES: tuple[NegativeCase, ...] = (
     coalesce_drop_fallback(),
     coalesce_eager_overflow_fallback(),
     coalesce_drop_isnull_guard(),
+    case_bool_collapse(),
+    nullif_swapped(),
+    nullif_drop_check(),
 )

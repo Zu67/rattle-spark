@@ -519,6 +519,24 @@ def f(a: Optional[int], b: int) -> int:
         self.assertEqual(eval_project(proj, [(None, 7)])[0][0], 7)
         self.assertEqual(eval_project(proj, [(3, 7)])[0][0], 3)
 
+    def test_sql_nullif_matches_python(self):
+        py = compile_python_project(
+            "from typing import Optional\n"
+            "def f(a: Optional[int], b: int) -> int:\n"
+            "    cleaned = None if a == b else a\n"
+            "    return cleaned if cleaned is not None else b\n",
+            width="i32",
+        )
+        sql = compile_sql_project(
+            "COALESCE(NULLIF(a, b), b)", (("a", "i32", True), ("b", "i32", False))
+        )
+        self.assertTrue(ir_equivalent(py, sql))
+        self.assertEqual(eval_project(py, [(None, 4)])[0][0], 4)
+        self.assertEqual(eval_project(sql, [(None, 4)])[0][0], 4)
+        self.assertEqual(eval_project(py, [(4, 4)])[0][0], 4)
+        self.assertEqual(eval_project(sql, [(4, 4)])[0][0], 4)
+        self.assertEqual(eval_project(py, [(3, 4)])[0][0], 3)
+
     def test_sql_coalesce_matches_python(self):
         py = compile_python_project(
             "from typing import Optional\n"

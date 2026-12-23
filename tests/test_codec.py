@@ -10,6 +10,7 @@ from rattle_core.codec import (
     decode_output,
     decode_output_numpy,
     encode_input,
+    encode_input_numpy,
     encode_output,
     numpy_available,
 )
@@ -253,6 +254,85 @@ class CodecParityTests(unittest.TestCase):
         self.assertFalse(aliased.flags.writeable)
         with self.assertRaises((ValueError, RuntimeError)):
             aliased[0] = 7
+
+    def test_encode_input_numpy_rejects_float_truncation(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        import numpy as np
+
+        field = Field("a", I32, False)
+        floats = np.array([1.5, 2.0], dtype=np.float64)
+        with self.assertRaises(TypeError) as ctx:
+            encode_input_numpy((field,), (floats,))
+        self.assertIn("floating-point", str(ctx.exception).lower())
+        _force_numpy(True)
+        with self.assertRaises(TypeError):
+            encode_input((field,), ([1.5, 2.0],))
+
+    def test_encode_input_numpy_rejects_int32_and_int64_overflow(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        import numpy as np
+
+        i32 = Field("a", I32, False)
+        too_big = np.array([2**31], dtype=np.int64)
+        with self.assertRaises(OverflowError):
+            encode_input_numpy((i32,), (too_big,))
+        too_small = np.array([-(2**31) - 1], dtype=np.int64)
+        with self.assertRaises(OverflowError):
+            encode_input_numpy((i32,), (too_small,))
+        i64 = Field("b", I64, False)
+        huge = np.array([2**63], dtype=object)
+        with self.assertRaises(OverflowError):
+            encode_input_numpy((i64,), (huge,))
+        under = np.array([-(2**63) - 1], dtype=object)
+        with self.assertRaises(OverflowError):
+            encode_input_numpy((i64,), (under,))
+        _force_numpy(True)
+        with self.assertRaises(OverflowError):
+            encode_input((i32,), ([2**31],))
+        nulls = np.array([True, False])
+        mixed = np.array([2**31, 3], dtype=np.int64)
+        packed = encode_input_numpy((Field("a", I32, True),), (mixed,), (nulls,))
+        _, decoded = decode_input(packed)
+        self.assertEqual(decoded[0][1], [None, 3])
+
+    def test_encode_input_numpy_rejects_bool_none_without_mask(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        import numpy as np
+
+        field = Field("a", BOOL, True)
+        obj = np.array([None, True, False], dtype=object)
+        with self.assertRaises(TypeError) as ctx:
+            encode_input_numpy((field,), (obj,))
+        self.assertIn("nulls mask", str(ctx.exception))
+        mask = np.array([True, False, False])
+        packed = encode_input_numpy((field,), (obj,), (mask,))
+        _, decoded = decode_input(packed)
+        self.assertEqual(decoded[0][1], [None, True, False])
+
+    def test_encode_input_numpy_mixed_nulls_none_means_all_valid(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        import numpy as np
+
+        fields = (
+            Field("a", I32, True),
+            Field("b", I32, False),
+            Field("c", BOOL, False),
+        )
+        a = np.array([0, 1, 2], dtype=np.dtype("<i4"))
+        b = np.array([3, 4, 5], dtype=np.dtype("<i4"))
+        c = np.array([True, False, True])
+        mask = np.array([True, False, False])
+        packed = encode_input_numpy(fields, (a, b, c), (mask, None, None))
+        listed = encode_input(fields, ([None, 1, 2], [3, 4, 5], [True, False, True]))
+        self.assertEqual(packed, listed)
+        _, decoded = decode_input(packed)
+        self.assertEqual(decoded[0][1], [None, 1, 2])
+        self.assertEqual(decoded[1][1], [3, 4, 5])
+        self.assertEqual(decoded[2][1], [True, False, True])
 
 
 if __name__ == "__main__":

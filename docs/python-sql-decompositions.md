@@ -106,6 +106,8 @@ successful value, a `NULL`, or an ANSI/CHECKED overflow.
 | case-true-collapse | leading `WHEN TRUE THEN a` → `a` | `CASE WHEN TRUE THEN a ELSE b` → `a`; later TRUE becomes ELSE so earlier WHENs still run |
 | case-same-branches | `CASE WHEN c THEN v ELSE v END` → `v` | **only** when every `c` is overflow-free (column/literal/compare/`IS NULL` with no checked arith). Dropping an overflowing `c` is unsound |
 | and-same / or-same | `x AND x` → `x` | left-to-right of the same cone |
+| cmp-literal-left | `const < x` → `x > const` (and the other five) | non-null INT32/INT64/BOOL literals never overflow; NULL propagation is symmetric. A NULL literal is not flipped (F-046). Two-literal comparisons are not flipped |
+| coalesce-same | `COALESCE(x, x)` → `x` | column / leaf / overflow-free / same IR node. Non-NULL `x` → `x`; NULL `x` → NULL. Overflow of `x` is still evaluated |
 | optimize() | dead branch, const-fold, boolean, IS NULL of non-null | already Milestone 1 |
 | 5-op helpers | split cones behind `unfoldable pub` | avoids the ~10-op SMT cliff; same IR tree |
 | codegen CSE | `let` for overflow-free repeated nodes | overflowing CSE is **not** applied (would move traps) |
@@ -121,9 +123,23 @@ catalog. They are negative controls or explicit omissions.
 `COALESCE(a, b, …)` (SQL) and `a if a is not None else b` (Python) lower
 to the same IR: `CASE WHEN a IS NOT NULL THEN a ELSE b END`. `b` is **not**
 evaluated when `a` is non-NULL, so an overflowing fallback is skipped.
-The result is nullable only when every argument is nullable. Optional
-Python parameters are allowed solely for this identity-check / COALESCE
-pattern; `Optional[T] ==` and `Optional[T] +` are still F-097.
+The result is nullable only when every argument is nullable.
+
+`NULLIF(a, b)` (SQL) and `None if a == b else a` (Python) lower to
+`CASE WHEN a = b THEN NULL ELSE a END`. 3VL: if `a` is NULL, `a = b` is
+NULL (not TRUE) so ELSE returns `a` (NULL); if `a = b` is TRUE the result
+is NULL; otherwise `a`. Overflow of `a` is evaluated in the comparison
+first (F-046), so ELSE `a` does not change overflow. Optional Python
+parameters are allowed for COALESCE / NULLIF / `is not None`;
+`Optional[T] +` is still F-097, and Optional equality is allowed only in
+the NULLIF pattern.
+
+Spark `Coalesce` is frozen and interpreted in `rattle_spark/catalyst.py`
+(ANSI first-non-NULL, short-circuit overflow of later args, result
+nullable iff every argument is nullable) so
+`execute_sql("SELECT COALESCE(a, b) FROM base")` routes through Rattle
+instead of falling back. Extraction still lowers Coalesce to the CASE IR
+above; the checker compares snapshot Coalesce eval to that IR.
 
 `x AND FALSE → FALSE` is **not** a NULL bug: `NULL AND FALSE` is FALSE in
 SQL 3VL. It is unsound because `x` is evaluated first and ANSI overflow of
@@ -152,6 +168,9 @@ short-circuits). See `docs/semantics.md`.
 | `COALESCE(a, b) → a` | drops the fallback when `a` is NULL | `a=NULL` |
 | eager COALESCE fallback | evaluates overflowing `b` even when `a` is non-NULL | `a=5, b=INT32_MAX` |
 | flip COALESCE `IS NOT NULL` | NULL primary returns NULL instead of `b` | `a=NULL` |
+| `CASE WHEN nullable_cond THEN TRUE ELSE FALSE END → cond` | NULL cond yields FALSE, not NULL | `a=NULL` |
+| `NULLIF(a, b) → NULLIF(b, a)` | not symmetric when `a` is NULL | `a=NULL, b=7` |
+| `NULLIF(a, b) → a` | drops equal-to-sentinel → NULL | `a=b=5` |
 | mutated `h_eN` body | helper no longer matches orig spec | `rattle theorem` fails |
 
 ## Workloads
@@ -166,11 +185,14 @@ clamp), and `clamped_kpi` (bounded KPI, nested CASE, dead FALSE branch) are
 15–25+ op analytics cones. `fee_schedule` and `credit_limit` exercise `*1`,
 `-0`, and same-branch CASE on overflow-free predicates. `coalesce_fallback`
 and `commission_tier` exercise `COALESCE` / `is not None`, constant-CASE,
-`AND TRUE` / `OR FALSE`, and double-NOT. Catalog: 18 named workloads /
-14 cross-language pairs / 32 `name.python`+`name.sql` refs.
+`AND TRUE` / `OR FALSE`, and double-NOT. `nullif_sentinel` and
+`net_margin_guard` exercise `NULLIF` / `None if a == b else a`,
+literal-on-left comparisons (`10 < qty`), idempotent `COALESCE(x, x)`,
+and COALESCE + arithmetic/CASE. Catalog: 20 named workloads /
+16 cross-language pairs / 36 `name.python`+`name.sql` refs.
 `sql_null_pred` / `sql_pricing_null` cover SQL
-3VL; Python still refuses `nullable=True` and Optional equality/arith
-(F-097), but allows `Optional[T]` parameters for COALESCE.
+3VL; Python still refuses `nullable=True` and Optional arithmetic
+(F-097), but allows `Optional[T]` parameters for COALESCE / NULLIF.
 
 Cross-language: a Python function and a SQL expression lower to IR that
 matches after `semantic_canonical` (ANSI≡CHECKED). Their decompositions
@@ -216,7 +238,15 @@ on 100k/1M deterministic in-range rows with bit-for-bit `.rso1` parity.
 The columnar NumPy worker path (`encode_input_numpy` → FIFO →
 `decode_output_numpy`) is timed as `columnar_encode_s` / `columnar_ipc_s` /
 `columnar_decode_s` / `columnar_total_s` and checked 100% SHA-256 against
-the reference, including NULLs. It also microbenches `decode_output`
+the reference, including NULLs. `columnar_total` (encode + ipc + decode)
+is end-to-end for callers already holding columnar NumPy/Arrow arrays, not
+Python row lists; `rows_to_numpy_s` records that conversion separately.
+A vectorized NumPy IR baseline (`numpy_vectorized_s`) evaluates the same
+project on columnar arrays with exact ANSI checked-overflow and 3-valued
+NULL semantics and is verified 100% bit-exact SHA-256 against
+`eval_project`. It is an apples-to-apples columnar-vs-columnar comparison
+alongside CPython row-loop, one-shot PIE, row-list worker, and columnar
+verified-PIE worker — not a verdict. It also microbenches `decode_output`
 (Python list) and `decode_output_numpy` (read-only columnar NumPy views).
 It never claims a verdict when `RATTLE_BIN` is unset, and never reports
 unproved `.so` timings.
@@ -229,7 +259,12 @@ installed (`array.array` / `memoryview` otherwise). `decode_output` still
 returns a Python `list` (bit-identical to the row loop). `decode_output_numpy`
 / `encode_input_numpy` are the zero-copy columnar APIs for Arrow/NumPy
 callers. BOOL encoding compares `!= 0` **before** a `uint8` cast so wide
-ints such as `256` encode as `True`. Truncated `RSO1`/`RSK1` payloads and
+ints such as `256` encode as `True`. Floating-point arrays raise
+`TypeError` instead of truncating `1.5 → 1`. Out-of-range integers raise
+`OverflowError` instead of wrapping via `astype`. `None` in an object BOOL
+array without a `nulls` mask raises `TypeError` instead of encoding as
+`False`. Mixed `nulls=[mask, None, None]` treats a `None` entry as
+all-non-null for that column. Truncated `RSO1`/`RSK1` payloads and
 unknown type codes raise `ValueError` on both the NumPy path and the
 pure-Python fallback (matching `validate_rso1_reply`). Arrays returned by
 `decode_output_numpy` are marked read-only; a `memoryview(bytearray)` still

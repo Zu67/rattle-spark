@@ -20,8 +20,9 @@ F097_REASON = (
     "nullable columns propagate SQL NULL (`NULL == NULL` is NULL, "
     "`NULL + 1` is NULL). `nullable=True`, Optional returns, and "
     "equality/arithmetic on Optional values are not a Python/JS/C model. "
-    "`a if a is not None else b` (and SQL COALESCE) is the allowed "
-    "identity-check lowering. Use the SQL frontend for 3VL."
+    "`a if a is not None else b` (SQL COALESCE) and `None if a == b else a` "
+    "(SQL NULLIF) are the allowed identity-check lowerings. Use the SQL "
+    "frontend for 3VL."
 )
 
 
@@ -75,7 +76,8 @@ PYTHON_SEMANTICS = LanguageSemantics(
         "Optional returns, nullable=True, and equality/arithmetic on "
         "Optional values are rejected (F-097): CPython `None == None` is "
         "True and `None + 1` raises TypeError, which is not SQL 3VL. "
-        "`a if a is not None else b` lowers to COALESCE (IS NOT NULL CASE)."
+        "`a if a is not None else b` lowers to COALESCE (IS NOT NULL CASE). "
+        "`None if a == b else a` lowers to NULLIF (`CASE WHEN a = b THEN NULL ELSE a`)."
     ),
 )
 

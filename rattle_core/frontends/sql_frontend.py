@@ -25,6 +25,7 @@ from rattle_core.frontends.ir_build import (
     land,
     lnot,
     lor,
+    nullif,
     project,
     select,
 )
@@ -358,7 +359,8 @@ class _SQLParser:
         return acc
 
     def _call(self, name: str) -> Expr:
-        if name.upper() != "COALESCE":
+        fname = name.upper()
+        if fname not in {"COALESCE", "NULLIF"}:
             raise self._err("call", f"unsupported function {name}")
         self._eat_op("(")
         args: list[Expr] = [self._or()]
@@ -366,6 +368,13 @@ class _SQLParser:
             self._bump()
             args.append(self._or())
         self._eat_op(")")
+        if fname == "NULLIF":
+            if len(args) != 2:
+                raise self._err("nullif", "NULLIF needs exactly two arguments")
+            try:
+                return nullif(args[0], args[1])
+            except TypeError as exc:
+                raise SemanticsError(LANG, "nullif", str(exc)) from exc
         if len(args) < 2:
             raise self._err("coalesce", "COALESCE needs at least two arguments")
         try:
