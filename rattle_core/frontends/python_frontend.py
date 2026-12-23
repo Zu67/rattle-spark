@@ -6,10 +6,13 @@ configured i32/i64 width with CHECKED overflow (trap, never wrap).
 Supported:
   typed ``def`` with ``int``/``bool`` (and optional explicit ``i32``/``i64``
   annotations), ``if``/``else`` return blocks, ternary ``x if c else y``,
+  ``a if a is not None else b`` (COALESCE), ``is None`` / ``is not None``,
   pure local assignments, ``+ - *`` unary ``-``, comparisons, ``and``/``or``/``not``.
 
 Default width is i64. Overflow is always CHECKED. SQL LEGACY wrapping and
-SQL 3-valued NULL are refused.
+SQL 3-valued NULL are refused. ``Optional[T]`` parameters are allowed only
+as COALESCE / ``is not None`` inputs; equality and arithmetic on Optional
+values are still F-097.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from rattle_core.errors import SemanticsError, UnsupportedLanguageFeatureError
 from rattle_core.frontends.ir_build import (
     arith,
     bool_lit,
+    coalesce,
     column,
     compare,
     int_lit,
@@ -30,7 +34,7 @@ from rattle_core.frontends.ir_build import (
     project,
     select,
 )
-from rattle_core.ir import Expr, Project
+from rattle_core.ir import Expr, IsNotNull, IsNull, Project
 from rattle_core.semantics import PYTHON_SEMANTICS, FrontendResult, refuse_sql_three_valued_null
 from rattle_core.types import DataType, Field, OverflowMode, fits_int
 
@@ -61,8 +65,9 @@ def compile_python(
     This is not CPython's arbitrary-precision ``int``: ``width`` is ``i32``
     or ``i64`` and applies to every ``int`` annotation, and overflow traps.
     ``overflow`` must be ``CHECKED``; ``LEGACY``/``WRAPPING`` are rejected.
-    ``nullable=True``, ``Optional[T]``, and ``T | None`` are rejected (F-097):
-    they are not CPython ``None`` semantics and must not become SQL 3VL.
+    ``nullable=True`` and Optional *returns* are rejected (F-097). Optional
+    parameters are allowed when the body uses ``is None`` / ``is not None``
+    (COALESCE); equality and arithmetic on Optional values are still F-097.
     """
     if nullable:
         raise refuse_sql_three_valued_null(LANG, "nullable=True")
@@ -191,11 +196,9 @@ class _PythonLower:
                     arg.arg,
                 )
             dtype, null = self._ann_type(arg.annotation, arg.arg)
-            if null:
-                raise refuse_sql_three_valued_null(LANG, arg.arg)
-            field = Field(name=arg.arg, dtype=dtype, nullable=False)
+            field = Field(name=arg.arg, dtype=dtype, nullable=null)
             inputs.append(field)
-            self.env[arg.arg] = column(arg.arg, index, dtype, False)
+            self.env[arg.arg] = column(arg.arg, index, dtype, null)
             self.params.add(arg.arg)
         body_expr = self._compile_stmts(fn.body, dict(self.env), set(self.assigned))
         return body_expr, inputs, ret_dtype
@@ -316,12 +319,16 @@ class _PythonLower:
         if isinstance(node, ast.UnaryOp):
             if isinstance(node.op, ast.Not):
                 child = self._expr(node.operand, env)
+                if child.nullable:
+                    raise refuse_sql_three_valued_null(LANG, "not on Optional")
                 try:
                     return lnot(child)
                 except TypeError as exc:
                     raise SemanticsError(LANG, "not", str(exc)) from exc
             if isinstance(node.op, ast.USub):
                 child = self._expr(node.operand, env)
+                if child.nullable:
+                    raise refuse_sql_three_valued_null(LANG, "unary minus on Optional")
                 zero = int_lit(0, child.dtype)
                 return arith("sub", zero, child, self.overflow)
             if isinstance(node.op, ast.UAdd):
@@ -336,6 +343,13 @@ class _PythonLower:
         if isinstance(node, ast.Compare):
             return self._compare(node, env)
         if isinstance(node, ast.IfExp):
+            if _is_coalesce_ifexp(node):
+                primary = self._expr(node.body, env)
+                fallback = self._expr(node.orelse, env)
+                try:
+                    return coalesce(primary, fallback)
+                except TypeError as exc:
+                    raise SemanticsError(LANG, "coalesce", str(exc)) from exc
             cond = self._expr(node.test, env)
             if cond.dtype is not DataType.BOOL:
                 raise _unsup("truthy-int", node.test, "ternary condition must be boolean")
@@ -414,6 +428,8 @@ class _PythonLower:
             raise _unsup("matmul", node, "@ is unsupported")
         left = self._expr(node.left, env)
         right = self._expr(node.right, env)
+        if left.nullable or right.nullable:
+            raise refuse_sql_three_valued_null(LANG, "arithmetic on Optional")
         if isinstance(node.op, ast.Add):
             op = "add"
         elif isinstance(node.op, ast.Sub):
@@ -431,8 +447,12 @@ class _PythonLower:
         if not node.values:
             raise _unsup("boolop", node, "empty boolean operator")
         acc = self._expr(node.values[0], env)
+        if acc.nullable:
+            raise refuse_sql_three_valued_null(LANG, "and/or on Optional")
         for item in node.values[1:]:
             nxt = self._expr(item, env)
+            if nxt.nullable:
+                raise refuse_sql_three_valued_null(LANG, "and/or on Optional")
             try:
                 acc = land(acc, nxt) if isinstance(node.op, ast.And) else lor(acc, nxt)
             except TypeError as exc:
@@ -452,7 +472,13 @@ class _PythonLower:
             )
         op_node = node.ops[0]
         if isinstance(op_node, (ast.Is, ast.IsNot)):
-            raise _unsup("is", node, "is / is not are unsupported")
+            right = node.comparators[0]
+            if not (isinstance(right, ast.Constant) and right.value is None):
+                raise _unsup("is", node, "only `is None` / `is not None` are supported")
+            child = self._expr(node.left, env)
+            if isinstance(op_node, ast.Is):
+                return IsNull(dtype=DataType.BOOL, nullable=False, child=child)
+            return IsNotNull(dtype=DataType.BOOL, nullable=False, child=child)
         if isinstance(op_node, (ast.In, ast.NotIn)):
             raise _unsup("in", node, "in / not in are unsupported")
         op = _CMP.get(type(op_node))
@@ -460,10 +486,25 @@ class _PythonLower:
             raise _unsup(type(op_node).__name__, node, "unsupported comparison")
         left = self._expr(node.left, env)
         right = self._expr(node.comparators[0], env)
+        if left.nullable or right.nullable:
+            raise refuse_sql_three_valued_null(LANG, "equality/compare on Optional")
         try:
             return compare(op, left, right)
         except TypeError as exc:
             raise SemanticsError(LANG, "compare", str(exc)) from exc
+
+
+def _is_coalesce_ifexp(node: ast.IfExp) -> bool:
+    """True for ``a if a is not None else b`` (same primary on test and THEN)."""
+    test = node.test
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or len(test.comparators) != 1:
+        return False
+    if not isinstance(test.ops[0], ast.IsNot):
+        return False
+    right = test.comparators[0]
+    if not (isinstance(right, ast.Constant) and right.value is None):
+        return False
+    return ast.dump(test.left) == ast.dump(node.body)
 
 
 def _name_of(node: ast.AST) -> str:

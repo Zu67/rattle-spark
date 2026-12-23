@@ -18,6 +18,7 @@ from rattle_core.errors import SemanticsError, UnsupportedLanguageFeatureError
 from rattle_core.frontends.ir_build import (
     arith,
     bool_lit,
+    coalesce,
     column,
     compare,
     int_lit,
@@ -312,6 +313,8 @@ class _SQLParser:
         if tok.kind == "id":
             self._bump()
             key = tok.value
+            if self._peek().value == "(":
+                return self._call(key)
             if key in self.env:
                 return self.env[key]
             if key.lower() in self.env_l:
@@ -353,6 +356,22 @@ class _SQLParser:
         for cond, value in reversed(branches):
             acc = select(cond, value, acc)
         return acc
+
+    def _call(self, name: str) -> Expr:
+        if name.upper() != "COALESCE":
+            raise self._err("call", f"unsupported function {name}")
+        self._eat_op("(")
+        args: list[Expr] = [self._or()]
+        while self._peek().value == ",":
+            self._bump()
+            args.append(self._or())
+        self._eat_op(")")
+        if len(args) < 2:
+            raise self._err("coalesce", "COALESCE needs at least two arguments")
+        try:
+            return coalesce(*args)
+        except TypeError as exc:
+            raise SemanticsError(LANG, "coalesce", str(exc)) from exc
 
     def _cast(self) -> Expr:
         self._eat_id_kw("CAST")

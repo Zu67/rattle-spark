@@ -47,6 +47,16 @@ I32_CREDIT = (
     ("limit", "i32", False),
     ("flag", "i32", False),
 )
+I32_COALESCE = (
+    ("primary", "i32", True),
+    ("fallback", "i32", False),
+    ("extra", "i32", False),
+)
+I32_COMMISSION = (
+    ("amount", "i32", False),
+    ("tier", "i32", False),
+    ("vip", "i32", False),
+)
 
 
 @dataclass(frozen=True)
@@ -484,6 +494,88 @@ def credit_limit(balance: int, limit: int, flag: int) -> int:
     notes="Credit headroom with *1, -0, same-branch flag CASE, not-compare clamp.",
 )
 
+# COALESCE is a leaf CASE (IS NOT NULL of a column) so the helper spec cone
+# stays tiny. Arithmetic *1 / -0 / *2 sits outside that CASE.
+_CF_VALUE = "(COALESCE(primary, fallback))"
+_CF_BILLED = f"({_CF_VALUE} * 1)"
+_CF_BUMP = "(extra * 2)"
+_CF_ADJ = f"(({_CF_BILLED} + {_CF_BUMP}) - 0)"
+_CF_EXTRA = f"({_CF_ADJ} + {_CF_ADJ} + extra * 1 + 5)"
+
+COALESCE_FALLBACK = DecompWorkload(
+    name="coalesce_fallback",
+    kind="cross",
+    python=_py(
+        """
+from typing import Optional
+
+def coalesce_fallback(primary: Optional[int], fallback: int, extra: int) -> int:
+    value = primary if primary is not None else fallback
+    billed = value * 1
+    bump = extra * 2
+    adj = billed + bump - 0
+    extra_term = adj + adj + extra * 1 + 5
+    return extra_term - 0 + value * 1
+"""
+    ),
+    sql=f"(({_CF_EXTRA} - 0) + {_CF_VALUE} * 1)",
+    sql_schema=I32_COALESCE,
+    rows=(
+        (None, 4, 1),
+        (1, 4, 1),
+        (10, 2, 0),
+        (None, 0, 2),
+        (8, 8, 3),
+        (0, 5, 1),
+        (None, 7, 0),
+        (20, 1, 2),
+    ),
+    notes="COALESCE / is-not-None fallback with *1, -0, *2; 5-op helper cones.",
+)
+
+_CT_BILLED = "(CASE WHEN TRUE THEN amount ELSE amount END)"
+_CT_BASE = f"({_CT_BILLED} * 1)"
+_CT_BUMP = "(tier * 2)"
+_CT_ADJ = f"(({_CT_BASE} + {_CT_BUMP}) - 0)"
+_CT_LIVE = "((vip > 0) AND TRUE)"
+_CT_GATED = f"({_CT_LIVE} OR FALSE)"
+
+COMMISSION_TIER = DecompWorkload(
+    name="commission_tier",
+    kind="cross",
+    python=_py(
+        """
+def commission_tier(amount: int, tier: int, vip: int) -> int:
+    billed = amount if True else amount
+    base = billed * 1
+    bump = tier * 2
+    adj = base + bump - 0
+    live = (vip > 0) and True
+    gated = live or False
+    if not (not gated):
+        return adj + adj + vip * 1 + 5
+    else:
+        return adj - 0 + amount * 1
+"""
+    ),
+    sql=(
+        f"CASE WHEN NOT (NOT {_CT_GATED}) THEN {_CT_ADJ} + {_CT_ADJ} + vip * 1 + 5 "
+        f"ELSE {_CT_ADJ} - 0 + amount * 1 END"
+    ),
+    sql_schema=I32_COMMISSION,
+    rows=(
+        (1, 1, 0),
+        (10, 2, 1),
+        (40, 5, 0),
+        (40, 5, 1),
+        (60, 0, 1),
+        (0, 0, 0),
+        (8, 3, -1),
+        (20, 4, 1),
+    ),
+    notes="Commission pipeline with CASE TRUE, AND TRUE, OR FALSE, double-NOT, *1/-0.",
+)
+
 WORKLOADS: tuple[DecompWorkload, ...] = (
     ADD,
     CALCULATE,
@@ -501,6 +593,8 @@ WORKLOADS: tuple[DecompWorkload, ...] = (
     CLAMPED_KPI,
     FEE_SCHEDULE,
     CREDIT_LIMIT,
+    COALESCE_FALLBACK,
+    COMMISSION_TIER,
 )
 
 

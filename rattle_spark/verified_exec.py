@@ -16,7 +16,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, Sequence
 
 from rattle_spark.boundary import (
     ARTIFACT_SHARED_LIBRARY,
@@ -207,6 +207,11 @@ class WorkerTimes:
     def ipc_plus_encode_s(self) -> float:
         return self.encode_s + self.ipc_s + self.decode_s
 
+    @property
+    def total_s(self) -> float:
+        """``encode_s + ipc_s + decode_s`` (host encode + FIFO + host decode)."""
+        return self.encode_s + self.ipc_s + self.decode_s
+
 
 @dataclass
 class VerifiedWorker:
@@ -302,6 +307,60 @@ class VerifiedWorker:
             wall_s=t1 - t0,
             encode_s=encode_s,
             ipc_s=t1 - t0,  # F-110: decode_s is outside [t0, t1]
+            decode_s=decode_s,
+        )
+
+    def eval_batch(
+        self,
+        fields: Sequence[Any],
+        columns: Sequence[Any],
+    ) -> tuple[int, Any, list, WorkerTimes]:
+        """Row-list path: ``encode_input`` → FIFO ``run_batch`` → ``decode_output``.
+
+        Timing: ``encode_s`` is list encode, ``ipc_s`` is F-110 ``t1-t0``,
+        ``decode_s`` is list decode (validation stays inside ``run_batch``).
+        """
+        from rattle_core.codec import decode_output, encode_input
+
+        started = time.perf_counter()
+        payload = encode_input(fields, columns)
+        encode_s = time.perf_counter() - started
+        encoded, ipc_times = self.run_batch(payload)
+        started = time.perf_counter()
+        status, dtype, values = decode_output(encoded)
+        decode_s = time.perf_counter() - started
+        return status, dtype, list(values), WorkerTimes(
+            wall_s=ipc_times.wall_s,
+            encode_s=encode_s,
+            ipc_s=ipc_times.ipc_s,
+            decode_s=decode_s,
+        )
+
+    def eval_batch_numpy(
+        self,
+        fields: Sequence[Any],
+        columns: Sequence[Any],
+        nulls: Optional[Sequence[Any]] = None,
+    ) -> tuple[int, Any, Any, Any, WorkerTimes]:
+        """Columnar NumPy path: ``encode_input_numpy`` → FIFO → ``decode_output_numpy``.
+
+        Returns ``(status, dtype, values, nulls, times)`` where ``values`` /
+        ``nulls`` are 1-d NumPy arrays (read-only views) and ``times`` has
+        ``encode_s``, ``ipc_s``, ``decode_s``, ``total_s``.
+        """
+        from rattle_core.codec import decode_output_numpy, encode_input_numpy
+
+        started = time.perf_counter()
+        payload = encode_input_numpy(fields, columns, nulls)
+        encode_s = time.perf_counter() - started
+        encoded, ipc_times = self.run_batch(payload)
+        started = time.perf_counter()
+        status, dtype, values, null_mask = decode_output_numpy(encoded)
+        decode_s = time.perf_counter() - started
+        return status, dtype, values, null_mask, WorkerTimes(
+            wall_s=ipc_times.wall_s,
+            encode_s=encode_s,
+            ipc_s=ipc_times.ipc_s,
             decode_s=decode_s,
         )
 

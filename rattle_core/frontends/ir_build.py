@@ -9,6 +9,7 @@ from rattle_core.ir import (
     Column,
     Compare,
     Expr,
+    IsNotNull,
     Literal,
     Not,
     Or,
@@ -97,6 +98,32 @@ def select(cond: Expr, then: Expr, otherwise: Expr) -> CaseWhen:
         branches=((cond, then),),
         otherwise=otherwise,
     )
+
+
+def coalesce(*args: Expr) -> CaseWhen:
+    """``COALESCE(a, b, ...)`` → nested ``CASE WHEN a IS NOT NULL THEN a ELSE …``.
+
+    ``b`` is **not** evaluated when ``a`` is non-NULL (ANSI CASE short-circuit),
+    so an overflowing fallback is skipped whenever the primary is present.
+    The result is nullable only when every argument is nullable.
+    """
+    if len(args) < 2:
+        raise TypeError("COALESCE needs at least two arguments")
+    dtype = args[0].dtype
+    for arg in args:
+        if arg.dtype is not dtype:
+            raise TypeError(f"COALESCE dtype mismatch {dtype} vs {arg.dtype}")
+    acc = args[-1]
+    for primary in reversed(args[:-1]):
+        cond = IsNotNull(dtype=DataType.BOOL, nullable=False, child=primary)
+        acc = CaseWhen(
+            dtype=dtype,
+            nullable=primary.nullable and acc.nullable,
+            branches=((cond, primary),),
+            otherwise=acc,
+        )
+    assert isinstance(acc, CaseWhen)
+    return acc
 
 
 def project(

@@ -449,3 +449,14 @@ class F110WorkerTimesTests(unittest.TestCase):
         src = inspect.getsource(verified_exec.VerifiedWorker.run_batch)
         self.assertIn("ipc_s=t1 - t0", src)
         self.assertNotRegex(src, r"ipc_s=.*- decode_s")
+
+    def test_eval_batch_numpy_is_separate_from_run_batch(self):
+        import inspect
+        from rattle_spark import verified_exec
+
+        src = inspect.getsource(verified_exec.VerifiedWorker)
+        self.assertIn("def eval_batch_numpy", src)
+        self.assertIn("encode_input_numpy", src)
+        self.assertIn("decode_output_numpy", src)
+        self.assertIn("def eval_batch", src)
+        self.assertIn("total_s", inspect.getsource(verified_exec.WorkerTimes))
