@@ -313,12 +313,14 @@ class BoolNestedRwTests(unittest.TestCase):
         self.assertIn("rw (", tile)
         # BOOL CASE val closer rewrites `_bits` before applying the child
         # `n*_val`, so `test_bit take k` is not required to occur in the goal.
+        # The `_bits` lets already orient outer ≡ inner — do not `sym` them.
         self.assertRegex(tile, r"let hbits\d+_\d+ : tile_bit known\.\w+_bits\.result k ≡")
-        self.assertRegex(tile, r"rw \(sym hbits\d+_\d+")
         self.assertRegex(
             tile,
-            r"rw \(sym hbits\d+_\d+(?:, sym hbits\d+_\d+)*, bit_at_eq _ k, vtkhit\d+\)",
+            r"rw \(hbits\d+_\d+(?:, hbits\d+_\d+)*, bit_at_eq _ k, vtkhit\d+\)",
         )
+        self.assertNotRegex(tile, r"rw \(sym hbits")
+        self.assertNotRegex(tile, r"rw \(sym ebits")
 
     def test_nested_int_case_rw_has_no_leading_comma(self):
         tile = _tile(_simd_bundle(nested_int_case())[2])
@@ -383,6 +385,12 @@ class HypothesisScopeTests(unittest.TestCase):
             tile,
             r"rw \(known\.\w+_nl\.is\) \(taken_clears known\.\w+_miss\.result",
         )
+        self.assertIn("zero_lane k hk", tile)
+        self.assertNotIn("grind_qf only (hvalid, zero_lane)", tile)
+        # Prior WHEN spec-taken false before this WHEN's vtkhit, while the
+        # `{ident}_b{j}_taken` name still occurs.
+        self.assertRegex(tile, r"rw \([^)]*nv0_sk[^)]*vtkhit1")
+        self.assertNotRegex(tile, r"sym \(tile_lane_z _ k\)")
 
 
 class RvHitLiteralTests(unittest.TestCase):

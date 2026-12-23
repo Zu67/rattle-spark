@@ -3581,10 +3581,10 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             rv_let = ""
             extra_rw = ""
             if else_idx is None:
-                apply = "grind_qf only (hvalid, zero_lane)"
+                apply = "grind_qf only (hvalid, zero_lane k hk)"
             elif lit_close is not None:
                 rv_let = f"          {lit_close[0]}\n"
-                extra_rw = _csv("sym rv_hit", "sym (tile_lane_z _ k)")
+                extra_rw = _csv("sym rv_hit", _step_lane_z_rw(step))
                 apply = lit_close[1]
             elif else_leaf:
                 apply = f"n{else_idx}_val"
@@ -3595,7 +3595,8 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 bridge_block, bridge_rw = _nested_else_val_bridge(
                     step, else_idx, else_valid_term, else_true, args
                 )
-            bits_rw = _csv(*[f"sym {f}" for f in reversed(bits_eq)])
+            # `_bits` lets already orient outer ≡ inner; `sym` inverts that.
+            bits_rw = _csv(*reversed(bits_eq))
             use_sel = bool(sel_hyps)
             rw_list = _csv(
                 bits_rw,
@@ -3652,7 +3653,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         extra_rw = ""
         if lit_close is not None:
             rv_let = f"          {lit_close[0]}\n"
-            extra_rw = _csv("sym rv_hit", "sym (tile_lane_z _ k)")
+            extra_rw = _csv("sym rv_hit", _step_lane_z_rw(step))
             then_app = lit_close[1]
         elif _node_leaf(then_idx):
             then_app = f"n{then_idx}_val"
@@ -3673,16 +3674,21 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 f"hv_then{index}",
                 args,
             )
-        bits_rw = _csv(*[f"sym {f}" for f in reversed(bits_eq)])
+        # `_bits` lets already orient outer ≡ inner; `sym` inverts that.
+        bits_rw = _csv(*reversed(bits_eq))
         use_sel = bool(sel_hyps)
+        # Prior `{ident}_b{j}_taken ≡ false` before this WHEN's vtkhit, so
+        # those names still occur. After vtkhit + nested `eN_val` unfolds,
+        # the parent taken name is often gone and `nv{j}_sk` only matches
+        # the `false` endpoint inside the unfolded child.
         rw_list = _csv(
             bits_rw,
             sel_rws,
             "bit_at_eq _ k",
             t_fact if use_sel else "",
+            *skip_names,
             tk,
             off_hyps if use_sel else "",
-            *skip_names,
             then_bridge_rw,
             _nested_child_lane(then_idx),
             extra_rw,
@@ -3724,15 +3730,13 @@ def _nested_case(step: NodeStep) -> bool:
     )
 
 
-def _nested_child_lane(idx: int | str | None) -> str:
-    """A nested CASE child's `n*_val` concludes `tile_lane …`; the parent's
-    goal is stated with `lane_z …`, so rewrite with `tile_lane_z`.
+def _step_lane_z_rw(st: NodeStep | None) -> str:
+    """`sym (tile_lane_z <crate> k)` for an INT tile's vals crate.
 
-    Spell the child's vals crate — a wildcard `_` also matches input
-    `lane_z known.args.in_*.now k` inside the spec arguments.
+    A wildcard `_` also matches input `lane_z known.args.in_*.now k`
+    inside spec arguments once `tile_lane` unfolds.
     """
-    st = _step_by_idx(idx)
-    if st is None or not _nested_case(st) or st.tile.is_bool:
+    if st is None or st.tile.is_bool:
         return ""
     calls = list(getattr(generate_eval_tile8, "last_calls", []))
     _, _, out_news = _call_terms(calls)
@@ -3746,6 +3750,15 @@ def _nested_child_lane(idx: int | str | None) -> str:
     if crate:
         return f"sym (tile_lane_z {crate} k)"
     return "sym (tile_lane_z _ k)"
+
+
+def _nested_child_lane(idx: int | str | None) -> str:
+    """A nested CASE child's `n*_val` concludes `tile_lane …`; the parent's
+    goal is stated with `lane_z …`, so rewrite with `tile_lane_z`."""
+    st = _step_by_idx(idx)
+    if st is None or not _nested_case(st):
+        return ""
+    return _step_lane_z_rw(st)
 
 
 def _child_bits_term(idx: int | str | None) -> str | None:
