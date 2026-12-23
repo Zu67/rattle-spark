@@ -1573,12 +1573,62 @@ def _child_valid_app(
     return app
 
 
+def _literal_int_node(idx: int | str | None) -> bool:
+    """True when `n*_val` is `eN_val ≡ pos n` / `negsuc n` (INT literal)."""
+    st = _step_by_idx(idx)
+    return (
+        st is not None
+        and isinstance(st.expr, Literal)
+        and st.expr.dtype is not DataType.BOOL
+    )
+
+
+def _spec_val_rw(idx: int | str | None, hit: str) -> str:
+    """Rewrite a spec `eN_val` to the SIMD/literal form named by `hit`.
+
+    INT-literal `n*_val` is `eN_val ≡ pos n` / `negsuc n`, so `rw hit`
+    replaces the spec with the AnTT integer (the form `fits_i32` /
+    `fits_i64` / `lit8` expect). Every other `n*_val` is
+    `tile_lane … ≡ eN_val`, so `rw (sym hit)` replaces the spec with
+    `tile_lane`. Using `sym` on a literal looks for `pos n` / `negsuc`
+    in a goal that still has `eN_val`, which AnTT reports as a missing
+    rewrite endpoint.
+    """
+    if _literal_int_node(idx):
+        return hit
+    return f"sym {hit}"
+
+
+def _case_over_names(step: NodeStep) -> list[str]:
+    """Overflow predicates a CASE closer may `inl`/`inr` against."""
+    if not _ident_is_spec_case(step.ident, step.expr):
+        return []
+    spec_expr = _spec_expr_for(step.ident, step.expr)
+    n_when = len(spec_expr.branches) if isinstance(spec_expr, CaseWhen) else 0
+    names = [f"{step.ident}_b{j}_over" for j in range(n_when)]
+    names.append(f"{step.ident}_else_over")
+    names.append(f"{step.ident}_over")
+    spec_id = _helper_spec_id(step.ident, step.expr)
+    if spec_id != step.ident:
+        names.append(f"{spec_id}_over")
+    return names
+
+
+def _all_case_over_names(steps: list[NodeStep]) -> set[str]:
+    names: set[str] = set()
+    for step in steps:
+        names.update(_case_over_names(step))
+    return names
+
+
 def _case_int_lit_close(idx: int | str | None) -> tuple[str, str] | None:
     """(`rv_hit` let, closer) for an INT CASE branch that is a literal.
 
     Leaf `n*_val` is `spec_val ≡ pos n` / `negsuc n`. The CASE goal is
-    `tile_lane ≡ spec_val`, so rewrite with `sym rv_hit` using the same
-    `antt_int` term as the spec — never `pos 5` against `negsuc 4`.
+    `tile_lane ≡ spec_val` (or `lane_z` after `v_select`). Rewrite with
+    `rv_hit` so the spec becomes the same `antt_int` term `lit8` proves
+    — never `pos 5` against `negsuc 4`, and never `sym rv_hit` which
+    looks for the literal in a goal that still has `eN_val`.
     """
     st = _step_by_idx(idx)
     if st is None or not isinstance(st.expr, Literal) or st.expr.dtype is DataType.BOOL:
@@ -2311,6 +2361,8 @@ def _gated_right_ovf_tactic(
                 f"raw_miss, h{raw_hid}.2 k hk, bit_at_eq _ k, "
                 f"tile_lane, lane_z{_lit8_csv(step)}, {r_valid}, hv_op, nright, live_on, {live_is}{av_part}"
             )
+        lv_rw = _spec_val_rw(lidx, "lv")
+        rv_rw = _spec_val_rw(ridx, "rv")
         deny_op = (
             f"let hv_op : test_bit {right_valid} k ≡ true =\n"
             f"                          grind_qf only ({r_valid}, op.0) in\n"
@@ -2318,7 +2370,7 @@ def _gated_right_ovf_tactic(
             f"                        {deny_rv}"
             f"{av_on_lets}"
             f"                        let yes : fits_i{bits} {sum_tm} ≡ true =\n"
-            f"                          rw (sym rv) (rw (sym lv) (\n"
+            f"                          rw ({rv_rw}) (rw ({lv_rw}) (\n"
             f"                            grind only ({yes_hyps}))) in\n"
             f"                        absurd (op.1 (fits{bits}_of_true {sum_tm} yes))"
         )
@@ -2367,7 +2419,7 @@ def _gated_right_ovf_tactic(
             f"                  let lv_hit = {l_val} in\n"
             f"                  let rv_hit = {r_val} in\n"
             f"                                    let nfi : fits_i{bits} {sum_tm} ≡ false =\n"
-                    f"                    rw (sym rv_hit) (rw (sym lv_hit) (\n"
+                    f"                    rw ({_spec_val_rw(ridx, 'rv_hit')}) (rw ({_spec_val_rw(lidx, 'lv_hit')}) (\n"
                     f"                      grind only (raw_hit, h{raw_hid}.2 k hk, bit_at_eq _ k, "
                     f"tile_lane, lane_z{_lit8_csv(step)}, {r_valid}, hv_r, nright, live_on, {live_is}{av_part}))) in\n"
             f"                  let nfits : ¬ Fits {bits} {sum_tm} =\n"
@@ -2496,10 +2548,10 @@ def _logic_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         f"          inl hskip ↦\n"
         f"            let hvL : test_bit {left_valid} k ≡ true =\n"
         f"              grind_qf only ({l_valid}, hskip) in\n"
-        f"            let hbL : test_bit {left_bits} k ≡ {skip_bit} =\n"
-        f"              grind_qf only ({l_val}, hskip, hvL) in\n"
+        f"            let hbL : tile_bit {left_bits} k ≡ {skip_bit} =\n"
+        f"              grind_qf only ({l_val}, hskip, hvL, tile_bit_eq _ k) in\n"
         f"            unfold {step.ident}_val in\n"
-        f"            rw (sym (bit_at_eq _ k)) (grind_qf only (h{hid}.2 k hk, hskip, hbL, {k_val}, bit_at_eq _ k))\n"
+        f"            rw (sym (bit_at_eq _ k)) (grind_qf only (h{hid}.2 k hk, hskip, hbL, {k_val}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"        | inr nskip ↦\n"
         f"            let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
         f"              λ h. nover (inr (nskip, h)) in\n"
@@ -2514,7 +2566,7 @@ def _logic_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         f"                    unfold {step.ident}_val in\n"
         f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
         f"                      h{hid}.2 k hk, h{hid}.3 k hk, nskip, hlnull, hrnull,\n"
-        f"                      hvalid, nvL, nvR, {k_val}, {k_valid}, bit_at_eq _ k))\n"
+        f"                      hvalid, nvL, nvR, {k_val}, {k_valid}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"                | inr hrv ↦\n"
         f"                    let hvR : test_bit {right_valid} k ≡ true =\n"
         f"                      grind_qf only ({r_valid}, hrv) in\n"
@@ -2522,7 +2574,7 @@ def _logic_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         f"                    unfold {step.ident}_val in\n"
         f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
         f"                      h{hid}.2 k hk, h{hid}.3 k hk, nskip, hlnull, hrv,\n"
-        f"                      hvalid, nvL, hvR, rb, {k_val}, {k_valid}, bit_at_eq _ k))\n"
+        f"                      hvalid, nvL, hvR, rb, {k_val}, {k_valid}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"                ]\n"
         f"            | inr hlv ↦\n"
         f"                let hvL : test_bit {left_valid} k ≡ true =\n"
@@ -2537,7 +2589,7 @@ def _logic_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         f"                    unfold {step.ident}_val in\n"
         f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
         f"                      h{hid}.2 k hk, h{hid}.3 k hk, nskip, hlv, hlbit, hrnull,\n"
-        f"                      hvalid, lb, hvL, nvR, {k_val}, {k_valid}, bit_at_eq _ k))\n"
+        f"                      hvalid, lb, hvL, nvR, {k_val}, {k_valid}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"                | inr hrv ↦\n"
         f"                    let hvR : test_bit {right_valid} k ≡ true =\n"
         f"                      grind_qf only ({r_valid}, hrv) in\n"
@@ -2545,7 +2597,7 @@ def _logic_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         f"                    unfold {step.ident}_val in\n"
         f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
         f"                      h{hid}.2 k hk, nskip, hlv, hlbit, hrv, lb, rb, hvL, hvR,\n"
-        f"                      {k_val}, bit_at_eq _ k))\n"
+        f"                      {k_val}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"                ]\n"
         f"            ]\n"
         f"        ]"
@@ -2584,11 +2636,11 @@ def _logic_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
         f"          inl hskip ↦\n"
         f"            let hvL : test_bit {left_valid} k ≡ true =\n"
         f"              grind_qf only ({l_valid}, hskip) in\n"
-        f"            let hbL : test_bit {left_bits} k ≡ {skip_bit} =\n"
-        f"              grind_qf only ({l_val}, hskip, hvL) in\n"
+        f"            let hbL : tile_bit {left_bits} k ≡ {skip_bit} =\n"
+        f"              grind_qf only ({l_val}, hskip, hvL, tile_bit_eq _ k) in\n"
         f"            unfold {step.ident}_null in\n"
         f"            rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
-        f"              h{hid}.3 k hk, hskip, hvL, hbL, {k_valid}, bit_at_eq _ k))\n"
+        f"              h{hid}.3 k hk, hskip, hvL, hbL, {k_valid}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"        | inr nskip ↦\n"
         f"            let nright : ¬ ({step.child_idents[1]}_over {args}) =\n"
         f"              λ h. nover (inr (nskip, h)) in\n"
@@ -2603,7 +2655,7 @@ def _logic_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
         f"                    unfold {step.ident}_null in\n"
         f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
         f"                      h{hid}.3 k hk, nskip, hlnull, hrnull, nvL, nvR,\n"
-        f"                      {k_valid}, bit_at_eq _ k))\n"
+        f"                      {k_valid}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"                | inr hrv ↦\n"
         f"                    let hvR : test_bit {right_valid} k ≡ true =\n"
         f"                      grind_qf only ({r_valid}, hrv) in\n"
@@ -2611,7 +2663,7 @@ def _logic_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
         f"                    unfold {step.ident}_null in\n"
         f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
         f"                      h{hid}.3 k hk, nskip, hlnull, hrv, nvL, hvR, rb,\n"
-        f"                      {k_valid}, bit_at_eq _ k))\n"
+        f"                      {k_valid}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"                ]\n"
         f"            | inr hlv ↦\n"
         f"                let hvL : test_bit {left_valid} k ≡ true =\n"
@@ -2626,7 +2678,7 @@ def _logic_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
         f"                    unfold {step.ident}_null in\n"
         f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
         f"                      h{hid}.3 k hk, nskip, hlv, hlbit, hrnull,\n"
-        f"                      hvL, lb, nvR, {k_valid}, bit_at_eq _ k))\n"
+        f"                      hvL, lb, nvR, {k_valid}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"                | inr hrv ↦\n"
         f"                    let hvR : test_bit {right_valid} k ≡ true =\n"
         f"                      grind_qf only ({r_valid}, hrv) in\n"
@@ -2634,7 +2686,7 @@ def _logic_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str
         f"                    unfold {step.ident}_null in\n"
         f"                    rw (sym (bit_at_eq _ k)) (grind_qf only (\n"
         f"                      h{hid}.3 k hk, nskip, hlv, hlbit, hrv, hvL, hvR,\n"
-        f"                      lb, rb, {k_valid}, bit_at_eq _ k))\n"
+        f"                      lb, rb, {k_valid}, tile_bit_eq _ k, bit_at_eq _ k))\n"
         f"                ]\n"
         f"            ]\n"
         f"        ]"
@@ -3068,7 +3120,9 @@ def _case_ovf_tactic(
 ) -> str:
     """Case-split on each WHEN take-bit; rewrite overflow bits; intro coproducts."""
     takes = [name for name in step.lets if name.endswith("_take")]
-    unfold_ovf = _unfold_local(_kind_posts(step, calls, "ovf") + ["bit_at"])
+    unfold_ovf = _unfold_local(
+        _kind_posts(step, calls, "ovf") + ["bit_at"] + _case_over_names(step)
+    )
     n_when = len(takes)
     then_idxs = [
         _node_idx(step.child_idents[2 * i + 1])
@@ -4331,7 +4385,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 apply = "grind_qf only (hvalid, zero_lane k hk)"
             elif lit_close is not None:
                 rv_let = f"          {lit_close[0]}\n"
-                extra_rw = _csv("sym rv_hit", "sym (tile_lane_z _ k)")
+                extra_rw = "rv_hit"
                 apply = lit_close[1]
             elif else_leaf:
                 apply = f"n{else_idx}_val"
@@ -4345,15 +4399,14 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             # `_bits` lets already orient outer ≡ inner; `sym` inverts that.
             bits_rw = _csv(*reversed(bits_eq))
             use_sel = bool(sel_hyps)
-            else_lane = (
-                _step_lane_z_rw(_step_by_idx(else_idx))
-                if all_ones
-                else _nested_child_lane(else_idx)
-            )
+            else_lane = _child_lane_rw(else_idx)
+            # `bit_at_eq` rewrites `bit_at` from `v_select_post`. BOOL CASE
+            # has no select; the goal is already `tile_bit` / `test_bit`.
+            bit_bridge = "bit_at_eq _ k" if use_sel else ""
             rw_list = _csv(
                 bits_rw,
                 sel_rws,
-                "bit_at_eq _ k",
+                bit_bridge,
                 else_true if use_sel else "",
                 *skip_names,
                 ones_rw,
@@ -4406,11 +4459,10 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         extra_rw = ""
         if lit_close is not None:
             rv_let = f"          {lit_close[0]}\n"
-            # After `sym rv_hit`, v_select has already replaced the CASE
-            # vals crate with the literal list. Spelling that crate in
-            # `tile_lane_z` looks for a term that no longer occurs; `_`
-            # unifies with the remaining `lane_z` / `get_or` of the list.
-            extra_rw = _csv("sym rv_hit", "sym (tile_lane_z _ k)")
+            # After `v_select`, the CASE crate is the literal list and the
+            # goal still has `eN_val`. `rv_hit` (`eN_val ≡ pos/negsuc`)
+            # replaces the spec; `sym rv_hit` would look for the literal.
+            extra_rw = "rv_hit"
             then_app = lit_close[1]
         elif _node_leaf(then_idx):
             then_app = f"n{then_idx}_val"
@@ -4438,15 +4490,12 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         # those names still occur. After vtkhit + nested `eN_val` unfolds,
         # the parent taken name is often gone and `nv{j}_sk` only matches
         # the `false` endpoint inside the unfolded child.
-        then_lane = (
-            _step_lane_z_rw(_step_by_idx(then_idx))
-            if all_ones
-            else _nested_child_lane(then_idx)
-        )
+        then_lane = _child_lane_rw(then_idx)
+        bit_bridge = "bit_at_eq _ k" if use_sel else ""
         rw_list = _csv(
             bits_rw,
             sel_rws,
-            "bit_at_eq _ k",
+            bit_bridge,
             t_fact if use_sel else "",
             *skip_names,
             tk,
@@ -4529,8 +4578,20 @@ def _step_lane_z_rw(st: NodeStep | None) -> str:
 def _nested_child_lane(idx: int | str | None) -> str:
     """A nested CASE child's `n*_val` concludes `tile_lane …`; the parent's
     goal is stated with `lane_z …`, so rewrite with `tile_lane_z`."""
+    return _child_lane_rw(idx)
+
+
+def _child_lane_rw(idx: int | str | None) -> str:
+    """Bridge `lane_z` (v_select / scalar posts) to `tile_lane` (`n*_val`).
+
+    Every non-literal INT `n*_val` concludes `tile_lane`. CASE / helper
+    goals after `v_select_post` are `lane_z`. Spell the child's crate so
+    a wildcard `_` cannot unify with input `lane_z known.args.in_*.now`.
+    Literal branches close with `lit8` (`lane_z`) and must not insert
+    this rewrite.
+    """
     st = _step_by_idx(idx)
-    if st is None or not _nested_case(st):
+    if st is None or st.tile.is_bool or _literal_int_node(idx):
         return ""
     return _step_lane_z_rw(st)
 
@@ -4563,7 +4624,7 @@ def _nested_else_val_bridge(
     nested CASE child) to the child's `eN_b0_val`, using the child's validity
     on this active ELSE lane: a valid lane is not null."""
     st = _step_by_idx(else_idx)
-    if st is None or not _nested_case(st):
+    if st is None or not _ident_is_spec_case(st.ident, st.expr):
         return "", ""
     cv = _as_crate_result(else_valid_term)
     cid = st.ident
@@ -4593,7 +4654,7 @@ def _nested_then_val_bridge(
     coincide.
     """
     st = _step_by_idx(then_idx)
-    if st is None or not _nested_case(st):
+    if st is None or not _ident_is_spec_case(st.ident, st.expr):
         return "", ""
     cv = _as_crate_result(then_valid_term)
     cid = st.ident
@@ -4822,33 +4883,25 @@ def generate_tile8_proof(
     # Use the spec node's shape, not the SIMD impl: a helper may be a CASE
     # whose spec ident is arith (`e3` vs `e3_b0`).
     root_spec_case = _ident_is_spec_case(root_ident, expr)
+    case_overs = _all_case_over_names(steps)
     unfold_root = (
         {f"{root_ident}_null", f"{root_ident}_val", f"{root_ident}_over"}
         if not root_spec_case
-        else {
-            f"{e.ident}_{suffix}_over"
-            for e in steps
-            if _ident_is_spec_case(e.ident, e.expr)
-            for suffix in (
-                *(
-                    f"b{j}"
-                    for j in range(
-                        len(_spec_expr_for(e.ident, e.expr).branches)  # type: ignore[union-attr]
-                    )
-                ),
-                "else",
-            )
-        }
-        | {
-            # A nested CASE node's own `eN_over` abbreviates `eN_b0_over`, which
-            # its `n N_ovf` witness uses; the parent's ELSE coproduct names
-            # `eN_over`, so open it where the two meet.
-            f"{e.ident}_{suffix}"
-            for e in steps
-            if _nested_case(e) and _ident_is_spec_case(e.ident, e.expr)
-            for suffix in ("null", "val", "over")
-        }
+        else set()
     )
+    # CASE overflow is `unfoldable` (a nested `⊎`). `inl`/`inr` in a
+    # branch closer typecheck only after `eN_b0_over` is opened, including
+    # when the CASE sits inside a non-CASE `eval_tile8_part_i` helper.
+    unfold_root = set(unfold_root) | case_overs
+    unfold_root = unfold_root | {
+        # A nested CASE node's own `eN_over` abbreviates `eN_b0_over`, which
+        # its `n N_ovf` witness uses; the parent's ELSE coproduct names
+        # `eN_over`, so open it where the two meet.
+        f"{e.ident}_{suffix}"
+        for e in steps
+        if _nested_case(e) and _ident_is_spec_case(e.ident, e.expr)
+        for suffix in ("null", "val", "over")
+    }
     if project.overflow.wraps:
         # LEGACY arith `_quiet_ovf_tactic` opens a child's `eN_over` locally and
         # the witness `o` may be a nested arith coproduct; open every node's
@@ -4862,11 +4915,9 @@ def generate_tile8_proof(
             | set(used_posts or ())
             | {
                 f"{fn_name}_post" if is_helper else "eval_tile8_post",
-                "tile_bit",
                 "tile_lane",
                 "lane_z",
                 "test_bit",
-                "bit_at",
                 "Fits",
                 "fits_i32",
                 "fits_i64",
@@ -5094,21 +5145,37 @@ def generate_tile8_proof(
         if valid_name
         else "255"
     )
+    val_out_let = ""
+    if expr.dtype is DataType.BOOL and bits_mask is not None:
+        spec_id = _helper_spec_id(root_ident, expr)
+        root_leaf = any(
+            _node_idx(step.ident) == root_idx
+            and isinstance(step.expr, (Column, Literal, CastNull))
+            for step in steps
+        )
+        veq_app = (
+            f"n{root_idx}_val"
+            if root_leaf
+            else f"n{root_idx}_val nover hvt"
+        )
+        # Wrap `_bits = node_bits & valid` is the post's `out_bits`. `n*_val`
+        # names the unmasked node crate (`v_kleene_or-sN_or.result.0` / CASE
+        # `_bits`). Bridge here so decomposed Kleene-OR helpers and the
+        # composing `eval_tile8` closer talk about the same crate.
+        val_out_let = (
+            f"    let n{root_idx}_val_out : "
+            f"(¬ ({spec_id}_over {args})) → "
+            f"(test_bit {valid_t} k ≡ true) → "
+            f"tile_bit known.{bits_mask}.result k ≡ ({spec_id}_val {args}) =\n"
+            f"      λ nover hvt.\n"
+            f"        let veq = {veq_app} in\n"
+            f"        rw (tile_bit_eq _ k, known.{bits_mask}.is, test_bit-bit_and _ _ k) "
+            f"(grind_qf only (veq, hvt, tile_bit_eq _ k)) in\n"
+        )
     if is_helper:
         if expr.dtype is DataType.BOOL and bits_mask is not None:
-            spec_id = _helper_spec_id(root_ident, expr)
-            masked_val = (
-                f"    let n{root_idx}_val_out : "
-                f"(¬ ({spec_id}_over {args})) → "
-                f"(test_bit {valid_t} k ≡ true) → "
-                f"tile_bit known.{bits_mask}.result k ≡ ({spec_id}_val {args}) =\n"
-                f"      λ nover hvt.\n"
-                f"        let veq = n{root_idx}_val nover hvt in\n"
-                f"        rw (known.{bits_mask}.is, test_bit-bit_and _ _ k) "
-                f"(grind_qf only (veq, hvt)) in"
-            )
             body = f"""{h_block}  λ k hk.
-{node_block}{masked_val}
+{node_block}{val_out_let}
     ({root_facts[0]}, n{root_idx}_val_out, {root_facts[2]})"""
         else:
             body = f"""{h_block}  λ k hk.
@@ -5138,13 +5205,13 @@ def generate_tile8_proof(
                 f"          rw (e0_null_b0 {args}) hv_b0 in\n"
             )
             hvt_lets = (
-                f"            let veq = n0_val n_b0 hvt in\n"
+                f"            let veq = n0_val_out n_b0 hvt in\n"
                 f"            let notnull : e0_b0_null {args} ≡ false =\n"
                 f"              grind_qf only (hvt, hv_b0) in\n"
                 f"            let val_eq : e0_val {args} ≡ e0_b0_val {args} =\n"
                 f"              rw (e0_val_b0 {args}, notnull) refl in\n"
                 f"            let masked : tile_bit known.{bits_mask}.result k ≡ (e0_val {args}) =\n"
-                f"              rw (known.{bits_mask}.is, test_bit-bit_and _ _ k, val_eq) (grind_qf only (veq, hvt)) in\n"
+                f"              rw (val_eq) veq in\n"
             )
         else:
             nover_lets = (
@@ -5156,9 +5223,7 @@ def generate_tile8_proof(
                 f"        let hv = n0_valid nover in\n"
             )
             hvt_lets = (
-                f"            let veq = n0_val nover hvt in\n"
-                f"            let masked : tile_bit known.{bits_mask}.result k ≡ (e0_val {args}) =\n"
-                f"              rw (known.{bits_mask}.is, test_bit-bit_and _ _ k) (grind_qf only (veq, hvt)) in\n"
+                f"            let masked = n0_val_out nover hvt in\n"
             )
         bool_miss = (
             f"elim n0_ovf [\n"
@@ -5175,13 +5240,14 @@ def generate_tile8_proof(
             f"            let z : (e0_val {args}) ≡ false =\n"
             f"              e0_val_of_null {args} hn in\n"
             f"            let masked_off : tile_bit known.{bits_mask}.result k ≡ false =\n"
-            f"              rw (known.{bits_mask}.is, test_bit-bit_and _ _ k) (grind_qf only (hvf)) in\n"
+            f"              rw (tile_bit_eq _ k, known.{bits_mask}.is, test_bit-bit_and _ _ k) "
+            f"(grind_qf only (hvf, tile_bit_eq _ k)) in\n"
             f"            (miss, nover, hv, grind_qf only (masked_off, z))\n"
             f"        ]\n"
             f"      ]"
         )
         body = f"""{h_block}  λ k hk.
-{node_block}    let ovf_bit : (test_bit {ovf_term} k ≡ true) ⊎ (test_bit {ovf_term} k ≡ false) =
+{node_block}{val_out_let}    let ovf_bit : (test_bit {ovf_term} k ≡ true) ⊎ (test_bit {ovf_term} k ≡ false) =
       bool_dec (test_bit {ovf_term} k) in
     elim ovf_bit [
       inl hit ↦ inl ({close_unfold}grind only (hit, {close_hyps}))
@@ -5264,6 +5330,10 @@ bit_at_eq m k = refl
 tile_lane_z : (xs : List ℤ) (k : ℕ) → tile_lane xs k ≡ lane_z xs k
 unfolding tile_lane lane_z
 tile_lane_z xs k = refl
+
+tile_bit_eq : (m k : ℕ) → tile_bit m k ≡ test_bit m k
+unfolding tile_bit
+tile_bit_eq m k = refl
 
 taken_clears : (x k : ℕ) → k < 8 → test_bit x k ≡ true → test_bit (255 - x) k ≡ false
 taken_clears x k hk hx =

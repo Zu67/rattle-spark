@@ -317,7 +317,11 @@ class BoolNestedRwTests(unittest.TestCase):
         self.assertRegex(tile, r"let hbits\d+_\d+ : tile_bit known\.\w+_bits\.result k ≡")
         self.assertRegex(
             tile,
-            r"rw \(hbits\d+_\d+(?:, hbits\d+_\d+)*, bit_at_eq _ k, vtkhit\d+\)",
+            r"rw \(hbits\d+_\d+(?:, hbits\d+_\d+)*, vtkhit\d+\)",
+        )
+        self.assertNotRegex(
+            tile,
+            r"rw \(hbits\d+_\d+(?:, hbits\d+_\d+)*, bit_at_eq _ k",
         )
         self.assertNotRegex(tile, r"rw \(sym hbits")
         self.assertNotRegex(tile, r"rw \(sym ebits")
@@ -326,7 +330,7 @@ class BoolNestedRwTests(unittest.TestCase):
         self.assertRegex(tile, r"let n_b0 : ¬ \(e0_b0_over ")
         self.assertRegex(tile, r"n_b0 \(e0_b0_of_over ")
         self.assertIn("n0_valid n_b0", tile)
-        self.assertIn("n0_val n_b0", tile)
+        self.assertIn("n0_val_out n_b0", tile)
         self.assertRegex(
             tile,
             r"let hv : test_bit known\.\w+\.result k ≡ cond \(e0_null ",
@@ -345,8 +349,9 @@ class BoolNestedRwTests(unittest.TestCase):
         self.assertNotIn("rw (,", tile)
         # Nested CASE then-arm: `eN_val ≡ eN_b0_val` and a crate-specific
         # `tile_lane_z` (a wildcard `_` also matches input `lane_z`).
-        # Leaf `lit8` closers use `_` after `sym rv_hit`: the CASE crate is
-        # already the literal list.
+        # Leaf `lit8` closers rewrite with `rv_hit` (`eN_val ≡ pos/negsuc`);
+        # `sym rv_hit` would look for the literal in a goal that still has
+        # the spec name.
         self.assertRegex(
             tile,
             r"let n\d+_val_eq : e\d+_val .* ≡ e\d+_b0_val ",
@@ -355,10 +360,8 @@ class BoolNestedRwTests(unittest.TestCase):
             tile,
             r"n\d+_val_eq, sym \(tile_lane_z known\.borrow-v_select_i32-\d+\.new k\)",
         )
-        self.assertRegex(
-            tile,
-            r"sym rv_hit, sym \(tile_lane_z _ k\)",
-        )
+        self.assertRegex(tile, r"(?<!sym )rv_hit")
+        self.assertNotRegex(tile, r"sym rv_hit")
 
 
 class HypothesisScopeTests(unittest.TestCase):
@@ -417,16 +420,14 @@ class HypothesisScopeTests(unittest.TestCase):
             r"rw \(hcv\d+_\d+(?:, hcv\d+_\d+)*, nv0_sk, vtkhit1\)",
         )
         self.assertNotRegex(tile, r"rw \([^)]*vtkhit1, nv0_sk\)")
-        # Nested-child closer spells the child's crate; leaf `lit8` uses `_`
-        # after `sym rv_hit` once that crate is the literal list.
+        # Nested-child closer spells the child's crate; leaf `lit8` rewrites
+        # with `rv_hit` so the spec becomes the AnTT integer `lit8` proves.
         self.assertRegex(
             tile,
             r"n\d+_val_eq, sym \(tile_lane_z known\.borrow-v_select_i32-\d+\.new k\)",
         )
-        self.assertRegex(
-            tile,
-            r"sym rv_hit, sym \(tile_lane_z _ k\)",
-        )
+        self.assertRegex(tile, r"(?<!sym )rv_hit")
+        self.assertNotRegex(tile, r"sym rv_hit")
 
 
 class RvHitLiteralTests(unittest.TestCase):
@@ -438,7 +439,7 @@ class RvHitLiteralTests(unittest.TestCase):
         self.assertIn("lit8 (pos 5) k hk", tile)
         self.assertIn("lit8 (negsuc 4) k hk", tile)
         self.assertIn("let rv_hit = n", tile)
-        self.assertIn("sym rv_hit", tile)
+        self.assertNotIn("sym rv_hit", tile)
         self.assertIn("(-5i32)", source)
         self.assertIn("5i32", source)
         self.assertIn("negsuc 4", specs)
@@ -458,14 +459,11 @@ class RvHitLiteralTests(unittest.TestCase):
         self.assertIn("lit8 (pos 5) k hk", tile)
         self.assertIn("lit8 (negsuc 4) k hk", tile)
         self.assertIn("lit8 (pos 1) k hk", tile)
-        self.assertIn("sym rv_hit", tile)
-        self.assertRegex(
-            tile,
-            r"sym rv_hit, sym \(tile_lane_z _ k\)",
-        )
+        self.assertRegex(tile, r"(?<!sym )rv_hit")
+        self.assertNotRegex(tile, r"sym rv_hit")
         self.assertNotRegex(
             tile,
-            r"sym rv_hit, sym \(tile_lane_z known\.",
+            r"rv_hit, sym \(tile_lane_z known\.",
         )
 
 
