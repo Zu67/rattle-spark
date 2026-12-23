@@ -780,8 +780,53 @@ def _taken_accum_false_hyps(
             hyps.append(f"known.{name}.is")
             if name == acc_name:
                 break
+    # Nested `_taken = prev | take` needs `test_bit-bit_or` again after the
+    # outer `rw` consumed one instance on the current accum.
+    hyps.append("test_bit-bit_or _ _ k")
     hyps.append("zero-test_bit k")
     return _csv(*hyps)
+
+
+def _taken_false_lets(
+    step: NodeStep,
+    acc_name: str,
+    take_false_stem: str,
+    pad: str,
+    fact_prefix: str,
+) -> tuple[str, str | None]:
+    """Lets proving each `_taken` through `acc_name` is bit-false.
+
+    Multi-WHEN accumulators nest (`s14 = 0 | take0`, `s29 = s14 | take1`).
+    Proving the later one false requires the earlier `test_bit s14 k ≡ false`
+    as a hypothesis, not only `s14.is`. Returns `(block, last_fact)`.
+    """
+    lines: list[str] = []
+    last: str | None = None
+    take_i = 0
+    n = 0
+    for name in step.lets:
+        if name.endswith("_take"):
+            take_i += 1
+        elif name.endswith("_taken"):
+            fact = f"{fact_prefix}_p{n}"
+            hyps = _taken_accum_false_hyps(
+                step,
+                name,
+                take_false_stem,
+                take_i,
+                *([last] if last else []),
+            )
+            lines.append(
+                f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
+                f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k) "
+                f"(grind_qf only ({hyps})) in"
+            )
+            last = fact
+            n += 1
+            if name == acc_name:
+                break
+    pre = ("\n".join(lines) + "\n") if lines else ""
+    return pre, last
 
 
 def _child_valid_app(
@@ -2441,15 +2486,19 @@ def _case_ovf_tactic(
                 f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
                 f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, zero-test_bit k)) in\n"
             )
-        taken_hyps = _taken_accum_false_hyps(step, acc, "n", j)
+        acc_block, acc_f = _taken_false_lets(step, acc, "n", pad, f"{fact}_t")
+        if not acc_f:
+            return (
+                f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
+                f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
+                f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, zero-test_bit k)) in\n"
+            )
         return (
-            f"{pad}let {fact}_acc : test_bit known.{acc}.result k ≡ false =\n"
-            f"{pad}  rw (known.{acc}.is, test_bit-bit_or _ _ k) "
-            f"(grind_qf only ({taken_hyps})) in\n"
+            f"{acc_block}"
             f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
             f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
             f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
-            f"taken_sets known.{acc}.result k hk known.{acc}.range {fact}_acc)) in\n"
+            f"taken_sets known.{acc}.result k hk known.{acc}.range {acc_f})) in\n"
         )
 
     def skip_lets(index: int, pad: str, live_src: str | None = None) -> tuple[str, list[str]]:
@@ -2974,12 +3023,11 @@ def _live_true_for_take(
             break
     if acc is None:
         return "", ""
-    acc_f = f"{fact}_acc"
-    taken_hyps = _taken_accum_false_hyps(step, acc, "nv", j)
+    acc_block, acc_f = _taken_false_lets(step, acc, "nv", pad, f"{fact}_t")
+    if not acc_f:
+        return "", ""
     block = (
-        f"{pad}let {acc_f} : test_bit known.{acc}.result k ≡ false =\n"
-        f"{pad}  rw (known.{acc}.is, test_bit-bit_or _ _ k) "
-        f"(grind_qf only ({taken_hyps})) in\n"
+        f"{acc_block}"
         f"{pad}let {fact} : test_bit known.{lc}.result k ≡ true =\n"
         f"{pad}  rw (known.{lc}.is, test_bit-bit_and _ _ k) "
         f"(grind_qf only (hk, test_bit-two-pow-sub-one 8 k, "
@@ -3126,7 +3174,7 @@ def _case_later_off(step: NodeStep, index: int, t_fact: str, pad: str) -> tuple[
                 f"(grind_qf only ({have_true}, zero-test_bit k)) in"
             )
             have_true, have_term, n = fact, f"known.{name}.result", n + 1
-        elif name.endswith(("_lc", "_else")):
+        elif name.endswith(("_lc", "_else", "_miss")):
             fact = f"vlc{index}_{n}"
             lines.append(
                 f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
@@ -3134,7 +3182,7 @@ def _case_later_off(step: NodeStep, index: int, t_fact: str, pad: str) -> tuple[
                 f"(grind_qf only (taken_clears {have_term} k hk {have_true})) in"
             )
             last_lc, n = fact, n + 1
-            if name.endswith("_else"):
+            if name.endswith(("_else", "_miss")):
                 offs.append(fact)
         elif name.endswith("_take"):
             fact = f"voff{index}_{n}"
@@ -3165,11 +3213,17 @@ def _case_cv_chain(
     t_fact: str,
     then_valid_term: str,
     pad: str,
-) -> tuple[str, list[str]]:
-    """Walk `_nl` / `_cv` after this WHEN's take.
+    then_bits_term: str | None = None,
+) -> tuple[str, list[str], list[str]]:
+    """Walk `_nl` / `_cv` / `_bits` after this WHEN's take.
 
-    Returns lets proving `out_cv ≡ … ≡ then_valid`, plus the equality fact
-    names (this-WHEN first). Each `let` is one `rw` plus tiny `grind_qf only`.
+    Returns lets proving `out_cv ≡ … ≡ then_valid` (and, for BOOL CASE,
+    `out_bits ≡ … ≡ then_bits`), plus the equality fact names (this-WHEN
+    first). Each `let` is one `rw` plus tiny `grind_qf only`.
+
+    No-ELSE CASE uses `_miss = gate & ~taken` as the remaining live mask
+    (`_nl = 255 - miss`). Treat `_miss` like `_else`, not like this WHEN's
+    take, so `taken_clears` / `taken_sets` rewrite `255 - miss`.
     """
     takes = [name for name in step.lets if name.endswith("_take")]
     lets_list = list(step.lets)
@@ -3182,8 +3236,11 @@ def _case_cv_chain(
     src_fact = t_fact
     last_nl: str | None = None
     this_cv_done = False
+    this_bits_done = False
     eq_facts: list[str] = []
+    bits_eq_facts: list[str] = []
     prev_cv = then_valid_term
+    prev_bits = then_bits_term
     have_true = t_fact
     have_term = f"known.{cur_take}.result" if cur_take else "0"
     last_lc = ""
@@ -3196,7 +3253,7 @@ def _case_cv_chain(
                 f"(grind_qf only ({have_true}, zero-test_bit k)) in"
             )
             have_true, have_term, n = fact, f"known.{name}.result", n + 1
-        elif name.endswith(("_lc", "_else")):
+        elif name.endswith(("_lc", "_else", "_miss")):
             fact = f"hlc{index}_{n}"
             lines.append(
                 f"{pad}let {fact} : test_bit known.{name}.result k ≡ false =\n"
@@ -3234,6 +3291,7 @@ def _case_cv_chain(
             n += 1
         elif name.endswith("_cv"):
             fact = f"hcv{index}_{n}"
+            miss_cv = bool(src_name and src_name.endswith("_miss"))
             if not this_cv_done:
                 lines.append(
                     f"{pad}let {fact} : test_bit known.{name}.result k ≡ "
@@ -3243,6 +3301,14 @@ def _case_cv_chain(
                     f"(grind_qf only ({t_fact}, {last_nl}, zero-test_bit k)) in"
                 )
                 this_cv_done = True
+            elif miss_cv:
+                # no-ELSE: `_cv = nl & prev_cv` (no bit_or of a take).
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ "
+                    f"test_bit {prev_cv} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({last_nl})) in"
+                )
             else:
                 lines.append(
                     f"{pad}let {fact} : test_bit known.{name}.result k ≡ "
@@ -3254,8 +3320,38 @@ def _case_cv_chain(
             prev_cv = f"known.{name}.result"
             eq_facts.append(fact)
             n += 1
+        elif name.endswith("_bits") and then_bits_term is not None:
+            fact = f"hbits{index}_{n}"
+            miss_bits = bool(src_name and src_name.endswith("_miss"))
+            if not this_bits_done:
+                lines.append(
+                    f"{pad}let {fact} : tile_bit known.{name}.result k ≡ "
+                    f"tile_bit {then_bits_term} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k, "
+                    f"test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({t_fact}, {last_nl}, zero-test_bit k)) in"
+                )
+                this_bits_done = True
+            elif miss_bits:
+                lines.append(
+                    f"{pad}let {fact} : tile_bit known.{name}.result k ≡ "
+                    f"tile_bit {prev_bits} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({last_nl})) in"
+                )
+            else:
+                lines.append(
+                    f"{pad}let {fact} : tile_bit known.{name}.result k ≡ "
+                    f"tile_bit {prev_bits} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k, "
+                    f"test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({src_fact}, {last_nl})) in"
+                )
+            prev_bits = f"known.{name}.result"
+            bits_eq_facts.append(fact)
+            n += 1
     pre = ("\n".join(lines) + "\n") if lines else ""
-    return pre, eq_facts
+    return pre, eq_facts, bits_eq_facts
 
 
 def _case_hv_then(
@@ -3264,21 +3360,29 @@ def _case_hv_then(
     t_fact: str,
     then_valid_term: str,
     pad: str,
-) -> str:
-    """Transport `hvalid : out_cv k ≡ true` to this WHEN's then-valid bit."""
-    pre, eq_facts = _case_cv_chain(step, index, t_fact, then_valid_term, pad)
+    then_bits_term: str | None = None,
+) -> tuple[str, list[str]]:
+    """Transport `hvalid : out_cv k ≡ true` to this WHEN's then-valid bit.
+
+    Also returns BOOL `_bits` equality fact names (this-WHEN first) so the
+    val closer can rewrite `tile_bit out_bits` down to the then-arm bits.
+    """
+    pre, eq_facts, bits_eq = _case_cv_chain(
+        step, index, t_fact, then_valid_term, pad, then_bits_term
+    )
     if not eq_facts:
         return (
+            f"{pre}"
             f"{pad}let hv_then{index} : test_bit {then_valid_term} k ≡ true =\n"
             f"{pad}  grind_qf only (hvalid) in\n"
-        )
+        ), bits_eq
     # Goal is then-valid ≡ true; rewrite it back to out_cv ≡ true (hvalid).
     chain = ", ".join(f"sym {fact}" for fact in eq_facts)
     return (
         f"{pre}"
         f"{pad}let hv_then{index} : test_bit {then_valid_term} k ≡ true =\n"
         f"{pad}  rw ({chain}) hvalid in\n"
-    )
+    ), bits_eq
 
 
 def _case_hv_else(
@@ -3286,10 +3390,12 @@ def _case_hv_else(
     else_valid_term: str,
     pad: str,
     live_src: str | None = None,
-) -> tuple[str, str, str | None]:
-    """When every WHEN take is false, prove ELSE mask true and `out_cv ≡ else_valid`.
+    else_bits_term: str | None = None,
+) -> tuple[str, str, str | None, list[str]]:
+    """When every WHEN take is false, prove ELSE/`_miss` mask true and `out_cv ≡ else_valid`.
 
-    Returns `(lets_block, else_true_fact, cv_eq_fact)`. Does not mention `hvalid`.
+    Returns `(lets_block, else_true_fact, cv_eq_fact, bits_eq_facts)`.
+    Does not mention `hvalid`. No-ELSE CASE uses `_miss` in place of `_else`.
     """
     takes = [name for name in step.lets if name.endswith("_take")]
     take_false = {takes[i]: f"nv{i}" for i in range(len(takes))}
@@ -3302,6 +3408,8 @@ def _case_hv_else(
     else_name: str | None = None
     else_nl: str | None = None
     cv_eq: str | None = None
+    bits_eq_facts: list[str] = []
+    prev_bits = else_bits_term
     for name in step.lets:
         if name.endswith("_take"):
             last_take_nv = take_false.get(name)
@@ -3322,12 +3430,14 @@ def _case_hv_else(
                 f"(grind_qf only ({hyps})) in"
             )
             last_taken_false, last_taken_name, n = fact, name, n + 1
-        elif name.endswith("_else") and last_taken_false and last_taken_name:
+        elif name.endswith(("_else", "_miss")) and last_taken_false and last_taken_name:
+            if else_true is not None:
+                continue
             fact = f"eelse_{n}"
+            miss_masks = ("_cv", "_nl", "_else", "_miss", "_take", "_lc", "_taken")
             if live_src:
                 masks = ", ".join(
-                    f"known.{nm}.is" for nm in step.lets
-                    if nm.endswith(("_cv", "_nl", "_else", "_take", "_lc", "_taken"))
+                    f"known.{nm}.is" for nm in step.lets if nm.endswith(miss_masks)
                 )
                 lines.append(
                     f"{pad}let {fact} : test_bit known.{name}.result k ≡ true =\n"
@@ -3356,16 +3466,51 @@ def _case_hv_else(
             else_nl, n = fact, n + 1
         elif name.endswith("_cv") and else_true and else_nl and cv_eq is None:
             fact = f"ecv_{n}"
-            lines.append(
-                f"{pad}let {fact} : test_bit known.{name}.result k ≡ "
-                f"test_bit {else_valid_term} k =\n"
-                f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k, "
-                f"test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
-                f"(grind_qf only ({else_true}, {else_nl})) in"
-            )
+            miss_cv = bool(else_name and else_name.endswith("_miss"))
+            if miss_cv:
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ "
+                    f"test_bit {else_valid_term} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({else_nl})) in"
+                )
+            else:
+                lines.append(
+                    f"{pad}let {fact} : test_bit known.{name}.result k ≡ "
+                    f"test_bit {else_valid_term} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k, "
+                    f"test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({else_true}, {else_nl})) in"
+                )
             cv_eq, n = fact, n + 1
+        elif (
+            name.endswith("_bits")
+            and else_bits_term is not None
+            and else_true
+            and else_nl
+        ):
+            fact = f"ebits_{n}"
+            miss_bits = bool(else_name and else_name.endswith("_miss"))
+            if miss_bits:
+                lines.append(
+                    f"{pad}let {fact} : tile_bit known.{name}.result k ≡ "
+                    f"tile_bit {prev_bits} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({else_nl})) in"
+                )
+            else:
+                lines.append(
+                    f"{pad}let {fact} : tile_bit known.{name}.result k ≡ "
+                    f"tile_bit {else_bits_term} k =\n"
+                    f"{pad}  rw (known.{name}.is, test_bit-bit_or _ _ k, "
+                    f"test_bit-bit_and _ _ k, test_bit-bit_and _ _ k) "
+                    f"(grind_qf only ({else_true}, {else_nl})) in"
+                )
+            prev_bits = f"known.{name}.result"
+            bits_eq_facts.append(fact)
+            n += 1
     pre = ("\n".join(lines) + "\n") if lines else ""
-    return pre, else_true or "hk", cv_eq
+    return pre, else_true or "hk", cv_eq, bits_eq_facts
 
 
 def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
@@ -3387,12 +3532,15 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
 
     def nest(index: int) -> str:
         if index == n_when:
-            else_valid_term = "255"
+            else_valid_term = "0" if else_idx is None else "255"
             else_over = _over_tm(else_idx, args)
             for st in getattr(generate_eval_tile8, "last_steps", []):
                 if else_idx is not None and _node_idx(st.ident) == _idx_str(else_idx):
                     else_valid_term = _case_mask_term(st.tile.valid)
                     break
+            else_bits_term = _child_bits_term(else_idx)
+            if else_idx is None and step.tile.is_bool:
+                else_bits_term = "0"
             skip_lets: list[str] = []
             skip_names: list[str] = []
             for j in range(n_when):
@@ -3408,13 +3556,14 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             for sk in reversed(skip_names):
                 intro = f"inr (inr ({sk}, {intro}))"
             skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
-            else_block, else_true, cv_eq = _case_hv_else(
+            else_block, else_true, cv_eq, bits_eq = _case_hv_else(
                 step,
                 else_valid_term,
                 "          ",
                 "nv0_sk_lv"
                 if step.active not in (None, 255, "255", "255u8") and skip_names
                 else None,
+                else_bits_term,
             )
             else_leaf = _node_leaf(else_idx)
             nelse = (
@@ -3446,10 +3595,13 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 bridge_block, bridge_rw = _nested_else_val_bridge(
                     step, else_idx, else_valid_term, else_true, args
                 )
+            bits_rw = _csv(*[f"sym {f}" for f in reversed(bits_eq)])
+            use_sel = bool(sel_hyps)
             rw_list = _csv(
+                bits_rw,
                 sel_rws,
                 "bit_at_eq _ k",
-                else_true,
+                else_true if use_sel else "",
                 *skip_names,
                 _nested_child_lane(else_idx),
                 bridge_rw,
@@ -3471,6 +3623,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             if then_idx is not None and _node_idx(st.ident) == _idx_str(then_idx):
                 then_valid_term = _case_mask_term(st.tile.valid)
                 break
+        then_bits_term = _child_bits_term(then_idx)
         tk = f"vtkhit{index}"
         nthen = f"vnthen{index}"
         skip_lets: list[str] = []
@@ -3488,7 +3641,9 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         for sk in reversed(skip_names):
             intro = f"inr (inr ({sk}, {intro}))"
         skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
-        hv_block = _case_hv_then(step, index, t_fact, then_valid_term, "          ")
+        hv_block, bits_eq = _case_hv_then(
+            step, index, t_fact, then_valid_term, "          ", then_bits_term
+        )
         tk_let = _spec_taken_let(
             step, index, tk, t_fact, True, args, "          ", cond_idx
         )
@@ -3508,13 +3663,27 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             if _node_leaf(then_idx) or then_idx is None
             else f"          let {nthen} : ¬ {then_over} = λ th. nover ({intro}) in\n"
         )
+        then_bridge, then_bridge_rw = ("", "")
+        if then_idx is not None and not _node_leaf(then_idx):
+            then_bridge, then_bridge_rw = _nested_then_val_bridge(
+                then_idx,
+                then_valid_term,
+                nthen,
+                t_fact,
+                f"hv_then{index}",
+                args,
+            )
+        bits_rw = _csv(*[f"sym {f}" for f in reversed(bits_eq)])
+        use_sel = bool(sel_hyps)
         rw_list = _csv(
+            bits_rw,
             sel_rws,
             "bit_at_eq _ k",
-            t_fact,
+            t_fact if use_sel else "",
             tk,
-            off_hyps,
+            off_hyps if use_sel else "",
             *skip_names,
+            then_bridge_rw,
             _nested_child_lane(then_idx),
             extra_rw,
         )
@@ -3525,6 +3694,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             f"{tk_let}\n"
             f"{nthen_let}"
             f"{hv_block}"
+            f"{then_bridge}"
             f"{rv_let}"
             f"{sel_unfold}"
             f"          rw ({rw_list}) "
@@ -3556,11 +3726,37 @@ def _nested_case(step: NodeStep) -> bool:
 
 def _nested_child_lane(idx: int | str | None) -> str:
     """A nested CASE child's `n*_val` concludes `tile_lane …`; the parent's
-    goal is stated with `lane_z …`, so rewrite with `tile_lane_z`."""
+    goal is stated with `lane_z …`, so rewrite with `tile_lane_z`.
+
+    Spell the child's vals crate — a wildcard `_` also matches input
+    `lane_z known.args.in_*.now k` inside the spec arguments.
+    """
     st = _step_by_idx(idx)
-    if st is not None and _nested_case(st) and not st.tile.is_bool:
-        return "sym (tile_lane_z _ k)"
-    return ""
+    if st is None or not _nested_case(st) or st.tile.is_bool:
+        return ""
+    calls = list(getattr(generate_eval_tile8, "last_calls", []))
+    _, _, out_news = _call_terms(calls)
+    crate = None
+    for i in reversed(st.call_idxs):
+        if i < len(out_news) and out_news[i]:
+            crate = out_news[i]
+            break
+    if crate is None and st.tile.vals:
+        crate = f"known.{st.tile.vals}.result"
+    if crate:
+        return f"sym (tile_lane_z {crate} k)"
+    return "sym (tile_lane_z _ k)"
+
+
+def _child_bits_term(idx: int | str | None) -> str | None:
+    """BOOL child's `tile_bit` crate term, or None for a non-BOOL node."""
+    st = _step_by_idx(idx)
+    if st is None or not st.tile.is_bool:
+        return None
+    bits = st.tile.bits
+    if not bits:
+        return "255"
+    return _case_mask_term(bits)
 
 
 def _step_by_idx(idx: int | str | None) -> NodeStep | None:
@@ -3595,6 +3791,42 @@ def _nested_else_val_bridge(
     return block, f"n{else_idx}_val_eq"
 
 
+def _nested_then_val_bridge(
+    then_idx: int | str | None,
+    then_valid_term: str,
+    nthen: str,
+    hactive: str,
+    hv_then: str,
+    args: str,
+) -> tuple[str, str]:
+    """Bridge a nested CASE THEN-arm `eN_val` (cond null 0 b0_val) to `eN_b0_val`.
+
+    The child's `n*_val` concludes `tile_lane ≡ eN_b0_val`; the parent spec
+    names `eN_val`. On a valid active lane the child is not null, so they
+    coincide.
+    """
+    st = _step_by_idx(then_idx)
+    if st is None or not _nested_case(st):
+        return "", ""
+    raw = then_valid_term.strip()
+    cv = (
+        raw
+        if raw.startswith("known.") or raw in ("0", "255")
+        else f"known.{raw}.result"
+    )
+    cid = st.ident
+    idx = _idx_str(then_idx)
+    block = (
+        f"          let n{idx}_cv_eq : test_bit {cv} k ≡ cond ({cid}_b0_null {args}) false true =\n"
+        f"            n{idx}_valid {nthen} {hactive} in\n"
+        f"          let n{idx}_notnull : {cid}_b0_null {args} ≡ false =\n"
+        f"            grind_qf only ({hv_then}, n{idx}_cv_eq) in\n"
+        f"          let n{idx}_val_eq : {cid}_val {args} ≡ {cid}_b0_val {args} =\n"
+        f"            rw (n{idx}_notnull) refl in\n"
+    )
+    return block, f"n{idx}_val_eq"
+
+
 def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
     """Split on WHEN take-bits; close validity from child `n*_valid` and `_cv` lets."""
     takes, then_idxs, cond_idxs, else_idx = _case_branch_idxs(step)
@@ -3624,7 +3856,7 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             for sk in reversed(skip_names):
                 intro = f"inr (inr ({sk}, {intro}))"
             skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
-            hv_block, else_true, cv_eq = _case_hv_else(
+            hv_block, else_true, cv_eq, _bits_eq = _case_hv_else(
                 step, else_valid_term, "          ", nested_active_hyp
             )
             else_leaf = _node_leaf(else_idx)
@@ -3670,7 +3902,7 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         for sk in reversed(skip_names):
             intro = f"inr (inr ({sk}, {intro}))"
         skip_block = ("\n".join(skip_lets) + "\n") if skip_lets else ""
-        cv_block, eq_facts = _case_cv_chain(
+        cv_block, eq_facts, _bits_eq = _case_cv_chain(
             step, index, t_fact, then_valid_term, "          "
         )
         chain = _csv(*reversed(eq_facts)) if eq_facts else "bit_at_eq _ k"

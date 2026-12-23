@@ -274,6 +274,19 @@ class MultiWhenTakenTests(unittest.TestCase):
                     2,
                     match.group(0),
                 )
+                prior_false = [
+                    name
+                    for name in facts
+                    if name not in take_false
+                    and name != "zero-test_bit k"
+                    and "test_bit-bit_or" not in name
+                    and "_taken.is" not in name
+                ]
+                self.assertTrue(
+                    prior_false or "test_bit-bit_or _ _ k" in facts,
+                    "later `_taken` bit-or must pass a prior accumulated-false "
+                    f"fact or `test_bit-bit_or`: {match.group(0)}",
+                )
         self.assertGreaterEqual(len(by_name), 2, sorted(by_name))
 
     def test_g1_two_when_taken_includes_zero_test_bit(self):
@@ -298,12 +311,30 @@ class BoolNestedRwTests(unittest.TestCase):
         self.assertNotIn("(, ", tile)
         self.assertNotIn("unfold v_select_post", tile)
         self.assertIn("rw (", tile)
+        # BOOL CASE val closer rewrites `_bits` before applying the child
+        # `n*_val`, so `test_bit take k` is not required to occur in the goal.
+        self.assertRegex(tile, r"let hbits\d+_\d+ : tile_bit known\.\w+_bits\.result k ≡")
+        self.assertRegex(tile, r"rw \(sym hbits\d+_\d+")
+        self.assertRegex(
+            tile,
+            r"rw \(sym hbits\d+_\d+(?:, sym hbits\d+_\d+)*, bit_at_eq _ k, vtkhit\d+\)",
+        )
 
     def test_nested_int_case_rw_has_no_leading_comma(self):
         tile = _tile(_simd_bundle(nested_int_case())[2])
         self.assertIsNone(_LEADING_COMMA_RW.search(tile), tile)
         self.assertNotIn("rw [,", tile)
         self.assertNotIn("rw (,", tile)
+        # Nested CASE then-arm: `eN_val ≡ eN_b0_val` and a crate-specific
+        # `tile_lane_z` (a wildcard `_` also matches input `lane_z`).
+        self.assertRegex(
+            tile,
+            r"let n\d+_val_eq : e\d+_val .* ≡ e\d+_b0_val ",
+        )
+        self.assertRegex(
+            tile,
+            r"sym \(tile_lane_z known\.borrow-v_select_i32-\d+\.new k\)",
+        )
 
 
 class HypothesisScopeTests(unittest.TestCase):
@@ -341,6 +372,17 @@ class HypothesisScopeTests(unittest.TestCase):
         self.assertNotIn("nNone_valid", tile)
         self.assertIn("zero-test_bit k", tile)
         self.assertIn("_take", source)
+        self.assertIn("_miss", source)
+        # No-ELSE `_nl = 255 - miss`: `taken_sets` / `taken_clears` the miss
+        # mask, not an earlier `_take`.
+        self.assertRegex(
+            tile,
+            r"rw \(known\.\w+_nl\.is\) \(taken_sets known\.\w+_miss\.result",
+        )
+        self.assertRegex(
+            tile,
+            r"rw \(known\.\w+_nl\.is\) \(taken_clears known\.\w+_miss\.result",
+        )
 
 
 class RvHitLiteralTests(unittest.TestCase):
