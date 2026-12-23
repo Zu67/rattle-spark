@@ -5443,19 +5443,15 @@ unfolding tile_bit
 tile_bit_eq m k = refl
 
 cond_false_z : (b : Bool) (t e : ℤ) → b ≡ false → cond b t e ≡ e
-unfolding cond
 cond_false_z b t e h = rw (h) refl
 
 cond_false_b : (b : Bool) (t e : Bool) → b ≡ false → cond b t e ≡ e
-unfolding cond
 cond_false_b b t e h = rw (h) refl
 
 cond_true_z : (b : Bool) (t e : ℤ) → b ≡ true → cond b t e ≡ t
-unfolding cond
 cond_true_z b t e h = rw (h) refl
 
 cond_true_b : (b : Bool) (t e : Bool) → b ≡ true → cond b t e ≡ t
-unfolding cond
 cond_true_b b t e h = rw (h) refl
 
 taken_clears : (x k : ℕ) → k < 8 → test_bit x k ≡ true → test_bit (255 - x) k ≡ false

@@ -521,6 +521,10 @@ class NestedCaseBranchRewriteTests(unittest.TestCase):
                 self.assertRegex(proofs, r"cond_false_b : \(b : Bool\) \(t e : Bool\)")
                 self.assertRegex(proofs, r"cond_true_z : \(b : Bool\) \(t e : ℤ\)")
                 self.assertRegex(proofs, r"cond_true_b : \(b : Bool\) \(t e : Bool\)")
+                self.assertNotRegex(
+                    proofs,
+                    r"cond_(?:false|true)_[zb] :[\s\S]{0,80}?unfolding cond",
+                )
                 self.assertRegex(tile, r"let nv0_sk :")
                 self.assertRegex(tile, rf"cond_false_{val_kind} _ _ _ nv0_sk")
                 self.assertRegex(tile, r"cond_false_b _ _ _ nv0_sk")
