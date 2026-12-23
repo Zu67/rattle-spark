@@ -207,11 +207,15 @@ class SharedDagStrategyTests(unittest.TestCase):
         )
         self.assertGreater(len(unfold.split()), 4, unfold)
         val_lemma = f"{reused.site_ident}_val_of_{reused.ident}"
-        self.assertIn(f"{val_lemma} ", specs_f)
+        over_lemma = f"{reused.site_ident}_over_of_{reused.ident}"
+        self.assertIn(f"pub {val_lemma} :", specs_f)
+        self.assertIn(f"pub {over_lemma} :", specs_f)
+        self.assertIn(f"pub {reused.ident}_over_of_{reused.site_ident} :", specs_f)
+        self.assertIn(f"pub {reused.site_ident}_null_of_{reused.ident} :", specs_f)
         self.assertIn("= λ i.", specs_f)
         self.assertNotRegex(specs_f, r"_val_of_\w+[^\n]*= refl")
         self.assertNotRegex(specs_f, r"_null_of_\w+[^\n]*= refl")
-        self.assertIn(f"{reused.site_ident}_over_of_{reused.ident}", proofs_f)
+        self.assertIn(over_lemma, proofs_f)
 
     def test_other_strategies_still_emit_the_diamond(self):
         pre = _shared_add_diamond(20)

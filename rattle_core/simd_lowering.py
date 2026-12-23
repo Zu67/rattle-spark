@@ -894,19 +894,19 @@ def generate_tile8_part_specs(project: Project, simd_plan: SimdDecompPlan) -> st
             + _cone_spec_names(site_node, simd_plan)
         )
         lines.append(
-            f"""{site_ident}_over_of_{repr_ident} : {typed} → {repr_ident}_over {names} → {site_ident}_over {names}
+            f"""pub {site_ident}_over_of_{repr_ident} : {typed} → {repr_ident}_over {names} → {site_ident}_over {names}
 unfolding {unfold}
 {site_ident}_over_of_{repr_ident} {names} h = h
 
-{repr_ident}_over_of_{site_ident} : {typed} → {site_ident}_over {names} → {repr_ident}_over {names}
+pub {repr_ident}_over_of_{site_ident} : {typed} → {site_ident}_over {names} → {repr_ident}_over {names}
 unfolding {unfold}
 {repr_ident}_over_of_{site_ident} {names} h = h
 
-{site_ident}_val_of_{repr_ident} : {typed} → {site_ident}_val {names} ≡ {repr_ident}_val {names}
+pub {site_ident}_val_of_{repr_ident} : {typed} → {site_ident}_val {names} ≡ {repr_ident}_val {names}
 unfolding {unfold}
 {site_ident}_val_of_{repr_ident} {names} = λ i. {site_ident}_val {names}
 
-{site_ident}_null_of_{repr_ident} : {typed} → {site_ident}_null {names} ≡ {repr_ident}_null {names}
+pub {site_ident}_null_of_{repr_ident} : {typed} → {site_ident}_null {names} ≡ {repr_ident}_null {names}
 unfolding {unfold}
 {site_ident}_null_of_{repr_ident} {names} = λ i. {site_ident}_null {names}
 """
