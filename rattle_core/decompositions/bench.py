@@ -12,7 +12,11 @@ Timing boundaries:
     unlink before ``t0``; subprocess + readback inside ``[t0, t1]``; RSO1
     validate/decode after ``t1``.
   * Verified PIE persistent FIFO ``--worker`` — ``VerifiedWorker`` (F-110):
-    ``ipc_s = t1 - t0``; ``decode_s`` is reported separately.
+    ``ipc_s = t1 - t0``; ``decode_s`` is reported separately. Row-list
+    ``encode_input`` is printed next to ``worker_total(ipc+dec)``.
+  * Columnar NumPy worker — ``encode_input_numpy`` → FIFO →
+    ``decode_output_numpy`` (``columnar_encode_s`` / ``columnar_ipc_s`` /
+    ``columnar_decode_s`` / ``columnar_total_s``).
   * Optional PySpark SQL (``--spark``) — not a verdict.
 """
 
@@ -32,6 +36,7 @@ from rattle_core.codec import (
     decode_output,
     decode_output_numpy,
     encode_input,
+    encode_input_numpy,
     encode_output,
     numpy_available,
 )
@@ -117,6 +122,49 @@ def rows_to_columns(
     if not rows:
         return [() for _ in project.inputs]
     return [tuple(col) for col in zip(*rows)]
+
+
+def rows_to_numpy(project: Project, rows: Sequence[Sequence[SqlValue]]):
+    """Columnar NumPy values + NULL masks for ``encode_input_numpy``."""
+    np = __import__("numpy")
+    columns = rows_to_columns(project, rows)
+    arrays = []
+    masks = []
+    for field, column in zip(project.inputs, columns):
+        nulls = np.array([v is None for v in column], dtype=np.bool_)
+        if field.dtype is DataType.BOOL:
+            values = np.zeros(len(column), dtype=np.bool_)
+            for i, value in enumerate(column):
+                if value is not None:
+                    values[i] = bool(value)
+        elif field.dtype is DataType.INT64:
+            values = np.zeros(len(column), dtype=np.dtype("<i8"))
+            for i, value in enumerate(column):
+                if value is not None:
+                    values[i] = int(value)
+        else:
+            values = np.zeros(len(column), dtype=np.dtype("<i4"))
+            for i, value in enumerate(column):
+                if value is not None:
+                    values[i] = int(value)
+        arrays.append(values)
+        masks.append(nulls)
+    return arrays, masks
+
+
+def numpy_column_to_list(dtype: DataType, values, nulls) -> list[SqlValue]:
+    """Rebuild a Python column (with NULLs) from columnar NumPy views."""
+    if values is None:
+        return []
+    out: list[SqlValue] = []
+    for value, is_null in zip(values.tolist(), nulls.tolist()):
+        if is_null:
+            out.append(None)
+        elif dtype is DataType.BOOL:
+            out.append(bool(value))
+        else:
+            out.append(int(value))
+    return out
 
 
 def encode_rows(project: Project, rows: Sequence[Sequence[SqlValue]]) -> bytes:
@@ -302,6 +350,96 @@ def time_pie_worker(
     return worker_report
 
 
+def time_pie_worker_columnar(
+    pie,
+    project: Project,
+    rows: Sequence[Sequence[SqlValue]],
+    expected: Sequence[SqlValue],
+    work: Path,
+    *,
+    repeats: int,
+) -> dict[str, Any]:
+    """End-to-end ``encode_input_numpy`` → F-110 FIFO → ``decode_output_numpy``."""
+    if not numpy_available():
+        return {
+            "skipped": "numpy not installed; columnar worker path not timed",
+            "not_a_verdict": True,
+        }
+    arrays, masks = rows_to_numpy(project, rows)
+    payload = encode_input_numpy(project.inputs, arrays, masks)
+    encode_s: list[float] = []
+    ipc: list[float] = []
+    decode: list[float] = []
+    total: list[float] = []
+    last_values = None
+    last_nulls = None
+    last_status = 0
+    last_dtype = None
+    with VerifiedWorker.start(pie, work) as worker:
+        for _ in range(repeats):
+            status, dtype, values, nulls, times = worker.eval_batch_numpy(
+                project.inputs, arrays, masks
+            )
+            last_status, last_dtype = status, dtype
+            last_values, last_nulls = values, nulls
+            encode_s.append(times.encode_s)
+            ipc.append(times.ipc_s)
+            decode.append(times.decode_s)
+            total.append(times.total_s)
+    if last_status != 0:
+        raise AssertionError(
+            f"columnar verified PIE RSO1 status={last_status} on in-range bench rows"
+        )
+    got = numpy_column_to_list(last_dtype or project.outputs[0][1].dtype, last_values, last_nulls)
+    expect = list(expected)
+    if got != expect:
+        for i, (left, right) in enumerate(zip(got, expect)):
+            if left != right:
+                raise AssertionError(
+                    f"columnar verified PIE != reference at row {i}: pie={left!r} ref={right!r}"
+                )
+        raise AssertionError(
+            f"columnar verified PIE length {len(got)} != reference length {len(expect)}"
+        )
+    # Structural RSO1 check against the same encoded request.
+    from rattle_spark.verified_exec import validate_rso1_reply
+    from rattle_core.codec import encode_output as _encode_output
+
+    encoded_out = _encode_output(0, last_dtype, got)
+    validate_rso1_reply(payload, encoded_out)
+    encode_s.sort()
+    ipc.sort()
+    decode.sort()
+    total.sort()
+    return {
+        "label": "verified-pie-columnar-numpy-rattle-verdict-O3",
+        "not_a_verdict": False,
+        "sha256": pie.sha256,
+        "artifact": pie.artifact,
+        "repeats": repeats,
+        "columnar_encode_s": encode_s[len(encode_s) // 2],
+        "columnar_encode_s_samples": encode_s,
+        "columnar_ipc_s": ipc[len(ipc) // 2],
+        "columnar_ipc_s_samples": ipc,
+        "columnar_decode_s": decode[len(decode) // 2],
+        "columnar_decode_s_samples": decode,
+        "columnar_total_s": total[len(total) // 2],
+        "columnar_total_s_samples": total,
+        "rows": len(expect),
+        "parity": {
+            "rows": len(expect),
+            "equal": True,
+            "sha256": values_fingerprint(expect),
+            "pie_sha256": values_fingerprint(got),
+        },
+        "f110": (
+            "columnar_encode_s is encode_input_numpy; columnar_ipc_s is t1-t0; "
+            "columnar_decode_s is decode_output_numpy; never an unproved .so"
+        ),
+        "smoke_check": False,
+    }
+
+
 def time_codec(payload: bytes, *, repeats: int) -> dict[str, Any]:
     """Microbench ``decode_output`` (list) and optional ``decode_output_numpy``.
 
@@ -483,12 +621,17 @@ def bench_one(
     worker_dir = work / "worker"
     oneshot_dir.mkdir(parents=True, exist_ok=True)
     worker_dir.mkdir(parents=True, exist_ok=True)
+    columnar_dir = work / "columnar"
+    columnar_dir.mkdir(parents=True, exist_ok=True)
     report["verified_pie"] = {
         "oneshot": time_pie_oneshot(
             pie, payload, expected, oneshot_dir, repeats=repeats
         ),
         "worker": time_pie_worker(
             pie, payload, expected, worker_dir, repeats=repeats
+        ),
+        "columnar": time_pie_worker_columnar(
+            pie, orig, rows, expected, columnar_dir, repeats=repeats
         ),
         "compile_seconds": compiled.compile_seconds,
         "verify_seconds": compiled.verify_seconds,
@@ -587,12 +730,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             worker_total = worker.get("worker_total_s_median") if isinstance(worker, dict) else None
             py = (row.get("cpython_row_loop") or {}).get("median_s")
             codec = row.get("codec") or {}
+            encode_s = codec.get("encode_input_s_median")
             decode_list = codec.get("decode_output_s_median")
             decode_np = codec.get("decode_numpy_s_median")
+            columnar = pie.get("columnar") if isinstance(pie, dict) else None
+            col_enc = columnar.get("columnar_encode_s") if isinstance(columnar, dict) else None
+            col_ipc = columnar.get("columnar_ipc_s") if isinstance(columnar, dict) else None
+            col_dec = columnar.get("columnar_decode_s") if isinstance(columnar, dict) else None
+            col_tot = columnar.get("columnar_total_s") if isinstance(columnar, dict) else None
             print(
                 f"  {row['name']}: helpers={row['helper_count']} "
                 f"cpython={py} oneshot={oneshot} worker_ipc={worker_ipc} "
                 f"worker_decode={worker_decode} worker_total={worker_total} "
+                f"encode_input={encode_s} "
+                f"columnar_encode={col_enc} columnar_ipc={col_ipc} "
+                f"columnar_decode={col_dec} columnar_total={col_tot} "
                 f"decode_list={decode_list} decode_numpy={decode_np} "
                 f"verdict={row['verdict_claimed']}"
             )

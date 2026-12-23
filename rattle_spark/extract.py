@@ -231,6 +231,16 @@ def translate(expr: Any, inputs: list[Field], overflow: OverflowMode) -> Expr:
             right=child,
             overflow=overflow,
         )
+    if cls == "Coalesce":
+        kids = expr.children()
+        args: list[Expr] = []
+        for i in range(kids.size()):
+            args.append(translate(kids.apply(i), inputs, overflow))
+        if len(args) < 2:
+            raise Unsupported("COALESCE needs at least two arguments")
+        from rattle_core.frontends.ir_build import coalesce
+
+        return coalesce(*args)
     if cls == "CaseWhen":
         branches = []
         raw = expr.branches()

@@ -18,8 +18,10 @@ F097_REASON = (
     "F-097: refusing SQL 3-valued NULL in a non-SQL frontend. In CPython, "
     "`None == None` is True and `None + 1` raises TypeError; rattle_core "
     "nullable columns propagate SQL NULL (`NULL == NULL` is NULL, "
-    "`NULL + 1` is NULL). `nullable=True`, `Optional[T]`, and `T | None` "
-    "are not a Python/JS/C model. Use the SQL frontend for 3VL."
+    "`NULL + 1` is NULL). `nullable=True`, Optional returns, and "
+    "equality/arithmetic on Optional values are not a Python/JS/C model. "
+    "`a if a is not None else b` (and SQL COALESCE) is the allowed "
+    "identity-check lowering. Use the SQL frontend for 3VL."
 )
 
 
@@ -57,8 +59,8 @@ PYTHON_SEMANTICS = LanguageSemantics(
         "calls",
         "untyped-param",
         "dynamic-None",
-        "Optional",
-        "int | None",
+        "Optional equality/arith",
+        "Optional return",
         "nullable=True",
         "chained-comparison",
         "truthy-int",
@@ -70,9 +72,10 @@ PYTHON_SEMANTICS = LanguageSemantics(
         "arbitrary-precision CPython. ``int`` is lowered to i32/i64 with "
         "CHECKED overflow (trap, never wrap). Floor division is rejected "
         "because it differs from C/SQL truncating division. Dynamic None, "
-        "Optional[T], T | None, and nullable=True are rejected (F-097): "
-        "CPython `None == None` is True and `None + 1` raises TypeError, "
-        "which is not SQL 3VL."
+        "Optional returns, nullable=True, and equality/arithmetic on "
+        "Optional values are rejected (F-097): CPython `None == None` is "
+        "True and `None + 1` raises TypeError, which is not SQL 3VL. "
+        "`a if a is not None else b` lowers to COALESCE (IS NOT NULL CASE)."
     ),
 )
 

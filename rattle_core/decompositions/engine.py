@@ -542,6 +542,12 @@ SOUND_RULES: tuple[RewriteRule, ...] = (
     ),
 )
 
+# COALESCE is not an IR rewrite: SQL ``COALESCE(a, b, …)`` and Python
+# ``a if a is not None else b`` lower in the frontends to
+# ``CASE WHEN a IS NOT NULL THEN a ELSE b END`` (``ir_build.coalesce``),
+# which already short-circuits so ``b`` is not evaluated when ``a`` is
+# non-NULL. Identity / boolean / CASE rules above then apply to that tree.
+
 RULE_BY_NAME = {rule.name: rule for rule in SOUND_RULES}
 
 

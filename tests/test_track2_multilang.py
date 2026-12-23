@@ -507,6 +507,30 @@ def f(a: int, b: int) -> Optional[int]:
         src = "int32_t f(int32_t a, int32_t b) { return a + b; }"
         self._reject_sql_3vl(compile_c, src, nullable=True)
 
+    def test_python_optional_coalesce_is_allowed(self):
+        src = """
+from typing import Optional
+def f(a: Optional[int], b: int) -> int:
+    return a if a is not None else b
+"""
+        proj = compile_python_project(src, width="i32")
+        self.assertTrue(proj.inputs[0].nullable)
+        self.assertFalse(proj.outputs[0][1].nullable)
+        self.assertEqual(eval_project(proj, [(None, 7)])[0][0], 7)
+        self.assertEqual(eval_project(proj, [(3, 7)])[0][0], 3)
+
+    def test_sql_coalesce_matches_python(self):
+        py = compile_python_project(
+            "from typing import Optional\n"
+            "def f(a: Optional[int], b: int) -> int:\n"
+            "    return a if a is not None else b\n",
+            width="i32",
+        )
+        sql = compile_sql_project("COALESCE(a, b)", (("a", "i32", True), ("b", "i32", False)))
+        self.assertTrue(ir_equivalent(py, sql))
+        self.assertEqual(eval_project(py, [(None, 4)])[0][0], 4)
+        self.assertEqual(eval_project(sql, [(None, 4)])[0][0], 4)
+
     def test_sql_three_valued_null_still_supported(self):
         eq = compile_sql_project("a = b", (("a", "i32", True), ("b", "i32", True)))
         self.assertTrue(eq.inputs[0].nullable)

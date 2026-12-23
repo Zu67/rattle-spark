@@ -165,6 +165,95 @@ class CodecParityTests(unittest.TestCase):
         packed = encode_input_numpy((field,), (values,), (nulls,))
         self.assertEqual(packed, listed)
 
+    def test_bool_wide_int_256_is_true(self):
+        """``256`` must encode as True, not wrap mod 256 to False."""
+        field = Field("a", BOOL, False)
+        column = [256, 0, 1, 512]
+        if numpy_available():
+            _force_numpy(True)
+            rsk_np = encode_input((field,), (column,))
+            from rattle_core.codec import encode_input_numpy
+            import numpy as np
+
+            packed = encode_input_numpy((field,), (np.array(column, dtype=np.int64),))
+            self.assertEqual(packed, rsk_np)
+            _force_numpy(True)
+            _, decoded_np = decode_input(rsk_np)
+            self.assertEqual(decoded_np[0][1], [True, False, True, True])
+        _force_numpy(False)
+        rsk_py = encode_input((field,), (column,))
+        _, decoded_py = decode_input(rsk_py)
+        self.assertEqual(decoded_py[0][1], [True, False, True, True])
+        if numpy_available():
+            self.assertEqual(rsk_np, rsk_py)
+
+    def test_bool_object_none_does_not_raise_overflow(self):
+        field = Field("a", BOOL, True)
+        column = [None, 256, False, True]
+        if numpy_available():
+            _force_numpy(True)
+        payload = encode_input((field,), (column,))
+        _, decoded = decode_input(payload)
+        self.assertEqual(decoded[0][1], [None, True, False, True])
+
+    def test_truncated_rso1_raises_value_error(self):
+        field = Field("a", I32, False)
+        full = encode_output(0, I32, [1, 2, 3])
+        truncated = full[:-2]
+        for enabled in ((True, False) if numpy_available() else (False,)):
+            _force_numpy(enabled)
+            with self.assertRaises(ValueError):
+                decode_output(truncated)
+            if enabled:
+                with self.assertRaises(ValueError):
+                    decode_output_numpy(truncated)
+
+    def test_unknown_rso1_type_code_raises_value_error(self):
+        payload = bytearray(encode_output(0, I32, [1]))
+        payload[12] = 99
+        bad = bytes(payload)
+        for enabled in ((True, False) if numpy_available() else (False,)):
+            _force_numpy(enabled)
+            with self.assertRaises(ValueError) as ctx:
+                decode_output(bad)
+            self.assertIn("unknown", str(ctx.exception).lower())
+
+    def test_truncated_rsk1_raises_value_error(self):
+        field = Field("a", I32, False)
+        full = encode_input((field,), ([1, 2, 3],))
+        truncated = full[:-3]
+        for enabled in ((True, False) if numpy_available() else (False,)):
+            _force_numpy(enabled)
+            with self.assertRaises(ValueError):
+                decode_input(truncated)
+
+    def test_unknown_rsk1_type_code_raises_value_error(self):
+        field = Field("a", I32, False)
+        payload = bytearray(encode_input((field,), ([1],)))
+        payload[12] = 99
+        bad = bytes(payload)
+        for enabled in ((True, False) if numpy_available() else (False,)):
+            _force_numpy(enabled)
+            with self.assertRaises(ValueError) as ctx:
+                decode_input(bad)
+            self.assertIn("unknown", str(ctx.exception).lower())
+
+    def test_decode_output_numpy_views_are_readonly(self):
+        if not numpy_available():
+            self.skipTest("numpy is not installed")
+        payload = encode_output(0, I32, [1, 2, 3])
+        _st, _dt, arr, nulls = decode_output_numpy(payload)
+        self.assertFalse(arr.flags.writeable)
+        self.assertFalse(nulls.flags.writeable)
+        with self.assertRaises((ValueError, RuntimeError)):
+            arr[0] = 99
+        buf = bytearray(payload)
+        view = memoryview(buf)
+        _st, _dt, aliased, _nulls = decode_output_numpy(view)
+        self.assertFalse(aliased.flags.writeable)
+        with self.assertRaises((ValueError, RuntimeError)):
+            aliased[0] = 7
+
 
 if __name__ == "__main__":
     unittest.main()

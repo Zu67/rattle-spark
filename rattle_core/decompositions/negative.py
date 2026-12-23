@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from rattle_core.frontends.ir_build import (
     arith,
     bool_lit,
+    coalesce,
     column,
     compare,
     int_lit,
@@ -354,6 +355,67 @@ def mul_neg_one_as_zero() -> NegativeCase:
     )
 
 
+def coalesce_drop_fallback() -> NegativeCase:
+    """``COALESCE(a, b) → a`` drops the fallback when ``a`` is NULL."""
+    a = _a(nullable=True)
+    b = _b()
+    orig_expr = coalesce(a, b)
+    unsound_expr = a
+    return NegativeCase(
+        name="null-coalesce-drop-fallback",
+        reason="COALESCE(a, b) → a drops the fallback on NULL a",
+        orig=_proj(("a", True), ("b", False), orig_expr),
+        unsound=_proj(("a", True), ("b", False), unsound_expr),
+        witness_row=(None, 7),
+        notes="orig=7, unsound=NULL",
+    )
+
+
+def coalesce_eager_overflow_fallback() -> NegativeCase:
+    """Evaluating the overflowing fallback even when ``a`` is non-NULL is unsound.
+
+    Sound COALESCE short-circuits: ``b`` is not evaluated when ``a`` is
+    present. Rewriting to ``CASE WHEN TRUE THEN a ELSE (a+b) END`` still
+    skips the ELSE, so the unsound form is a comma/sequence that always
+    evaluates the overflow: ``(a+b) - (a+b) + a``.
+    """
+    a, b = _a(), _b()
+    overflow = arith("add", a, b, ANSI)
+    orig_expr = coalesce(a, overflow)
+    # Always evaluate overflow, then ignore it: (overflow - overflow) + a.
+    # When a is non-NULL the orig skips overflow; unsound traps at MAX+1.
+    unsound_expr = arith(
+        "add",
+        arith("sub", overflow, overflow, ANSI),
+        a,
+        ANSI,
+    )
+    return NegativeCase(
+        name="overflow-coalesce-eager-fallback",
+        reason="eagerly evaluating overflowing COALESCE fallback when primary is non-NULL",
+        orig=_proj(("a", False), ("b", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), unsound_expr),
+        witness_row=(5, INT32_MAX),
+        notes="orig=5 (fallback skipped), unsound=OVERFLOW on a+b",
+    )
+
+
+def coalesce_drop_isnull_guard() -> NegativeCase:
+    """Flipping ``IS NOT NULL`` to ``IS NULL`` returns NULL instead of the fallback."""
+    a = _a(nullable=True)
+    b = _b()
+    orig_expr = coalesce(a, b)
+    unsound_expr = select(IsNull(dtype=DataType.BOOL, nullable=False, child=a), a, b)
+    return NegativeCase(
+        name="null-coalesce-drop-isnull-guard",
+        reason="dropping/flipping the IS NOT NULL COALESCE guard returns NULL instead of b",
+        orig=_proj(("a", True), ("b", False), orig_expr),
+        unsound=_proj(("a", True), ("b", False), unsound_expr),
+        witness_row=(None, 9),
+        notes="orig=9, unsound=NULL",
+    )
+
+
 def mutate_gt_in_project(project: Project) -> Project:
     """Replace the first ``gt`` compare with ``ge`` (extractor escape class)."""
 
@@ -406,4 +468,7 @@ NEGATIVE_CASES: tuple[NegativeCase, ...] = (
     same_branch_case_drops_overflow(),
     sub_zero_flipped(),
     double_neg_as_id(),
+    coalesce_drop_fallback(),
+    coalesce_eager_overflow_fallback(),
+    coalesce_drop_isnull_guard(),
 )

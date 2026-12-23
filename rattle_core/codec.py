@@ -169,11 +169,17 @@ def decode_input(payload: bytes) -> tuple[int, list[tuple[DataType, list[SqlValu
     for _ in range(ncols):
         if at >= len(payload):
             raise ValueError("truncated RSK1 column")
-        dtype = CODE_TYPE[payload[at]]
+        code = payload[at]
+        dtype = CODE_TYPE.get(code)
+        if dtype is None:
+            raise ValueError(f"unknown RSK1 type code {code}")
         at += 1
+        width = _WIDTH[dtype]
+        need = vlen + nrows * width
+        if at + need > len(payload):
+            raise ValueError("truncated RSK1 payload")
         validity = payload[at : at + vlen]
         at += vlen
-        width = _WIDTH[dtype]
         values_buf = payload[at : at + nrows * width]
         at += nrows * width
         if np is not None:
@@ -229,6 +235,12 @@ def decode_output_numpy(
     ``nulls`` is a boolean mask with ``True`` = NULL. Null slots keep the
     canonical zero payload. Requires ``numpy``. Overflow status returns
     ``(status, None, None, None)``.
+
+    Returned arrays are marked read-only (``setflags(write=False)``) so a
+    caller cannot silently mutate a zero-copy ``frombuffer`` view. If
+    ``payload`` is a ``memoryview`` of a ``bytearray``, those views still
+    *alias* the underlying buffer: mutating the ``bytearray`` (or a writable
+    memoryview of it) would change the arrays. Copy if you need isolation.
     """
     np = _numpy()
     if np is None:
@@ -239,6 +251,10 @@ def decode_output_numpy(
         return status, None, None, None
     status, dtype, validity, values_buf, nrows = parsed
     values, nulls = _numpy_column_views(np, dtype, validity, values_buf, nrows)
+    if getattr(values, "flags", None) is not None:
+        values.setflags(write=False)
+    if getattr(nulls, "flags", None) is not None:
+        nulls.setflags(write=False)
     return status, dtype, values, nulls
 
 
@@ -253,12 +269,17 @@ def _parse_rso1(
         return None
     if len(payload) < 13:
         raise ValueError("truncated kernel output")
-    dtype = CODE_TYPE[payload[12]]
+    dtype = CODE_TYPE.get(payload[12])
+    if dtype is None:
+        raise ValueError(f"unknown RSO1 type code {payload[12]}")
     vlen = (nrows + 7) // 8
     start = 13
+    width = _WIDTH[dtype]
+    need = start + vlen + nrows * width
+    if len(payload) < need:
+        raise ValueError("truncated kernel output")
     validity = payload[start : start + vlen]
     values_at = start + vlen
-    width = _WIDTH[dtype]
     values_buf = payload[values_at : values_at + nrows * width]
     return status, dtype, validity, values_buf, nrows
 
@@ -302,15 +323,26 @@ def _validity_from_null_mask(np, mask, nrows: int) -> bytes:
     return valid.tobytes().ljust(need, b"\x00")[:need]
 
 
+def _bool_uint8(np, arr, nrows: int):
+    """``True`` iff nonzero, *before* any ``uint8`` cast (so ``256`` stays True)."""
+    if getattr(arr, "dtype", None) == object or getattr(arr.dtype, "kind", "") == "O":
+        out = np.zeros(nrows, dtype=np.uint8)
+        for i, value in enumerate(arr.tolist() if hasattr(arr, "tolist") else arr):
+            if value is not None and value != 0:
+                out[i] = 1
+        return out
+    return np.where(arr != 0, np.uint8(1), np.uint8(0))
+
+
 def _values_from_numpy(np, dtype: DataType, arr, mask, nrows: int) -> bytes:
     if dtype is DataType.BOOL:
         out = np.zeros(nrows, dtype=np.uint8)
-        src = arr.astype(np.uint8, copy=False) if arr.dtype != np.uint8 else arr
+        packed = _bool_uint8(np, arr, nrows)
         if mask is None:
-            out[:] = np.where(src != 0, 1, 0)
+            out[:] = packed
         else:
             live = ~mask
-            out[live] = np.where(src[live] != 0, 1, 0)
+            out[live] = packed[live]
         return out.tobytes()
     np_dtype = np.dtype("<i4") if dtype is DataType.INT32 else np.dtype("<i8")
     vals = np.zeros(nrows, dtype=np_dtype)
@@ -328,30 +360,33 @@ def _encode_column_numpy(np, dtype: DataType, column: Sequence[SqlValue], nrows:
         return b"", b""
     try:
         if dtype is DataType.BOOL:
-            arr = np.asarray(column, dtype=np.uint8)
+            raw = np.asarray(column)
+            if getattr(raw.dtype, "kind", "") == "O":
+                raise TypeError("object bool column")
+            arr = _bool_uint8(np, raw, nrows)
         elif dtype is DataType.INT32:
             arr = np.asarray(column, dtype=np.dtype("<i4"))
         else:
             arr = np.asarray(column, dtype=np.dtype("<i8"))
-    except (TypeError, ValueError):
-        obj = np.empty(nrows, dtype=object)
-        obj[:] = list(column)
+    except (TypeError, ValueError, OverflowError):
         nulls = np.fromiter((v is None for v in column), dtype=np.bool_, count=nrows)
         if dtype is DataType.BOOL:
             filled = np.zeros(nrows, dtype=np.uint8)
             live = ~nulls
             if live.any():
-                filled[live] = np.array([1 if v else 0 for v, n in zip(column, nulls) if not n], dtype=np.uint8)
+                filled[live] = np.array(
+                    [1 if v else 0 for v, n in zip(column, nulls) if not n],
+                    dtype=np.uint8,
+                )
             return _validity_from_null_mask(np, nulls, nrows), filled.tobytes()
         np_dtype = np.dtype("<i4") if dtype is DataType.INT32 else np.dtype("<i8")
         filled = np.zeros(nrows, dtype=np_dtype)
         live = ~nulls
         if live.any():
-            filled[live] = np.array([int(v) for v, n in zip(column, nulls) if not n], dtype=np_dtype)
+            filled[live] = np.array(
+                [int(v) for v, n in zip(column, nulls) if not n], dtype=np_dtype
+            )
         return _validity_from_null_mask(np, nulls, nrows), filled.tobytes()
-    if dtype is DataType.BOOL:
-        packed = np.where(arr != 0, np.uint8(1), np.uint8(0))
-        return _all_valid_bits(nrows), packed.tobytes()
     return _all_valid_bits(nrows), np.ascontiguousarray(arr).tobytes()
 
 
@@ -393,6 +428,10 @@ def _decode_column_numpy(np, dtype: DataType, validity: bytes, values_buf: bytes
 def _decode_column_py(dtype: DataType, validity: bytes, values_buf: bytes, nrows: int) -> list[SqlValue]:
     if nrows == 0:
         return []
+    width = _WIDTH[dtype]
+    vlen = (nrows + 7) // 8
+    if len(validity) < vlen or len(values_buf) < nrows * width:
+        raise ValueError("truncated kernel output")
     if dtype is DataType.BOOL:
         py_vals: list[SqlValue] = [bool(b) for b in values_buf[:nrows]]
     elif dtype is DataType.INT32:
@@ -403,6 +442,8 @@ def _decode_column_py(dtype: DataType, validity: bytes, values_buf: bytes, nrows
         packed = array.array("q")
         packed.frombytes(values_buf[: nrows * 8])
         py_vals = packed.tolist()
+    if len(py_vals) != nrows:
+        raise ValueError("truncated kernel output")
     for i in range(nrows):
         if not ((validity[i // 8] >> (i % 8)) & 1):
             py_vals[i] = None
