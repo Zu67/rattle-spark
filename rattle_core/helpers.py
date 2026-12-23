@@ -236,6 +236,15 @@ def plan_helpers(expr: Expr) -> HelperPlan:
                 break
             helper_indices.add(best.index)
 
+    # Optional A–F coarse roots for scalar eval_row scaling benches. Default
+    # configs leave this empty so the 5-op split is unchanged.
+    from rattle_core.planner import plan_scalar_decomposition
+
+    extra = plan_scalar_decomposition(expr)
+    if extra:
+        helper_indices |= set(extra)
+        helper_indices.discard(0)
+
     return HelperPlan(root=root, nodes=tuple(nodes), helper_indices=frozenset(helper_indices))
 
 

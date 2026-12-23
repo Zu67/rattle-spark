@@ -37,8 +37,12 @@ from rattle_core.batch_proofs import (
     generate_loop_proofs,
     loop_goal_imports,
 )
+from rattle_core.planner import current_decomposition, plan_simd_decomposition
 from rattle_core.simd_lowering import (
+    dag_bridge_lemma_names,
     effective_variant,
+    filter_simd_spec_reuse,
+    generate_tile8_part_specs,
     generate_tile8_proof,
     generate_tile8_spec,
     uses_simd,
@@ -549,6 +553,25 @@ def generate_specs(project: Project, impl_project: Project | None = None) -> str
     lines.extend(_batch_specs(project, null_name, val_name, over_name))
     lines.append("")
     lines.append(generate_tile8_spec(project))
+    ident_of = {node.index: _impl_plan.ident(node.index) for node in _impl_plan.nodes}
+    simd_plan = filter_simd_spec_reuse(
+        plan_simd_decomposition(
+            impl_expr, current_decomposition(), ident_of=ident_of
+        ),
+        plan,
+    )
+    if not simd_plan.monolithic:
+        declared: set[str] = set()
+        for line in emitter.lines:
+            for prefix in ("abbrev pub ", "unfoldable pub ", "pub "):
+                if line.startswith(prefix) and " :" in line:
+                    declared.add(line[len(prefix) :].split(" :", 1)[0].strip())
+                    break
+        extra = generate_tile8_part_specs(
+            project, simd_plan, declared=declared, spec_plan=plan
+        )
+        if extra.strip():
+            lines.append(extra)
     return "\n".join(lines)
 
 
@@ -1138,8 +1161,20 @@ row-width bytes row =
         # The first eval_row-returns-then-overflow-goal is already in PROOFS.
         helper_goals.extend(_overflow_goal_names("eval_row", eval_over)[1:])
     helper_goals.extend(_err_goal_names("eval_row", plan.helper_call_count(0)))
+    simd_part_posts: list[str] = []
+    simd_plan = None
     if uses_simd(project, variant):
         helper_goals.append("eval_tile8-returns-goal")
+        ident_of = {node.index: plan.ident(node.index) for node in plan.nodes}
+        simd_plan = filter_simd_spec_reuse(
+            plan_simd_decomposition(
+                impl_expr, current_decomposition(), ident_of=ident_of
+            ),
+            spec_plan,
+        )
+        for chunk in simd_plan.unique_helpers():
+            helper_goals.append(f"{chunk.fn_name}-returns-goal")
+            simd_part_posts.append(f"{chunk.fn_name}_post")
     if helper_goals:
         text = text.replace(
             "    eval_row-returns-goal, eval_row-returns-then-overflow-goal, load_i32-returns-goal,",
@@ -1149,7 +1184,15 @@ row-width bytes row =
         )
     spec_names = all_expression_spec_names(spec_plan)
     if uses_simd(project, variant):
-        spec_names.extend(["eval_tile8_post", "tile_bit", "tile_lane"])
+        spec_names.extend(
+            [
+                "eval_tile8_post",
+                "tile_bit",
+                "tile_lane",
+                *simd_part_posts,
+                *(dag_bridge_lemma_names(simd_plan) if simd_plan is not None else ()),
+            ]
+        )
     col_imports = column_spec_imports(project)
     col_part = f"{col_imports}, " if col_imports else ""
     spec_line = (

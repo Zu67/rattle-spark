@@ -211,7 +211,7 @@ def _emit_kernel(
     if variant.simd:
         from rattle_core.simd_lowering import generate_eval_tile8
 
-        tile_src, _posts = generate_eval_tile8(project)
+        tile_src, _posts = generate_eval_tile8(project, spec_project=spec_project)
         parts.append(tile_src)
     if plan.helper_indices:
         names = ", ".join(plan.helper_fn(index) for index in sorted(plan.helper_indices))

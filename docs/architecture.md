@@ -10,9 +10,11 @@
 3. An independent checker interprets the frozen Catalyst snapshot and the
    extracted IR on a bounded domain (NULL, signs, type bounds, and every
    compare threshold), comparing every output's name and value. This is a
-   fast bounded differential semantic regression check on sampled rows, not
+   fast bounded differential semantic regression check, not
    an SMT proof and not `rattle theorem` / `rattle verdict` or compiled
-   kernels. A disagreement is a hard extraction error, not a Spark fallback.
+   kernels. `CheckResult.domain_mode` records how the row domain was built
+   (`exhaustive`, `reduced_exhaustive`, or `sampled`) along with
+   `domain_rows`. A disagreement is a hard extraction error, not a Spark fallback.
    The checker is the `python3 -m rattle_spark.check` command; typical
    runtime is a few milliseconds (budget 0.2s) for the Milestone 1 CASE
    kernel and the three known escape-class mutations. The pre-push
@@ -32,6 +34,13 @@
    `run_batch` root spec (`agrees`) stays on the original pre-optimization
    expression so an optimizer rewrite cannot introduce a shared spec+impl
    bug that passes `rattle theorem`.
+   Variant E SIMD lowering keeps small kernels as a single `eval_tile8`.
+   Large kernels are split into coarse `eval_tile8_part_i` helpers (default
+   8–16 operators) under `rattle_core.planner.DecompositionStrategy` A–F.
+   The default hybrid (`F`) adds canonical-DAG sub-lemma reuse. Helper posts
+   are stated on the existing `eN_*` spec functions; they do not weaken ANSI
+   overflow, NULL masks, evaluation order, or 8-lane bit-exact behaviour.
+   Scalar 5-op helpers are unchanged unless a config sets `apply_to_scalar`.
 7. Rattle compiles the program. An unproved build is the development path. A
 8. The driver materializes the input columns, encodes a columnar batch, runs
    the Rattle executable, and returns the output column to the caller.

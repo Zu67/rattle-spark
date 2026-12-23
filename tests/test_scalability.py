@@ -15,6 +15,9 @@ from rattle_spark.catalyst import (
 )
 from rattle_spark.check import (
     DOMAIN_CAP,
+    DOMAIN_MODE_EXHAUSTIVE,
+    DOMAIN_MODE_REDUCED_EXHAUSTIVE,
+    DOMAIN_MODE_SAMPLED,
     _domain,
     _interesting,
     check_extraction,
@@ -121,6 +124,11 @@ class DomainCapTests(unittest.TestCase):
         axes = [_interesting(DataType.INT32, extras) for _ in range(2)]
         self.assertEqual(rows, list(product(*axes)))
         self.assertLessEqual(len(rows), DOMAIN_CAP)
+        result = check_extraction(snapshot, project)
+        self.assertTrue(result.equivalent, result.witness)
+        self.assertEqual(result.domain_mode, DOMAIN_MODE_EXHAUSTIVE)
+        self.assertEqual(result.domain_rows, len(rows))
+        self.assertEqual(result.samples, result.domain_rows)
 
     def test_six_and_ten_column_domains_are_capped(self):
         for n in (6, 10):
@@ -140,6 +148,14 @@ class DomainCapTests(unittest.TestCase):
             honest = check_extraction(snapshot, project)
             self.assertTrue(honest.equivalent, honest.witness)
             self.assertLessEqual(honest.samples, DOMAIN_CAP)
+            self.assertEqual(honest.domain_rows, honest.samples)
+            self.assertIn(
+                honest.domain_mode,
+                (DOMAIN_MODE_REDUCED_EXHAUSTIVE, DOMAIN_MODE_SAMPLED),
+            )
+            payload = honest.as_dict()
+            self.assertEqual(payload["domain_mode"], honest.domain_mode)
+            self.assertEqual(payload["domain_rows"], honest.domain_rows)
 
     def test_ten_bool_columns_keep_boolean_sentinels(self):
         n = 10
@@ -190,6 +206,93 @@ class DomainCapTests(unittest.TestCase):
             self.assertTrue(any(item is False for item in col_vals))
             self.assertTrue(any(item is True for item in col_vals))
             self.assertFalse(any(type(item) is int for item in col_vals))
+
+
+class DomainModeReportingTests(unittest.TestCase):
+    def test_two_column_check_is_exhaustive(self):
+        snapshot, project = _n_col_pair(2)
+        result = check_extraction(snapshot, project)
+        self.assertTrue(result.equivalent, result.witness)
+        self.assertEqual(result.domain_mode, DOMAIN_MODE_EXHAUSTIVE)
+        self.assertEqual(result.domain_rows, result.samples)
+        self.assertGreater(result.domain_rows, 50)
+        self.assertEqual(result.as_dict()["domain_mode"], "exhaustive")
+
+    def test_four_column_zero_threshold_is_reduced_exhaustive(self):
+        # Full INT32 interesting axes exceed DOMAIN_CAP at 4 columns; the
+        # compact axes (type bounds + 0/±1) still fit, so the checker records
+        # reduced_exhaustive rather than sampled.
+        n = 4
+        names = [f"c{i}" for i in range(n)]
+        ir_fields = tuple(Field(name, DataType.INT32, True) for name in names)
+        cat_fields = tuple(CatalystField(name, CATALYST_INT, True) for name in names)
+        cols = [
+            Column(dtype=DataType.INT32, nullable=True, name=name, index=i)
+            for i, name in enumerate(names)
+        ]
+        zero = Literal(dtype=DataType.INT32, nullable=False, value=0)
+        expr = Compare(
+            dtype=DataType.BOOL,
+            nullable=True,
+            op="gt",
+            left=cols[0],
+            right=zero,
+        )
+        for col in cols[1:]:
+            expr = And(
+                dtype=DataType.BOOL,
+                nullable=True,
+                left=expr,
+                right=Compare(
+                    dtype=DataType.BOOL,
+                    nullable=True,
+                    op="gt",
+                    left=col,
+                    right=zero,
+                ),
+            )
+        project = Project(ir_fields, (("result", expr),), OverflowMode.ANSI)
+
+        def attr(name: str) -> CatalystNode:
+            return CatalystNode(
+                "AttributeReference", CATALYST_INT, True, attrs=(("name", name),)
+            )
+
+        cat_zero = CatalystNode("Literal", CATALYST_INT, False, attrs=(("value", 0),))
+        node = CatalystNode("GreaterThan", CATALYST_BOOL, True, children=(attr(names[0]), cat_zero))
+        for name in names[1:]:
+            node = CatalystNode(
+                "And",
+                CATALYST_BOOL,
+                True,
+                children=(
+                    node,
+                    CatalystNode(
+                        "GreaterThan", CATALYST_BOOL, True, children=(attr(name), cat_zero)
+                    ),
+                ),
+            )
+        snapshot = CatalystSnapshot(
+            overflow=OverflowMode.ANSI,
+            inputs=cat_fields,
+            outputs=(("result", node),),
+            source="SELECT c0 > 0 AND c1 > 0 AND ...",
+        )
+        result = check_extraction(snapshot, project)
+        self.assertTrue(result.equivalent, result.witness)
+        self.assertEqual(result.domain_mode, DOMAIN_MODE_REDUCED_EXHAUSTIVE)
+        self.assertEqual(result.domain_rows, result.samples)
+        self.assertLessEqual(result.domain_rows, DOMAIN_CAP)
+        self.assertGreater(result.domain_rows, n)
+
+    def test_ten_column_check_is_sampled(self):
+        snapshot, project = _n_col_pair(10)
+        result = check_extraction(snapshot, project)
+        self.assertTrue(result.equivalent, result.witness)
+        self.assertEqual(result.domain_mode, DOMAIN_MODE_SAMPLED)
+        self.assertEqual(result.domain_rows, result.samples)
+        self.assertEqual(result.domain_rows, DOMAIN_CAP)
+        self.assertEqual(result.as_dict()["domain_rows"], DOMAIN_CAP)
 
 
 class CanonicalMemoTests(unittest.TestCase):
