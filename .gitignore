@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.rattle-cache/
+.spark-warehouse/
+metastore_db/
+derby.log
+spark-warehouse/
+*.egg-info/
+dist/
+build/
+.venv/
+experiments/phase_zero/out/
+benchmarks/out/
+docs/measurements/
+*.rti
+.bazel-cache/

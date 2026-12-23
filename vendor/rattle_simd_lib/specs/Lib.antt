@@ -1,0 +1,199 @@
+-- Universal lane-wise AnTT specifications for rattle_simd_lib (Milestone G1).
+-- Shared 8-Lane Nullable Tile Contract (K = 8):
+--   i32 tile:  (vals: [i32; 8], valid_mask: u8, overflow_mask: u8)
+--   i64 tile:  (vals: [i64; 8], valid_mask: u8, overflow_mask: u8)
+--   bool tile: (bits: u8, valid_mask: u8)
+--
+-- Callers (e.g. rattle-spark) import these unfoldable pub postconditions and
+-- compose them without ever touching assembly or RattleAssembly proofs.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from RattleIntegers.Integer use ltb_ℤ, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.core.specs.Numbers.Int use wrapped
+from native.Bits use test_bit
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Bit k (0 <= k < 8) of a u8 mask (LSB-first, matching Arrow validity bitmaps).
+abbrev pub bit_at : ℕ → ℕ → Bool
+bit_at m k = test_bit m k
+
+-- Helper: 8-bit integer value from a lane predicate f : ℕ -> Bool.
+abbrev pub pack_mask8 : (ℕ → Bool) → ℕ
+pack_mask8 f =
+    cond (f 0) 1 0
+    + cond (f 1) 2 0
+    + cond (f 2) 4 0
+    + cond (f 3) 8 0
+    + cond (f 4) 16 0
+    + cond (f 5) 32 0
+    + cond (f 6) 64 0
+    + cond (f 7) 128 0
+
+-- Signed integer lane accessor (default 0).
+abbrev pub lane_z : List ℤ → ℕ → ℤ
+lane_z xs k = get_or xs k (pos 0)
+
+-- Signed integer equality as Bool.
+abbrev pub eqb_z : ℤ → ℤ → Bool
+eqb_z x y = not (ltb_ℤ x y) && not (ltb_ℤ y x)
+
+-- Signed range predicates: [-2^31, 2^31 - 1] and [-2^63, 2^63 - 1].
+abbrev pub fits_i32 : ℤ → Bool
+fits_i32 x = not (ltb_ℤ x (neg_ℤ (pos (2 ^ 31)))) && ltb_ℤ x (pos (2 ^ 31))
+
+abbrev pub fits_i64 : ℤ → Bool
+fits_i64 x = not (ltb_ℤ x (neg_ℤ (pos (2 ^ 63)))) && ltb_ℤ x (pos (2 ^ 63))
+
+-- ============================================================================
+-- Group 1: i32 8-Lane Wrapping Arithmetic (LEGACY mode)
+-- ============================================================================
+
+unfoldable pub v_add_i32_wrapping_post : (a b out : List ℤ) → Type 0
+v_add_i32_wrapping_post a b out =
+    (k : ℕ) → k < 8 → lane_z out k ≡ wrapped 32 (lane_z a k +ℤ lane_z b k)
+
+unfoldable pub v_sub_i32_wrapping_post : (a b out : List ℤ) → Type 0
+v_sub_i32_wrapping_post a b out =
+    (k : ℕ) → k < 8 → lane_z out k ≡ wrapped 32 (lane_z a k -ℤ lane_z b k)
+
+unfoldable pub v_mul_i32_wrapping_post : (a b out : List ℤ) → Type 0
+v_mul_i32_wrapping_post a b out =
+    (k : ℕ) → k < 8 → lane_z out k ≡ wrapped 32 (lane_z a k *ℤ lane_z b k)
+
+-- ============================================================================
+-- Group 2: i32 8-Lane Checked Arithmetic (ANSI mode, poisoned-NULL immune)
+-- ============================================================================
+
+unfoldable pub v_add_i32_checked_post : (a b : List ℤ) (valid : ℕ) (out : List ℤ) (ovf : ℕ) → Type 0
+v_add_i32_checked_post a b valid out ovf =
+    ((k : ℕ) → k < 8 → lane_z out k ≡ wrapped 32 (lane_z a k +ℤ lane_z b k))
+    × (ovf < 256)
+    × ((k : ℕ) → k < 8 → bit_at ovf k ≡ (bit_at valid k && not (fits_i32 (lane_z a k +ℤ lane_z b k))))
+
+unfoldable pub v_sub_i32_checked_post : (a b : List ℤ) (valid : ℕ) (out : List ℤ) (ovf : ℕ) → Type 0
+v_sub_i32_checked_post a b valid out ovf =
+    ((k : ℕ) → k < 8 → lane_z out k ≡ wrapped 32 (lane_z a k -ℤ lane_z b k))
+    × (ovf < 256)
+    × ((k : ℕ) → k < 8 → bit_at ovf k ≡ (bit_at valid k && not (fits_i32 (lane_z a k -ℤ lane_z b k))))
+
+unfoldable pub v_mul_i32_checked_post : (a b : List ℤ) (valid : ℕ) (out : List ℤ) (ovf : ℕ) → Type 0
+v_mul_i32_checked_post a b valid out ovf =
+    ((k : ℕ) → k < 8 → lane_z out k ≡ wrapped 32 (lane_z a k *ℤ lane_z b k))
+    × (ovf < 256)
+    × ((k : ℕ) → k < 8 → bit_at ovf k ≡ (bit_at valid k && not (fits_i32 (lane_z a k *ℤ lane_z b k))))
+
+-- ============================================================================
+-- Group 3: i64 8-Lane Wrapping Arithmetic (LEGACY mode)
+-- ============================================================================
+
+unfoldable pub v_add_i64_wrapping_post : (a b out : List ℤ) → Type 0
+v_add_i64_wrapping_post a b out =
+    (k : ℕ) → k < 8 → lane_z out k ≡ wrapped 64 (lane_z a k +ℤ lane_z b k)
+
+unfoldable pub v_sub_i64_wrapping_post : (a b out : List ℤ) → Type 0
+v_sub_i64_wrapping_post a b out =
+    (k : ℕ) → k < 8 → lane_z out k ≡ wrapped 64 (lane_z a k -ℤ lane_z b k)
+
+unfoldable pub v_mul_i64_wrapping_post : (a b out : List ℤ) → Type 0
+v_mul_i64_wrapping_post a b out =
+    (k : ℕ) → k < 8 → lane_z out k ≡ wrapped 64 (lane_z a k *ℤ lane_z b k)
+
+-- ============================================================================
+-- Group 4: i64 8-Lane Checked Arithmetic (ANSI mode, poisoned-NULL immune)
+-- ============================================================================
+
+unfoldable pub v_add_i64_checked_post : (a b : List ℤ) (valid : ℕ) (out : List ℤ) (ovf : ℕ) → Type 0
+v_add_i64_checked_post a b valid out ovf =
+    ((k : ℕ) → k < 8 → lane_z out k ≡ wrapped 64 (lane_z a k +ℤ lane_z b k))
+    × (ovf < 256)
+    × ((k : ℕ) → k < 8 → bit_at ovf k ≡ (bit_at valid k && not (fits_i64 (lane_z a k +ℤ lane_z b k))))
+
+unfoldable pub v_sub_i64_checked_post : (a b : List ℤ) (valid : ℕ) (out : List ℤ) (ovf : ℕ) → Type 0
+v_sub_i64_checked_post a b valid out ovf =
+    ((k : ℕ) → k < 8 → lane_z out k ≡ wrapped 64 (lane_z a k -ℤ lane_z b k))
+    × (ovf < 256)
+    × ((k : ℕ) → k < 8 → bit_at ovf k ≡ (bit_at valid k && not (fits_i64 (lane_z a k -ℤ lane_z b k))))
+
+unfoldable pub v_mul_i64_checked_post : (a b : List ℤ) (valid : ℕ) (out : List ℤ) (ovf : ℕ) → Type 0
+v_mul_i64_checked_post a b valid out ovf =
+    ((k : ℕ) → k < 8 → lane_z out k ≡ wrapped 64 (lane_z a k *ℤ lane_z b k))
+    × (ovf < 256)
+    × ((k : ℕ) → k < 8 → bit_at ovf k ≡ (bit_at valid k && not (fits_i64 (lane_z a k *ℤ lane_z b k))))
+
+-- ============================================================================
+-- Group 5: Signed Comparisons (8-lane -> u8 mask)
+-- ============================================================================
+
+unfoldable pub v_cmp_lt_post : (a b : List ℤ) (res : ℕ) → Type 0
+v_cmp_lt_post a b res =
+    (res < 256) × ((k : ℕ) → k < 8 → bit_at res k ≡ ltb_ℤ (lane_z a k) (lane_z b k))
+
+unfoldable pub v_cmp_gt_post : (a b : List ℤ) (res : ℕ) → Type 0
+v_cmp_gt_post a b res =
+    (res < 256) × ((k : ℕ) → k < 8 → bit_at res k ≡ ltb_ℤ (lane_z b k) (lane_z a k))
+
+unfoldable pub v_cmp_eq_post : (a b : List ℤ) (res : ℕ) → Type 0
+v_cmp_eq_post a b res =
+    (res < 256) × ((k : ℕ) → k < 8 → bit_at res k ≡ eqb_z (lane_z a k) (lane_z b k))
+
+-- ============================================================================
+-- Group 6: Masked Select (CASE WHEN) & Short-Circuit Overflow Selection
+-- ============================================================================
+
+unfoldable pub v_select_post : (cond_mask : ℕ) (t f out : List ℤ) → Type 0
+v_select_post cond_mask t f out =
+    (k : ℕ) → k < 8 → lane_z out k ≡ cond (bit_at cond_mask k) (lane_z t k) (lane_z f k)
+
+unfoldable pub v_select_overflow_post : (cond_mask t_over f_over res : ℕ) → Type 0
+v_select_overflow_post cond_mask t_over f_over res =
+    (res < 256)
+    × ((k : ℕ) → k < 8 → bit_at res k ≡ cond (bit_at cond_mask k) (bit_at t_over k) (bit_at f_over k))
+
+unfoldable pub tile_effective_overflow_post : (ovf valid res : ℕ) → Type 0
+tile_effective_overflow_post ovf valid res =
+    (res < 256)
+    × ((k : ℕ) → k < 8 → bit_at res k ≡ (bit_at ovf k && bit_at valid k))
+
+-- ============================================================================
+-- Group 7: Branchless Kleene 3-Valued SQL Logic on (bits: u8, valid_mask: u8)
+-- ============================================================================
+
+abbrev pub kleene_and_val : (av am bv bm : Bool) → Bool
+kleene_and_val av am bv bm = av && bv
+
+abbrev pub kleene_and_valid : (av am bv bm : Bool) → Bool
+kleene_and_valid av am bv bm = (am && bm) || (am && not av) || (bm && not bv)
+
+abbrev pub kleene_or_val : (av am bv bm : Bool) → Bool
+kleene_or_val av am bv bm = av || bv
+
+abbrev pub kleene_or_valid : (av am bv bm : Bool) → Bool
+kleene_or_valid av am bv bm = (am && bm) || (am && av) || (bm && bv)
+
+unfoldable pub v_kleene_and_post : (a_bits a_valid b_bits b_valid out_bits out_valid : ℕ) → Type 0
+v_kleene_and_post a_bits a_valid b_bits b_valid out_bits out_valid =
+    (out_bits < 256)
+    × (out_valid < 256)
+    × ((k : ℕ) → k < 8 →
+        bit_at out_bits k ≡ kleene_and_val (bit_at a_bits k) (bit_at a_valid k) (bit_at b_bits k) (bit_at b_valid k))
+    × ((k : ℕ) → k < 8 →
+        bit_at out_valid k ≡ kleene_and_valid (bit_at a_bits k) (bit_at a_valid k) (bit_at b_bits k) (bit_at b_valid k))
+
+unfoldable pub v_kleene_or_post : (a_bits a_valid b_bits b_valid out_bits out_valid : ℕ) → Type 0
+v_kleene_or_post a_bits a_valid b_bits b_valid out_bits out_valid =
+    (out_bits < 256)
+    × (out_valid < 256)
+    × ((k : ℕ) → k < 8 →
+        bit_at out_bits k ≡ kleene_or_val (bit_at a_bits k) (bit_at a_valid k) (bit_at b_bits k) (bit_at b_valid k))
+    × ((k : ℕ) → k < 8 →
+        bit_at out_valid k ≡ kleene_or_valid (bit_at a_bits k) (bit_at a_valid k) (bit_at b_bits k) (bit_at b_valid k))
+
+unfoldable pub v_kleene_not_post : (a_bits a_valid out_bits out_valid : ℕ) → Type 0
+v_kleene_not_post a_bits a_valid out_bits out_valid =
+    (out_bits < 256)
+    × (out_valid < 256)
+    × ((k : ℕ) → k < 8 → bit_at out_bits k ≡ not (bit_at a_bits k))
+    × ((k : ℕ) → k < 8 → bit_at out_valid k ≡ bit_at a_valid k)

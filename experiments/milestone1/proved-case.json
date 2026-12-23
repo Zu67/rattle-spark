@@ -1,0 +1,50 @@
+{
+  "elapsed": 433.56196789800015,
+  "backend": "rattle",
+  "proved": true,
+  "verdict": "proved-functional-contract",
+  "compile_seconds": 432.6088106349998,
+  "execute_seconds": 0.0008038460000534542,
+  "rows": [
+    [
+      null
+    ],
+    [
+      null
+    ],
+    [
+      111
+    ],
+    [
+      40
+    ],
+    [
+      -50
+    ],
+    [
+      2147483647
+    ]
+  ],
+  "spark_rows": [
+    [
+      null
+    ],
+    [
+      null
+    ],
+    [
+      111
+    ],
+    [
+      40
+    ],
+    [
+      -50
+    ],
+    [
+      2147483647
+    ]
+  ],
+  "match": true,
+  "optimizations": []
+}

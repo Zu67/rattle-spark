@@ -1,0 +1,34 @@
+{
+  "finding": "F-029",
+  "seed": 12345,
+  "repeats": 7,
+  "interleaved": true,
+  "artifact": "unproved-shared-library",
+  "proved": false,
+  "verdict": "unproved-so",
+  "proof_boundary": "rattle link --unproved --image",
+  "not_a_verdict": true,
+  "before_200k": {
+    "note": "Measured on main dcce316e with the Python unpack_values loop still on the hot path",
+    "python_unpack_median_seconds": 0.032378,
+    "run_numpy_e2e_median_seconds": 0.041703,
+    "run_arrow_e2e_median_seconds": 0.034293,
+    "native_kernel_median_seconds": 0.000838
+  },
+  "after": {
+    "200000": {
+      "python_unpack_median_seconds": 0.040027,
+      "run_numpy_e2e_median_seconds": 0.000877,
+      "run_arrow_e2e_median_seconds": 0.001052,
+      "run_numpy_kernel_median_seconds": 0.000769,
+      "run_arrow_kernel_median_seconds": 0.000782
+    },
+    "1000000": {
+      "python_unpack_median_seconds": 0.205466,
+      "run_numpy_e2e_median_seconds": 0.004112,
+      "run_arrow_e2e_median_seconds": 0.005051,
+      "run_numpy_kernel_median_seconds": 0.003874,
+      "run_arrow_kernel_median_seconds": 0.003991
+    }
+  }
+}

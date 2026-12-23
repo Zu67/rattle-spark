@@ -1,0 +1,56 @@
+{
+  "kernel": "Milestone 1 CASE, rattle verdict -O3",
+  "repeats": 9,
+  "same_session_median_seconds": {
+    "shm_200k": {
+      "copy": 0.00166,
+      "fused_c": 0.00210,
+      "before": 0.00247,
+      "after": 0.00225
+    },
+    "disk_200k": {
+      "copy": 0.00359,
+      "fused_c": 0.00310,
+      "before": 0.00354,
+      "after": 0.00337
+    },
+    "shm_1m": {
+      "copy": 0.00635,
+      "fused_c": 0.00873,
+      "before": 0.01137,
+      "after": 0.01104
+    },
+    "disk_1m": {
+      "copy": 0.01335,
+      "fused_c": 0.01187,
+      "before": 0.01362,
+      "after": 0.01331
+    }
+  },
+  "spark_and_pyarrow_median_seconds": {
+    "rows_200k": {"spark_collect": 0.51343, "pyarrow": 0.00392},
+    "rows_1m": {"spark_collect": 1.98334, "pyarrow": 0.01635}
+  },
+  "outputs_matched_fused_c": true,
+  "direct_cli_case_compile_seconds": {
+    "contracts": 0.886,
+    "theorem": 4.345,
+    "bodies": 0.021,
+    "verdict": 3.557,
+    "total": 8.811
+  },
+  "proved": [
+    "INT32 ANSI add",
+    "INT32 CASE",
+    "BOOL AND",
+    "BOOL OR",
+    "INT64 ANSI add",
+    "INT64 legacy add"
+  ],
+  "negative_theorem": {
+    "bool_and_output_value_flipped": "rejected",
+    "bool_or_validity_bit_left_clear": "rejected",
+    "int64_ansi_output_replaced_with_zero": "rejected",
+    "int64_legacy_validity_bit_left_clear": "rejected"
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "rows_200k": 200000,
+  "rows_1m": 1000000,
+  "input_200k": "/tmp/profile-batch/in.bin",
+  "tmpfs_200k_median_seconds": {
+    "io_only_read_write": 0.00167,
+    "fused_c": 0.00203,
+    "previous_rattle_o3": 0.00288,
+    "new_proved_rattle": 0.00237
+  },
+  "tmpfs_1m_median_seconds": {
+    "io_only_read_write": 0.00674,
+    "fused_c": 0.00867,
+    "previous_rattle_o3": 0.01316,
+    "new_proved_rattle": 0.01074
+  },
+  "tmp_file_200k_median_seconds": {
+    "fused_c": 0.00299,
+    "new_proved_rattle": 0.00341,
+    "new_unproved_rattle": 0.00550
+  },
+  "outputs_matched": {
+    "sample_case_proved_equals_c": true,
+    "rows_200k_previous_new_and_c": true,
+    "rows_1m_previous_new_and_c": true
+  },
+  "direct_cli_case_compile_seconds": 6.07,
+  "theorem_seconds": 2.98,
+  "verdict_seconds": 2.49,
+  "negative_theorem": {
+    "set_bit_does_nothing": "rejected",
+    "output_value_replaced_with_zero": "rejected"
+  },
+  "persistent_worker": {
+    "oneshot_c_median_seconds": 0.0020,
+    "pipe_worker_median_seconds": 0.0022,
+    "memfd_write_read_median_seconds": 0.00066,
+    "shm_file_write_read_median_seconds": 0.00067
+  },
+  "avx512": {
+    "processor": "x86-64-v4+vbmi2+vnni+vpopcntdq",
+    "theorem_seconds": 2.49,
+    "verdict_seconds": 2.47,
+    "program_output": [5, 1, 7, 3, 9, 5, 11, 7, 13, 9, 15, 11, 17, 13, 19, 15, 21, 17],
+    "v3_verdict": "rejected because add_small uses AVX-512",
+    "spark_kernel": "scalar; the v4 flag left the CASE binary unchanged"
+  },
+  "whole_program_case_median_seconds": 0.0023
+}

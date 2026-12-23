@@ -1,0 +1,684 @@
+[
+  {
+    "query": "int32_ansi_add",
+    "sql": "SELECT a + b AS out FROM t",
+    "nrows": 100000,
+    "ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1]|out[out=arith:add:ansi(col:0:a:int32:1,col:1:b:int32:1)]",
+    "mode": "verify-harness",
+    "c_o3_native": {
+      "label": "clang-O3-march=native",
+      "not_a_verdict": true,
+      "compile_object_seconds": 0.041728489000036006,
+      "compile_fileio_seconds": 0.07999471800002311,
+      "compile_so_seconds": 0.06550849899997502,
+      "fileio_median_s": 0.00186801000000969,
+      "fileio_samples_s": [
+        0.00195062099999177,
+        0.00186801000000969,
+        0.0018419179999682456
+      ],
+      "instruction_count": 13,
+      "call_count": 1,
+      "simd_mnemonics": [],
+      "objdump_excerpt": "0000000000000020 <rattle_run_buffers>:\n  20:\tmov    $0x4,%eax\n  25:\ttest   %rdi,%rdi\n  28:\tje     387 <rattle_run_buffers+0x367>\n  2e:\tpush   %rbp\n  2f:\tpush   %r15\n  31:\tpush   %r14\n  33:\tpush   %r13\n  35:\tpush   %r12\n  37:\tpush   %rbx\n  38:\tsub    $0x58,%rsp\n  3c:\tmov    (%rdi),%r15d\n  3f:\ttest   %r15,%r15\n  42:\tje     5a <rattle_run_buffers+0x3a>\n  44:\tcmpq   $0x0,0x28(%rdi)\n  49:\tje     379 <rattle_run_buffers+0x359>\n  4f:\tcmpq   $0x0,0x30(%rdi)\n  54:\tje     379 <rattle_run_buffers+0x359>\n  5a:\tmov    0x8(%rdi),%r13\n  5e:\ttest   %r13,%r13\n  61:\tje     379 <rattle_run_buffers+0x359>\n  67:\tmov    0x10(%rdi),%rcx\n  6b:\tmov    %rcx,0x38(%rsp)\n  70:\ttest   %rcx,%rcx\n  73:\tje     379 <rattle_run_buffers+0x359>\n  79:\tmov    0x18(%rdi),%r9\n  7d:\ttest   %r9,%r9\n  80:\tje     379 <rattle_run_buffers+0x359>\n  86:\tmov    0x20(%rdi),%rcx\n  8a:\tmov    %rcx,0x20(%rsp)\n  8f:\ttest   %rcx,%rcx\n  92:\tje     379 <rattle_run_buffers+0x359>\n  98:\txor    %esi,%esi\n  9a:\tmov    0x28(%rdi),%r11\n  9e:\tmov    0x30(%rdi),%rax\n  a2:\tmov    %rax,0x10(%rsp)\n  a7:\ttest   %r15,%r15\n  aa:\tje     309 <rattle_run_buffers+0x2e9>\n  b0:\tmov    %r9,0x18(%rsp)\n  b5:\tlea    0x7(%r15),%rdx\n  b9:\tshr    $0x3,%rdx\n  bd:\tmov    %r11,0x30(%rsp)\n  c2:\tmov    %r11,%rdi\n  c5:\txor    %esi,%esi\n  c7:\tcall   cc <rattle_run_buffers+0xac>\n  cc:\tcmp    $0x8,%r15d\n  d0:\tjae    e3 <rattle_run_buffers+0xc3>\n  d2:\txor    %esi,%esi\n  d4:\tmov    0x18(%rsp),%r9\n  d9:\tmov    0x30(%rsp),%r11\n  de:\tjmp    309 <rattle_run_buffers+0x2e9>\n  e3:\txor    %ecx,%ecx\n  e5:\txor    %edx,%edx\n  e7:\tmov    0x18(%rsp),%r9\n  ec:\tmov    %r15,0x40(%rsp)\n  f1:\tmov    %r13,0x48(%rsp)\n  f6:\tmov    0x38(%rsp),%r12\n  fb:\tnopl   0x0(%rax,%rax,1)\n 100:\tmovzbl 0x0(%r13,%rcx,1),%eax\n 106:\tmov    %rcx,0x50(%rsp)\n 10b:\tmovzbl (%r9,%rcx,1),%edi\n 110:\tand    %eax,%edi\n 112:\tmov    (%r12,%rdx,4),%eax\n 116:\tmov    %edi,%esi\n 118:\tand    $0x1,%sil\n 11c:\tmov    %sil,0xe(%rsp)\n 121:\tmov    0x20(%rsp),%rcx\n 126:\tadd    (%rcx,%rdx,4),%eax\n 129:\tseto   0xf(%rsp)\n 12e:\ttest   %sil,%sil\n 131:\tmov    $0x0,%esi\n 136:\tcmove  %esi,%eax\n 139:\tmov    0x10(%rsp),%rsi\n 13e:\tmov    %eax,(%rsi,%rdx,4)\n 141:\tmov    %rsi,%r9\n 144:\tmov    0x4(%r12,%rdx,4),%eax\n 149:\tmov    %edi,%esi\n 14b:\tand    $0x2,%esi\n 14e:\tshr    $1,%esi\n 150:\tadd    0x4(%rcx,%rdx,4),%eax\n 154:\tseto   0xd(%rsp)\n 159:\ttest   %esi,%esi\n 15b:\tcmove  %esi,%eax\n 15e:\tmov    %eax,0x4(%r9,%rdx,4)\n 163:\tmov    0x8(%r12,%rdx,4),%eax\n 168:\tmov    %edi,%ebp\n 16a:\tand    $0x4,%ebp\n 16d:\tmov    %ebp,%r13d\n 170:\tshr    $0x2,%r13d\n 174:\tadd    0x8(%rcx,%rdx,4),%eax\n 178:\tseto   0xc(%rsp)\n 17d:\ttest   %r13d,%r13d\n 180:\tcmove  %r13d,%eax\n 184:\tmov    %eax,0x8(%r9,%rdx,4)\n 189:\tmov    %r9,%r10\n 18c:\tmov    0xc(%r12,%rdx,4),%eax\n 191:\tmov    %edi,%r8d\n 194:\tand    $0x8,%r8d\n 198:\tmov    %r8d,0x2c(%rsp)\n 19d:\tshr    $0x3,%r8d\n 1a1:\tadd    0xc(%rcx,%rdx,4),%eax\n 1a5:\tseto   0xb(%rsp)\n 1aa:\ttest   %r8d,%r8d\n 1ad:\tcmove  %r8d,%eax\n 1b1:\tmov    %eax,0xc(%r9,%rdx,4)\n 1b6:\tmov    0x10(%r12,%rdx,4),%eax\n 1bb:\tmov    %edi,%ebx\n 1bd:\tand    $0x10,%ebx\n 1c0:\tmov    %ebx,%r9d\n 1c3:\tshr    $0x4,%r9d\n 1c7:\tadd    0x10(%rcx,%rdx,4),%eax\n 1cb:\tseto   0xa(%rsp)\n 1d0:\ttest   %r9d,%r9d\n 1d3:\tcmove  %r9d,%eax\n 1d7:\tmov    %eax,0x10(%r10,%rdx,4)\n 1dc:\tmov    0x14(%r12,%rdx,4),%eax\n 1e1:\tmov    %edi,%r14d\n 1e4:\tand    $0x20,%r14d\n 1e8:\tmov    %r14d,%r15d\n 1eb:\tshr    $0x5,%r15d\n 1ef:\tadd    0x14(%rcx,%rdx,4),%eax\n 1f3:\tseto   0x9(%rsp)\n 1f8:\ttest   %r15d,%r15d\n 1fb:\tcmove  %r15d,%eax\n 1ff:\tmov    %eax,0x14(%r10,%rdx,4)\n 204:\tmov    %edi,%r10d\n 207:\tand    $0x40,%r10d\n 20b:\tmov    %r10d,%r11d\n 20e:\tshr    $0x6,%r11d\n 212:\tmov    0x18(%r12,%rdx,4),%eax\n 217:\tadd    0x18(%rcx,%rdx,4),%eax\n 21b:\tseto   0x8(%rsp)\n 220:\ttest   %r11d,%r11d\n 223:\tcmove  %r11d,%eax\n 227:\tmov    0x10(%rsp),%rcx\n 22c:\tmov    %eax,0x18(%rcx,%rdx,4)\n 230:\tmov    0x1c(%r12,%rdx,4),%eax\n 235:\tmov    0x20(%rsp),%rcx\n 23a:\tadd    0x1c(%rcx,%rdx,4),%eax\n 23e:\tseto   0x7(%rsp)\n 243:\ttest   %dil,%dil\n 246:\tmov    $0x0,%ecx\n 24b:\tcmovns %ecx,%eax",
+      "shared_object": "/tmp/tmpiy4qcgap/int32_ansi_add/cso/int32_ansi_add_ansi.so",
+      "fileio_binary": "/tmp/tmpiy4qcgap/int32_ansi_add/cfile/int32_ansi_add_fileio"
+    },
+    "llvm_o3_proxy": {
+      "llvm_proxy_A_prim_never": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "A",
+        "simd_primitive_inline": "never",
+        "compile_seconds": 3.08813434700005,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 11,
+        "call_count": 5,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0021231709999938175,
+        "oneshot_samples_s": [
+          0.0021231709999938175,
+          0.0019069200000103592,
+          0.0021528759999682734
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <int32_ansi_add_A_never::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x38,%rsp\n    5b2e:\tmov    %rdi,%rbx\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5b87 <int32_ansi_add_A_never::run_batch+0x67>\n    5b37:\tcmpl   $0x314b5352,(%rsi)\n    5b3d:\tjne    5b87 <int32_ansi_add_A_never::run_batch+0x67>\n    5b3f:\tcmpl   $0x2,0x8(%rsi)\n    5b43:\tjne    5b87 <int32_ansi_add_A_never::run_batch+0x67>\n    5b45:\tcmp    $0xc,%rdx\n    5b49:\tje     5b87 <int32_ansi_add_A_never::run_batch+0x67>\n    5b4b:\tcmpb   $0x1,0xc(%rsi)\n    5b4f:\tjne    5b87 <int32_ansi_add_A_never::run_batch+0x67>\n    5b51:\tmov    0x4(%rsi),%eax\n    5b54:\tlea    0x7(%rax),%r15\n    5b58:\tshr    $0x3,%r15\n    5b5c:\tlea    0x0(,%rax,4),%r12\n    5b64:\tlea    0xd(%r15,%rax,4),%r14\n    5b69:\tcmp    %rdx,%r14\n    5b6c:\tja     5b87 <int32_ansi_add_A_never::run_batch+0x67>\n    5b6e:\tjae    5b87 <int32_ansi_add_A_never::run_batch+0x67>\n    5b70:\tcmpb   $0x1,(%rsi,%r14,1)\n    5b75:\tjne    5b87 <int32_ansi_add_A_never::run_batch+0x67>\n    5b77:\tmov    %rax,%r13\n    5b7a:\tlea    0x1(%r14,%r15,1),%rax\n    5b7f:\tadd    %r12,%rax\n    5b82:\tcmp    %rdx,%rax\n    5b85:\tjbe    5ba7 <int32_ansi_add_A_never::run_batch+0x87>\n    5b87:\tmovb   $0x4,0x8(%rbx)\n    5b8b:\tmovabs $0x8000000000000000,%rax\n    5b95:\tmov    %rax,(%rbx)\n    5b98:\tadd    $0x38,%rsp\n    5b9c:\tpop    %rbx\n    5b9d:\tpop    %r12\n    5b9f:\tpop    %r13\n    5ba1:\tpop    %r14\n    5ba3:\tpop    %r15\n    5ba5:\tpop    %rbp\n    5ba6:\tret\n    5ba7:\tlea    0x8(%rsp),%rdi\n    5bac:\tmov    %rsi,%rbp\n    5baf:\tmov    %r14,%rsi\n    5bb2:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5bb7:\tmov    %rbp,%rax\n    5bba:\tmov    0x10(%rsp),%rbp\n    5bbf:\tmov    %r13,%rcx\n    5bc2:\tmov    %ecx,%esi\n    5bc4:\tshr    $0x10,%esi\n    5bc7:\tmov    %ecx,%edx\n    5bc9:\tmovq   $0x314f5352,0x0(%rbp)\n    5bd1:\tmov    %cl,0x8(%rbp)\n    5bd4:\tmov    %ch,0x9(%rbp)\n    5bd7:\tmov    %sil,0xa(%rbp)\n    5bdb:\tshr    $0x18,%edx\n    5bde:\tmov    %dl,0xb(%rbp)\n    5be1:\tmovb   $0x1,0xc(%rbp)\n    5be5:\ttest   %r13,%r13\n    5be8:\tje     5c74 <int32_ansi_add_A_never::run_batch+0x154>\n    5bee:\tinc    %r14\n    5bf1:\tlea    (%r12,%r15,2),%rdx\n    5bf5:\tadd    %rax,%rdx\n    5bf8:\tlea    0x0(%rbp,%r15,1),%rsi\n    5bfd:\tadd    %rax,%r15\n    5c00:\tneg    %r13\n    5c03:\tmov    $0x68,%edi\n    5c08:\tjmp    5c1f <int32_ansi_add_A_never::run_batch+0xff>\n    5c0a:\tmov    %ecx,-0x193(%rsi,%rdi,4)\n    5c11:\tlea    0x1(%r13,%rdi,1),%rcx\n    5c16:\tinc    %rdi\n    5c19:\tcmp    $0x68,%rcx\n    5c1d:\tje     5c74 <int32_ansi_add_A_never::run_batch+0x154>\n    5c1f:\tlea    -0x68(%rdi),%r10\n    5c23:\tmov    %r10,%r9\n    5c26:\tshr    $0x3,%r9\n    5c2a:\tmov    %r10d,%ecx\n    5c2d:\tand    $0x7,%cl\n    5c30:\tmov    $0x1,%r8b\n    5c33:\tshl    %cl,%r8b\n    5c36:\tmovzbl 0xd(%r9,%rax,1),%r11d\n    5c3c:\tand    $0x7,%r10d\n    5c40:\txor    %ecx,%ecx\n    5c42:\tbt     %r10d,%r11d\n    5c46:\tjae    5c0a <int32_ansi_add_A_never::run_batch+0xea>\n    5c48:\tadd    %rax,%r9\n    5c4b:\tmovzbl (%r14,%r9,1),%r9d\n    5c50:\tand    %r8b,%r9b\n    5c53:\tje     5c0a <int32_ansi_add_A_never::run_batch+0xea>\n    5c55:\tmov    -0x193(%r15,%rdi,4),%ecx\n    5c5d:\tadd    -0x192(%rdx,%rdi,4),%ecx\n    5c64:\tjo     5c8c <int32_ansi_add_A_never::run_batch+0x16c>\n    5c66:\tmov    %rdi,%r9\n    5c69:\tshr    $0x3,%r9\n    5c6d:\tor     %r8b,0x0(%rbp,%r9,1)\n    5c72:\tjmp    5c0a <int32_ansi_add_A_never::run_batch+0xea>\n    5c74:\tmov    0x18(%rsp),%rax\n    5c79:\tmov    %rax,0x10(%rbx)\n    5c7d:\tvmovups 0x8(%rsp),%xmm0\n    5c83:\tvmovups %xmm0,(%rbx)\n    5c87:\tjmp    5b98 <int32_ansi_add_A_never::run_batch+0x78>\n    5c8c:\tlea    0x20(%rsp),%rdi\n    5c91:\tcall   5a30 <int32_ansi_add_A_never::overflow_bytes>\n    5c96:\tmov    0x30(%rsp),%rax\n    5c9b:\tmov    %rax,0x10(%rbx)\n    5c9f:\tvmovups 0x20(%rsp),%xmm0\n    5ca5:\tvmovups %xmm0,(%rbx)\n    5ca9:\tcmpq   $0x0,0x8(%rsp)\n    5caf:\tje     5b98 <int32_ansi_add_A_never::run_batch+0x78>\n    5cb5:\tmov    %rbp,%rdi\n    5cb8:\tcall   *0x4a162(%rip)        # 4fe20 <free@GLIBC_2.2.5>\n    5cbe:\tjmp    5b98 <int32_ansi_add_A_never::run_batch+0x78>\n    5cc3:\tmov    %rax,%rbx\n    5cc6:\tcmpq   $0x0,0x8(%rsp)\n    5ccc:\tje     5cd7 <int32_ansi_add_A_never::run_batch+0x1b7>\n    5cce:\tmov    %rbp,%rdi\n    5cd1:\tcall   *0x4a149(%rip)        # 4fe20 <free@GLIBC_2.2.5>\n    5cd7:\tmov    %rbx,%rdi\n    5cda:\tcall   4030 <_Unwind_Resume@plt>\n    5cdf:\tnop\n\n",
+        "binary": "/tmp/tmpiy4qcgap/int32_ansi_add/llvm_proxy_A_prim_never/int32_ansi_add_A_never"
+      },
+      "llvm_proxy_A_prim_always": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "A",
+        "simd_primitive_inline": "always",
+        "compile_seconds": 2.92832096799998,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 11,
+        "call_count": 5,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0020225879999884455,
+        "oneshot_samples_s": [
+          0.002166869999996379,
+          0.0020225879999884455,
+          0.001893848000008802
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <int32_ansi_add_A_always::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x38,%rsp\n    5b2e:\tmov    %rdi,%rbx\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5b87 <int32_ansi_add_A_always::run_batch+0x67>\n    5b37:\tcmpl   $0x314b5352,(%rsi)\n    5b3d:\tjne    5b87 <int32_ansi_add_A_always::run_batch+0x67>\n    5b3f:\tcmpl   $0x2,0x8(%rsi)\n    5b43:\tjne    5b87 <int32_ansi_add_A_always::run_batch+0x67>\n    5b45:\tcmp    $0xc,%rdx\n    5b49:\tje     5b87 <int32_ansi_add_A_always::run_batch+0x67>\n    5b4b:\tcmpb   $0x1,0xc(%rsi)\n    5b4f:\tjne    5b87 <int32_ansi_add_A_always::run_batch+0x67>\n    5b51:\tmov    0x4(%rsi),%eax\n    5b54:\tlea    0x7(%rax),%r15\n    5b58:\tshr    $0x3,%r15\n    5b5c:\tlea    0x0(,%rax,4),%r12\n    5b64:\tlea    0xd(%r15,%rax,4),%r14\n    5b69:\tcmp    %rdx,%r14\n    5b6c:\tja     5b87 <int32_ansi_add_A_always::run_batch+0x67>\n    5b6e:\tjae    5b87 <int32_ansi_add_A_always::run_batch+0x67>\n    5b70:\tcmpb   $0x1,(%rsi,%r14,1)\n    5b75:\tjne    5b87 <int32_ansi_add_A_always::run_batch+0x67>\n    5b77:\tmov    %rax,%r13\n    5b7a:\tlea    0x1(%r14,%r15,1),%rax\n    5b7f:\tadd    %r12,%rax\n    5b82:\tcmp    %rdx,%rax\n    5b85:\tjbe    5ba7 <int32_ansi_add_A_always::run_batch+0x87>\n    5b87:\tmovb   $0x4,0x8(%rbx)\n    5b8b:\tmovabs $0x8000000000000000,%rax\n    5b95:\tmov    %rax,(%rbx)\n    5b98:\tadd    $0x38,%rsp\n    5b9c:\tpop    %rbx\n    5b9d:\tpop    %r12\n    5b9f:\tpop    %r13\n    5ba1:\tpop    %r14\n    5ba3:\tpop    %r15\n    5ba5:\tpop    %rbp\n    5ba6:\tret\n    5ba7:\tlea    0x8(%rsp),%rdi\n    5bac:\tmov    %rsi,%rbp\n    5baf:\tmov    %r14,%rsi\n    5bb2:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5bb7:\tmov    %rbp,%rax\n    5bba:\tmov    0x10(%rsp),%rbp\n    5bbf:\tmov    %r13,%rcx\n    5bc2:\tmov    %ecx,%esi\n    5bc4:\tshr    $0x10,%esi\n    5bc7:\tmov    %ecx,%edx\n    5bc9:\tmovq   $0x314f5352,0x0(%rbp)\n    5bd1:\tmov    %cl,0x8(%rbp)\n    5bd4:\tmov    %ch,0x9(%rbp)\n    5bd7:\tmov    %sil,0xa(%rbp)\n    5bdb:\tshr    $0x18,%edx\n    5bde:\tmov    %dl,0xb(%rbp)\n    5be1:\tmovb   $0x1,0xc(%rbp)\n    5be5:\ttest   %r13,%r13\n    5be8:\tje     5c74 <int32_ansi_add_A_always::run_batch+0x154>\n    5bee:\tinc    %r14\n    5bf1:\tlea    (%r12,%r15,2),%rdx\n    5bf5:\tadd    %rax,%rdx\n    5bf8:\tlea    0x0(%rbp,%r15,1),%rsi\n    5bfd:\tadd    %rax,%r15\n    5c00:\tneg    %r13\n    5c03:\tmov    $0x68,%edi\n    5c08:\tjmp    5c1f <int32_ansi_add_A_always::run_batch+0xff>\n    5c0a:\tmov    %ecx,-0x193(%rsi,%rdi,4)\n    5c11:\tlea    0x1(%r13,%rdi,1),%rcx\n    5c16:\tinc    %rdi\n    5c19:\tcmp    $0x68,%rcx\n    5c1d:\tje     5c74 <int32_ansi_add_A_always::run_batch+0x154>\n    5c1f:\tlea    -0x68(%rdi),%r10\n    5c23:\tmov    %r10,%r9\n    5c26:\tshr    $0x3,%r9\n    5c2a:\tmov    %r10d,%ecx\n    5c2d:\tand    $0x7,%cl\n    5c30:\tmov    $0x1,%r8b\n    5c33:\tshl    %cl,%r8b\n    5c36:\tmovzbl 0xd(%r9,%rax,1),%r11d\n    5c3c:\tand    $0x7,%r10d\n    5c40:\txor    %ecx,%ecx\n    5c42:\tbt     %r10d,%r11d\n    5c46:\tjae    5c0a <int32_ansi_add_A_always::run_batch+0xea>\n    5c48:\tadd    %rax,%r9\n    5c4b:\tmovzbl (%r14,%r9,1),%r9d\n    5c50:\tand    %r8b,%r9b\n    5c53:\tje     5c0a <int32_ansi_add_A_always::run_batch+0xea>\n    5c55:\tmov    -0x193(%r15,%rdi,4),%ecx\n    5c5d:\tadd    -0x192(%rdx,%rdi,4),%ecx\n    5c64:\tjo     5c8c <int32_ansi_add_A_always::run_batch+0x16c>\n    5c66:\tmov    %rdi,%r9\n    5c69:\tshr    $0x3,%r9\n    5c6d:\tor     %r8b,0x0(%rbp,%r9,1)\n    5c72:\tjmp    5c0a <int32_ansi_add_A_always::run_batch+0xea>\n    5c74:\tmov    0x18(%rsp),%rax\n    5c79:\tmov    %rax,0x10(%rbx)\n    5c7d:\tvmovups 0x8(%rsp),%xmm0\n    5c83:\tvmovups %xmm0,(%rbx)\n    5c87:\tjmp    5b98 <int32_ansi_add_A_always::run_batch+0x78>\n    5c8c:\tlea    0x20(%rsp),%rdi\n    5c91:\tcall   5a30 <int32_ansi_add_A_always::overflow_bytes>\n    5c96:\tmov    0x30(%rsp),%rax\n    5c9b:\tmov    %rax,0x10(%rbx)\n    5c9f:\tvmovups 0x20(%rsp),%xmm0\n    5ca5:\tvmovups %xmm0,(%rbx)\n    5ca9:\tcmpq   $0x0,0x8(%rsp)\n    5caf:\tje     5b98 <int32_ansi_add_A_always::run_batch+0x78>\n    5cb5:\tmov    %rbp,%rdi\n    5cb8:\tcall   *0x4a162(%rip)        # 4fe20 <free@GLIBC_2.2.5>\n    5cbe:\tjmp    5b98 <int32_ansi_add_A_always::run_batch+0x78>\n    5cc3:\tmov    %rax,%rbx\n    5cc6:\tcmpq   $0x0,0x8(%rsp)\n    5ccc:\tje     5cd7 <int32_ansi_add_A_always::run_batch+0x1b7>\n    5cce:\tmov    %rbp,%rdi\n    5cd1:\tcall   *0x4a149(%rip)        # 4fe20 <free@GLIBC_2.2.5>\n    5cd7:\tmov    %rbx,%rdi\n    5cda:\tcall   4030 <_Unwind_Resume@plt>\n    5cdf:\tnop\n\n",
+        "binary": "/tmp/tmpiy4qcgap/int32_ansi_add/llvm_proxy_A_prim_always/int32_ansi_add_A_always"
+      },
+      "llvm_proxy_E_prim_never": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "E",
+        "simd_primitive_inline": "never",
+        "compile_seconds": 3.0723680500000228,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 25,
+        "call_count": 8,
+        "primitive_calls": [
+          "int32_ansi_add_E_never::rattle_simd_lib::v_add_i32_checked",
+          "int32_ansi_add_E_never::rattle_simd_lib::v_select_i32"
+        ],
+        "helpers_called": [
+          "v_add",
+          "v_select"
+        ],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0022444130000280893,
+        "oneshot_samples_s": [
+          0.002666751999981898,
+          0.0022444130000280893,
+          0.002017199000022174
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005a30 <int32_ansi_add_E_never::rattle_simd_lib::v_add_i32_checked>:\n    5a30:\tmov    (%rsi),%eax\n    5a32:\tadd    (%rdx),%eax\n    5a34:\tseto   %r8b\n    5a38:\tmov    %eax,(%rdi)\n    5a3a:\tmov    0x4(%rsi),%eax\n    5a3d:\tadd    0x4(%rdx),%eax\n    5a40:\tseto   %r9b\n    5a44:\tmov    %eax,0x4(%rdi)\n    5a47:\tadd    %r9b,%r9b\n    5a4a:\tor     %r8b,%r9b\n    5a4d:\tmov    0x8(%rsi),%eax\n    5a50:\tadd    0x8(%rdx),%eax\n    5a53:\tseto   %r8b\n    5a57:\tmov    %eax,0x8(%rdi)\n    5a5a:\tshl    $0x2,%r8b\n    5a5e:\tor     %r9b,%r8b\n    5a61:\tmov    0xc(%rsi),%eax\n    5a64:\tadd    0xc(%rdx),%eax\n    5a67:\tseto   %r9b\n    5a6b:\tmov    %eax,0xc(%rdi)\n    5a6e:\tshl    $0x3,%r9b\n    5a72:\tor     %r8b,%r9b\n    5a75:\tmov    0x10(%rsi),%eax\n    5a78:\tadd    0x10(%rdx),%eax\n    5a7b:\tseto   %r8b\n    5a7f:\tmov    %eax,0x10(%rdi)\n    5a82:\tshl    $0x4,%r8b\n    5a86:\tor     %r9b,%r8b\n    5a89:\tmov    0x14(%rsi),%eax\n    5a8c:\tadd    0x14(%rdx),%eax\n    5a8f:\tseto   %r9b\n    5a93:\tmov    %eax,0x14(%rdi)\n    5a96:\tshl    $0x5,%r9b\n    5a9a:\tor     %r8b,%r9b\n    5a9d:\tmov    0x18(%rsi),%eax\n    5aa0:\tadd    0x18(%rdx),%eax\n    5aa3:\tseto   %r8b\n    5aa7:\tmov    %eax,0x18(%rdi)\n    5aaa:\tshl    $0x6,%r8b\n    5aae:\tmov    0x1c(%rsi),%esi\n    5ab1:\tadd    0x1c(%rdx),%esi\n    5ab4:\tseto   %al\n    5ab7:\tmov    %esi,0x1c(%rdi)\n    5aba:\tshl    $0x7,%al\n    5abd:\tor     %r8b,%al\n    5ac0:\tor     %r9b,%al\n    5ac3:\tand    %cl,%al\n    5ac5:\tret\n    5ac6:\tcs nopw 0x0(%rax,%rax,1)\n\n0000000000005ad0 <int32_ansi_add_E_never::rattle_simd_lib::v_select_i32>:\n    5ad0:\ttest   $0x1,%sil\n    5ad4:\tmov    %rdx,%rax\n    5ad7:\tcmove  %rcx,%rax\n    5adb:\tmov    (%rax),%eax\n    5add:\tmov    %eax,(%rdi)\n    5adf:\ttest   $0x2,%sil\n    5ae3:\tmov    %rdx,%rax\n    5ae6:\tcmove  %rcx,%rax\n    5aea:\tmov    0x4(%rax),%eax\n    5aed:\tmov    %eax,0x4(%rdi)\n    5af0:\ttest   $0x4,%sil\n    5af4:\tmov    %rdx,%rax\n    5af7:\tcmove  %rcx,%rax\n    5afb:\tmov    0x8(%rax),%eax\n    5afe:\tmov    %eax,0x8(%rdi)\n    5b01:\ttest   $0x8,%sil\n    5b05:\tmov    %rdx,%rax\n    5b08:\tcmove  %rcx,%rax\n    5b0c:\tmov    0xc(%rax),%eax\n    5b0f:\tmov    %eax,0xc(%rdi)\n    5b12:\ttest   $0x10,%sil\n    5b16:\tmov    %rdx,%rax\n    5b19:\tcmove  %rcx,%rax\n    5b1d:\tmov    0x10(%rax),%eax\n    5b20:\tmov    %eax,0x10(%rdi)\n    5b23:\ttest   $0x20,%sil\n    5b27:\tmov    %rdx,%rax\n    5b2a:\tcmove  %rcx,%rax\n    5b2e:\tmov    0x14(%rax),%eax\n    5b31:\tmov    %eax,0x14(%rdi)\n    5b34:\ttest   $0x40,%sil\n    5b38:\tmov    %rdx,%rax\n    5b3b:\tcmove  %rcx,%rax\n    5b3f:\tmov    0x18(%rax),%eax\n    5b42:\tmov    %eax,0x18(%rdi)\n    5b45:\ttest   %sil,%sil\n    5b48:\tcmovs  %rdx,%rcx\n    5b4c:\tmov    0x1c(%rcx),%eax\n    5b4f:\tmov    %eax,0x1c(%rdi)\n    5b52:\tret\n    5b53:\tcs nopw 0x0(%rax,%rax,1)\n    5b5d:\tnopl   (%rax)\n\n0000000000005c50 <int32_ansi_add_E_never::run_batch>:\n    5c50:\tpush   %rbp\n    5c51:\tpush   %r15\n    5c53:\tpush   %r14\n    5c55:\tpush   %r13\n    5c57:\tpush   %r12\n    5c59:\tpush   %rbx\n    5c5a:\tsub    $0x108,%rsp\n    5c61:\tmov    %rdi,%rbx\n    5c64:\tcmp    $0xc,%rdx\n    5c68:\tjb     5cbc <int32_ansi_add_E_never::run_batch+0x6c>\n    5c6a:\tcmpl   $0x314b5352,(%rsi)\n    5c70:\tjne    5cbc <int32_ansi_add_E_never::run_batch+0x6c>\n    5c72:\tcmpl   $0x2,0x8(%rsi)\n    5c76:\tjne    5cbc <int32_ansi_add_E_never::run_batch+0x6c>\n    5c78:\tcmp    $0xc,%rdx\n    5c7c:\tje     5cbc <int32_ansi_add_E_never::run_batch+0x6c>\n    5c7e:\tcmpb   $0x1,0xc(%rsi)\n    5c82:\tjne    5cbc <int32_ansi_add_E_never::run_batch+0x6c>\n    5c84:\tmov    0x4(%rsi),%ecx\n    5c87:\tlea    0x7(%rcx),%rdi\n    5c8b:\tshr    $0x3,%rdi\n    5c8f:\tlea    0x0(,%rcx,4),%r8\n    5c97:\tlea    0xd(%rdi,%rcx,4),%rax\n    5c9c:\tcmp    %rdx,%rax\n    5c9f:\tja     5cbc <int32_ansi_add_E_never::run_batch+0x6c>\n    5ca1:\tjae    5cbc <int32_ansi_add_E_never::run_batch+0x6c>\n    5ca3:\tcmpb   $0x1,(%rsi,%rax,1)\n    5ca7:\tjne    5cbc <int32_ansi_add_E_never::run_batch+0x6c>\n    5ca9:\tmov    %rcx,0x8(%rsp)\n    5cae:\tlea    0x1(%rax,%rdi,1),%r12\n    5cb3:\tlea    (%r12,%r8,1),%rcx\n    5cb7:\tcmp    %rdx,%rcx\n    5cba:\tjbe    5cdf <int32_ansi_add_E_never::run_batch+0x8f>\n    5cbc:\tmovb   $0x4,0x8(%rbx)\n    5cc0:\tmovabs $0x8000000000000000,%rax\n    5cca:\tmov    %rax,(%rbx)\n    5ccd:\tadd    $0x108,%rsp\n    5cd4:\tpop    %rbx\n    5cd5:\tpop    %r12\n    5cd7:\tpop    %r13\n    5cd9:\tpop    %r14\n    5cdb:\tpop    %r15\n    5cdd:\tpop    %rbp\n    5cde:\tret\n    5cdf:\tmov    %r8,0x50(%rsp)\n    5ce4:\tmov    %rdi,0x18(%rsp)\n    5ce9:\tlea    0x1(%rax),%rcx\n    5ced:\tmov    %rcx,0x20(%rsp)\n    5cf2:\tlea    0x68(%rsp),%rdi\n    5cf7:\tmov    %rsi,0x28(%rsp)\n    5cfc:\tmov    %rax,%rsi\n    5cff:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5d04:\tmov    0x28(%rsp),%rax\n    5d09:\tmov    0x70(%rsp),%rsi\n    5d0e:\tmov    0x8(%rsp),%rcx\n    5d13:\tmov    %ecx,%edi\n    5d15:\tshr    $0x10,%edi\n    5d18:\tmov    %ecx,%edx\n    5d1a:\tmovq   $0x314f5352,(%rsi)\n    5d21:\tmov    %cl,0x8(%rsi)\n    5d24:\tmov    %ch,0x9(%rsi)\n    5d27:\tmov    %dil,0xa(%rsi)\n    5d2b:\tshr    $0x1",
+        "binary": "/tmp/tmpiy4qcgap/int32_ansi_add/llvm_proxy_E_prim_never/int32_ansi_add_E_never"
+      },
+      "llvm_proxy_E_prim_always": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "E",
+        "simd_primitive_inline": "always",
+        "compile_seconds": 3.056127564999997,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 24,
+        "call_count": 6,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0022457590000044547,
+        "oneshot_samples_s": [
+          0.0022457590000044547,
+          0.002467279000029521,
+          0.002082854999969186
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <int32_ansi_add_E_always::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x78,%rsp\n    5b2e:\tmov    %rdi,%rbx\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5b87 <int32_ansi_add_E_always::run_batch+0x67>\n    5b37:\tcmpl   $0x314b5352,(%rsi)\n    5b3d:\tjne    5b87 <int32_ansi_add_E_always::run_batch+0x67>\n    5b3f:\tcmpl   $0x2,0x8(%rsi)\n    5b43:\tjne    5b87 <int32_ansi_add_E_always::run_batch+0x67>\n    5b45:\tcmp    $0xc,%rdx\n    5b49:\tje     5b87 <int32_ansi_add_E_always::run_batch+0x67>\n    5b4b:\tcmpb   $0x1,0xc(%rsi)\n    5b4f:\tjne    5b87 <int32_ansi_add_E_always::run_batch+0x67>\n    5b51:\tmov    0x4(%rsi),%ecx\n    5b54:\tlea    0x7(%rcx),%rdi\n    5b58:\tshr    $0x3,%rdi\n    5b5c:\tlea    0x0(,%rcx,4),%r8\n    5b64:\tlea    0xd(%rdi,%rcx,4),%rax\n    5b69:\tcmp    %rdx,%rax\n    5b6c:\tja     5b87 <int32_ansi_add_E_always::run_batch+0x67>\n    5b6e:\tjae    5b87 <int32_ansi_add_E_always::run_batch+0x67>\n    5b70:\tcmpb   $0x1,(%rsi,%rax,1)\n    5b74:\tjne    5b87 <int32_ansi_add_E_always::run_batch+0x67>\n    5b76:\tmov    %rcx,(%rsp)\n    5b7a:\tlea    0x1(%rax,%rdi,1),%rcx\n    5b7f:\tadd    %r8,%rcx\n    5b82:\tcmp    %rdx,%rcx\n    5b85:\tjbe    5ba7 <int32_ansi_add_E_always::run_batch+0x87>\n    5b87:\tmovb   $0x4,0x8(%rbx)\n    5b8b:\tmovabs $0x8000000000000000,%rax\n    5b95:\tmov    %rax,(%rbx)\n    5b98:\tadd    $0x78,%rsp\n    5b9c:\tpop    %rbx\n    5b9d:\tpop    %r12\n    5b9f:\tpop    %r13\n    5ba1:\tpop    %r14\n    5ba3:\tpop    %r15\n    5ba5:\tpop    %rbp\n    5ba6:\tret\n    5ba7:\tmov    %r8,0x18(%rsp)\n    5bac:\tmov    %rdi,0x20(%rsp)\n    5bb1:\tlea    0x1(%rax),%rcx\n    5bb5:\tmov    %rcx,0x28(%rsp)\n    5bba:\tlea    0x48(%rsp),%rdi\n    5bbf:\tmov    %rsi,0x10(%rsp)\n    5bc4:\tmov    %rax,%rsi\n    5bc7:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5bcc:\tmov    0x50(%rsp),%rax\n    5bd1:\tmov    (%rsp),%rcx\n    5bd5:\tmov    %ecx,%esi\n    5bd7:\tshr    $0x10,%esi\n    5bda:\tmov    %ecx,%edx\n    5bdc:\tmovq   $0x314f5352,(%rax)\n    5be3:\tmov    %cl,0x8(%rax)\n    5be6:\tmov    %ch,0x9(%rax)\n    5be9:\tmov    %sil,0xa(%rax)\n    5bed:\tshr    $0x18,%edx\n    5bf0:\tmov    %dl,0xb(%rax)\n    5bf3:\tmov    %rax,0x8(%rsp)\n    5bf8:\tmovb   $0x1,0xc(%rax)\n    5bfc:\tcmp    $0x8,%ecx\n    5bff:\tjb     5d87 <int32_ansi_add_E_always::run_batch+0x267>\n    5c05:\tmov    (%rsp),%rax\n    5c09:\tshr    $0x3,%eax\n    5c0c:\tmov    %rax,0x30(%rsp)\n    5c11:\tmov    0x28(%rsp),%rax\n    5c16:\tmov    0x10(%rsp),%rcx\n    5c1b:\tadd    %rcx,%rax\n    5c1e:\tmov    %rax,0x38(%rsp)\n    5c23:\tmov    0x20(%rsp),%r8\n    5c28:\tmov    0x18(%rsp),%rax\n    5c2d:\tlea    0x2a(%rax,%r8,2),%rsi\n    5c32:\txor    %r9d,%r9d\n    5c35:\tmov    0x10(%rsp),%rax\n    5c3a:\tmov    0xd(%rax,%r8,1),%r10d\n    5c3f:\tmov    0x11(%rax,%r8,1),%r11d\n    5c44:\tmov    0x15(%rax,%r8,1),%r13d\n    5c49:\tmov    0x19(%rax,%r8,1),%r14d\n    5c4e:\tmov    0x1d(%rax,%r8,1),%edx\n    5c53:\tmov    0x21(%rax,%r8,1),%ecx\n    5c58:\tmov    0x25(%rax,%r8,1),%r12d\n    5c5d:\tmov    0x38(%rsp),%rdi\n    5c62:\tmovzbl (%rdi,%r9,1),%edi\n    5c67:\tmov    %r9,0x40(%rsp)\n    5c6c:\tand    0xd(%rax,%r9,1),%dil\n    5c71:\tadd    -0x1c(%rax,%rsi,1),%r10d\n    5c76:\tseto   %bpl\n    5c7a:\tadd    -0x18(%rax,%rsi,1),%r11d\n    5c7f:\tseto   %r15b\n    5c83:\tadd    %r15b,%r15b\n    5c86:\tor     %bpl,%r15b\n    5c89:\tadd    -0x14(%rax,%rsi,1),%r13d\n    5c8e:\tseto   %bpl\n    5c92:\tshl    $0x2,%bpl\n    5c96:\tor     %r15b,%bpl\n    5c99:\tadd    -0x10(%rax,%rsi,1),%r14d\n    5c9e:\tseto   %r15b\n    5ca2:\tshl    $0x3,%r15b\n    5ca6:\tor     %bpl,%r15b\n    5ca9:\tadd    -0xc(%rax,%rsi,1),%edx\n    5cad:\tseto   %bpl\n    5cb1:\tshl    $0x4,%bpl\n    5cb5:\tor     %r15b,%bpl\n    5cb8:\tadd    -0x8(%rax,%rsi,1),%ecx\n    5cbc:\tseto   %r15b\n    5cc0:\tshl    $0x5,%r15b\n    5cc4:\tor     %bpl,%r15b\n    5cc7:\tadd    -0x4(%rax,%rsi,1),%r12d\n    5ccc:\tmov    0x29(%rax,%r8,1),%ebp\n    5cd1:\tseto   %r9b\n    5cd5:\tshl    $0x6,%r9b\n    5cd9:\tadd    (%rax,%rsi,1),%ebp\n    5cdc:\tseto   %al\n    5cdf:\tshl    $0x7,%al\n    5ce2:\tor     %r9b,%al\n    5ce5:\tor     %r15b,%al\n    5ce8:\ttest   %dil,%al\n    5ceb:\tjne    5e67 <int32_ansi_add_E_always::run_batch+0x347>\n    5cf1:\ttest   %dil,%dil\n    5cf4:\tmov    $0x0,%r9d\n    5cfa:\tcmovns %r9d,%ebp\n    5cfe:\ttest   $0x40,%dil\n    5d02:\tcmove  %r9d,%r12d\n    5d06:\ttest   $0x20,%dil\n    5d0a:\tcmove  %r9d,%ecx\n    5d0e:\ttest   $0x10,%dil\n    5d12:\tcmove  %r9d,%edx\n    5d16:\ttest   $0x8,%dil\n    5d1a:\tcmove  %r9d,%r14d\n    5d1e:\ttest   $0x4,%dil\n    5d22:\tcmove  %r9d,%r13d\n    5d26:\ttest   $0x2,%dil\n    5d2a:\tcmove  %r9d,%r11d\n    5d2e:\ttest   $0x1,%dil\n    5d32:\tmov    0x8(%rsp),%rax\n    5d37:\tmov    0x40(%rsp),%r15\n    5d3c:\tmov    %dil,0xd(%rax,%r15,1)\n    5d41:\tcmove  %r9d,%r10d\n    5d45:\tmov    %r10d,0xd(%rax,%r8,1)\n    5d4a:\tmov    %r11d,0x11(%rax,%r8,1)\n    5d4f:\tmov    %r13d,0x15(%rax,%r8,1)\n    5d54:\tmov    %r14d,0x19(%rax,%r8,1)\n    5d59:\tmov    %edx,0x1d(%rax,%r8,1)\n    5d5e:\tmov    %ecx,0x21",
+        "binary": "/tmp/tmpiy4qcgap/int32_ansi_add/llvm_proxy_E_prim_always/int32_ansi_add_E_always"
+      }
+    },
+    "verified_pie": {
+      "A": {
+        "variant": "A",
+        "status": "skipped-no-rattle",
+        "label": "skipped-no-rattle",
+        "proved": false,
+        "compile_seconds": null,
+        "verify_seconds": null,
+        "sha256": null,
+        "binary": null,
+        "note": "This VM has --skip-rattle-on-vm/--verify-mode set. No verified-executable timings are claimed."
+      },
+      "E": {
+        "variant": "E",
+        "status": "skipped-no-rattle",
+        "label": "skipped-no-rattle",
+        "proved": false,
+        "compile_seconds": null,
+        "verify_seconds": null,
+        "sha256": null,
+        "binary": null,
+        "note": "This VM has --skip-rattle-on-vm/--verify-mode set. No verified-executable timings are claimed."
+      }
+    },
+    "optional_engines": {
+      "pyarrow": {
+        "skipped": "No module named 'pyarrow'"
+      },
+      "duckdb": {
+        "skipped": "No module named 'duckdb'"
+      },
+      "pyspark": {
+        "skipped": "No module named 'pyspark'"
+      }
+    }
+  },
+  {
+    "query": "int32_ansi_mul_add",
+    "sql": "SELECT a * b + c AS out FROM t",
+    "nrows": 100000,
+    "ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1,c:int32:1]|out[out=arith:add:ansi(arith:mul:ansi(col:0:a:int32:1,col:1:b:int32:1),col:2:c:int32:1)]",
+    "mode": "verify-harness",
+    "c_o3_native": {
+      "label": "clang-O3-march=native",
+      "not_a_verdict": true,
+      "compile_object_seconds": 0.06088973999999325,
+      "compile_fileio_seconds": 0.09194815000000744,
+      "compile_so_seconds": 0.06742490599998519,
+      "fileio_median_s": 0.001942279999980201,
+      "fileio_samples_s": [
+        0.0020191859999840744,
+        0.001942279999980201,
+        0.001909342999965702
+      ],
+      "instruction_count": 14,
+      "call_count": 1,
+      "simd_mnemonics": [
+        "vmovdqa"
+      ],
+      "objdump_excerpt": "0000000000000020 <rattle_run_buffers>:\n  20:\tmov    $0x4,%eax\n  25:\ttest   %rdi,%rdi\n  28:\tje     6d2 <rattle_run_buffers+0x6b2>\n  2e:\tpush   %rbp\n  2f:\tpush   %r15\n  31:\tpush   %r14\n  33:\tpush   %r13\n  35:\tpush   %r12\n  37:\tpush   %rbx\n  38:\tsub    $0x98,%rsp\n  3f:\tmov    (%rdi),%r14d\n  42:\ttest   %r14,%r14\n  45:\tje     5d <rattle_run_buffers+0x3d>\n  47:\tcmpq   $0x0,0x38(%rdi)\n  4c:\tje     6c1 <rattle_run_buffers+0x6a1>\n  52:\tcmpq   $0x0,0x40(%rdi)\n  57:\tje     6c1 <rattle_run_buffers+0x6a1>\n  5d:\tmov    0x8(%rdi),%r15\n  61:\ttest   %r15,%r15\n  64:\tje     6c1 <rattle_run_buffers+0x6a1>\n  6a:\tmov    0x10(%rdi),%rcx\n  6e:\tmov    %rcx,0x70(%rsp)\n  73:\ttest   %rcx,%rcx\n  76:\tje     6c1 <rattle_run_buffers+0x6a1>\n  7c:\tmov    0x18(%rdi),%r13\n  80:\ttest   %r13,%r13\n  83:\tje     6c1 <rattle_run_buffers+0x6a1>\n  89:\tmov    0x20(%rdi),%rcx\n  8d:\tmov    %rcx,0x68(%rsp)\n  92:\ttest   %rcx,%rcx\n  95:\tje     6c1 <rattle_run_buffers+0x6a1>\n  9b:\tmov    0x28(%rdi),%rcx\n  9f:\tmov    %rcx,0x60(%rsp)\n  a4:\ttest   %rcx,%rcx\n  a7:\tje     6c1 <rattle_run_buffers+0x6a1>\n  ad:\tmov    0x30(%rdi),%rcx\n  b1:\tmov    %rcx,0x8(%rsp)\n  b6:\ttest   %rcx,%rcx\n  b9:\tje     6c1 <rattle_run_buffers+0x6a1>\n  bf:\tmov    0x38(%rdi),%rax\n  c3:\tmov    0x40(%rdi),%rcx\n  c7:\tmov    %rcx,0x58(%rsp)\n  cc:\ttest   %r14,%r14\n  cf:\tmov    %rax,0x50(%rsp)\n  d4:\tje     ee <rattle_run_buffers+0xce>\n  d6:\tlea    0x7(%r14),%rdx\n  da:\tshr    $0x3,%rdx\n  de:\tmov    %rax,%rdi\n  e1:\txor    %esi,%esi\n  e3:\tcall   e8 <rattle_run_buffers+0xc8>\n  e8:\tcmp    $0x8,%r14d\n  ec:\tjae    f5 <rattle_run_buffers+0xd5>\n  ee:\txor    %edx,%edx\n  f0:\tjmp    5df <rattle_run_buffers+0x5bf>\n  f5:\tvmovdqa 0x0(%rip),%xmm0        # fd <rattle_run_buffers+0xdd>\n  fd:\tvmovdqa 0x0(%rip),%xmm1        # 105 <rattle_run_buffers+0xe5>\n 105:\tvpbroadcastd 0x0(%rip),%xmm2        # 10e <rattle_run_buffers+0xee>\n 10e:\tvmovdqa 0x0(%rip),%xmm3        # 116 <rattle_run_buffers+0xf6>\n 116:\tmov    $0xfb,%al\n 118:\tkmovd  %eax,%k0\n 11c:\tkmovw  %k0,0x6(%rsp)\n 122:\tvmovdqa 0x0(%rip),%ymm4        # 12a <rattle_run_buffers+0x10a>\n 12a:\tvpbroadcastd 0x0(%rip),%xmm5        # 133 <rattle_run_buffers+0x113>\n 133:\txor    %esi,%esi\n 135:\txor    %ecx,%ecx\n 137:\tmov    %r14,0x88(%rsp)\n 13f:\tmov    %r15,0x80(%rsp)\n 147:\tmov    %r13,0x78(%rsp)\n 14c:\tnopl   0x0(%rax)\n 150:\tmovzbl (%r15,%rsi,1),%eax\n 155:\tmovzbl 0x0(%r13,%rsi,1),%edx\n 15b:\tand    %eax,%edx\n 15d:\tmov    0x60(%rsp),%rax\n 162:\tmov    %rsi,0x90(%rsp)\n 16a:\tmovzbl (%rax,%rsi,1),%edi\n 16e:\tmov    %edx,%eax\n 170:\tmov    %edx,%r10d\n 173:\tmov    %edx,0x18(%rsp)\n 177:\tnot    %eax\n 179:\tmov    0x70(%rsp),%r12\n 17e:\tmov    (%r12,%rcx,4),%esi\n 182:\tmov    %edi,%r15d\n 185:\tmov    %edi,%r11d\n 188:\tand    $0x1,%r15d\n 18c:\tmov    %r15d,0x48(%rsp)\n 191:\txor    $0x1,%r15d\n 195:\tmov    %eax,%edi\n 197:\tand    $0x1,%edi\n 19a:\tmov    %edi,0x40(%rsp)\n 19e:\tmov    0x68(%rsp),%rbx\n 1a3:\timul   (%rbx,%rcx,4),%esi\n 1a7:\tseto   %dl\n 1aa:\tmov    %edx,0x4c(%rsp)\n 1ae:\tmov    0x8(%rsp),%rdx\n 1b3:\tadd    (%rdx,%rcx,4),%esi\n 1b6:\tseto   %r8b\n 1ba:\tmov    %r8d,0x44(%rsp)\n 1bf:\tor     %edi,%r15d\n 1c2:\tmov    %r15d,0x14(%rsp)\n 1c7:\tmov    $0x0,%r8d\n 1cd:\tcmovne %r8d,%esi\n 1d1:\txor    %edi,%edi\n 1d3:\tmov    0x58(%rsp),%r8\n 1d8:\tmov    %esi,(%r8,%rcx,4)\n 1dc:\tmov    %r8,%r9\n 1df:\tmov    0x4(%r12,%rcx,4),%r8d\n 1e4:\tmov    %r11d,%esi\n 1e7:\tmov    %r11d,%r15d\n 1ea:\tand    $0x2,%esi\n 1ed:\tmov    %esi,0x3c(%rsp)\n 1f1:\tshr    $1,%esi\n 1f3:\txor    $0x1,%esi\n 1f6:\txor    %r11d,%r11d\n 1f9:\ttest   $0x2,%r10b\n 1fd:\tsete   %r11b\n 201:\tmov    %r11d,0x30(%rsp)\n 206:\timul   0x4(%rbx,%rcx,4),%r8d\n 20c:\tseto   %r10b\n 210:\tmov    %r10d,0x38(%rsp)\n 215:\tadd    0x4(%rdx,%rcx,4),%r8d\n 21a:\tseto   %r10b\n 21e:\tmov    %r10d,0x34(%rsp)\n 223:\tor     %r11d,%esi\n 226:\tcmovne %edi,%r8d\n 22a:\tmov    %r8d,0x4(%r9,%rcx,4)\n 22f:\tvpbroadcastd %eax,%xmm6\n 235:\tmov    0x8(%r12,%rcx,4),%eax\n 23a:\timul   0x8(%rbx,%rcx,4),%eax\n 23f:\tseto   %r8b\n 243:\tmov    %r8d,0x2c(%rsp)\n 248:\tadd    0x8(%rdx,%rcx,4),%eax\n 24c:\tseto   %r8b\n 250:\tmov    %r8d,0x28(%rs",
+      "shared_object": "/tmp/tmpiy4qcgap/int32_ansi_mul_add/cso/int32_ansi_mul_add_ansi.so",
+      "fileio_binary": "/tmp/tmpiy4qcgap/int32_ansi_mul_add/cfile/int32_ansi_mul_add_fileio"
+    },
+    "llvm_o3_proxy": {
+      "llvm_proxy_A_prim_never": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "A",
+        "simd_primitive_inline": "never",
+        "compile_seconds": 2.9495064050000224,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 13,
+        "call_count": 5,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0025252320000390682,
+        "oneshot_samples_s": [
+          0.0025252320000390682,
+          0.002563846999976249,
+          0.002430586000002677
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <int32_ansi_mul_add_A_never::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x48,%rsp\n    5b2e:\tmov    %rdi,%rbx\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b37:\tcmpl   $0x314b5352,(%rsi)\n    5b3d:\tjne    5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b3f:\tcmpl   $0x3,0x8(%rsi)\n    5b43:\tjne    5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b45:\tcmp    $0xc,%rdx\n    5b49:\tje     5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b4b:\tcmpb   $0x1,0xc(%rsi)\n    5b4f:\tjne    5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b51:\tmov    0x4(%rsi),%ecx\n    5b54:\tlea    0x7(%rcx),%r14\n    5b58:\tshr    $0x3,%r14\n    5b5c:\tlea    0x0(,%rcx,4),%r13\n    5b64:\tlea    0xd(%r14,%rcx,4),%rax\n    5b69:\tcmp    %rdx,%rax\n    5b6c:\tja     5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b6e:\tjae    5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b70:\tcmpb   $0x1,(%rsi,%rax,1)\n    5b74:\tjne    5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b76:\tlea    0x1(%rax),%r15\n    5b7a:\tlea    0x1(%rax,%r14,1),%r12\n    5b7f:\tadd    %r13,%r12\n    5b82:\tcmp    %rdx,%r12\n    5b85:\tja     5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b87:\tjae    5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b89:\tcmpb   $0x1,(%rsi,%r12,1)\n    5b8e:\tjne    5ba2 <int32_ansi_mul_add_A_never::run_batch+0x82>\n    5b90:\tmov    %rcx,0x8(%rsp)\n    5b95:\tlea    0x1(%r12,%r14,1),%rcx\n    5b9a:\tadd    %r13,%rcx\n    5b9d:\tcmp    %rdx,%rcx\n    5ba0:\tjbe    5bc2 <int32_ansi_mul_add_A_never::run_batch+0xa2>\n    5ba2:\tmovb   $0x4,0x8(%rbx)\n    5ba6:\tmovabs $0x8000000000000000,%rax\n    5bb0:\tmov    %rax,(%rbx)\n    5bb3:\tadd    $0x48,%rsp\n    5bb7:\tpop    %rbx\n    5bb8:\tpop    %r12\n    5bba:\tpop    %r13\n    5bbc:\tpop    %r14\n    5bbe:\tpop    %r15\n    5bc0:\tpop    %rbp\n    5bc1:\tret\n    5bc2:\tlea    0x18(%rsp),%rdi\n    5bc7:\tmov    %rsi,%rbp\n    5bca:\tmov    %rax,%rsi\n    5bcd:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5bd2:\tmov    %rbp,%rax\n    5bd5:\tmov    0x20(%rsp),%rbp\n    5bda:\tmov    0x8(%rsp),%rcx\n    5bdf:\tmov    %ecx,%esi\n    5be1:\tshr    $0x10,%esi\n    5be4:\tmov    %ecx,%edx\n    5be6:\tmovq   $0x314f5352,0x0(%rbp)\n    5bee:\tmov    %cl,0x8(%rbp)\n    5bf1:\tmov    %ch,0x9(%rbp)\n    5bf4:\tmov    %sil,0xa(%rbp)\n    5bf8:\tshr    $0x18,%edx\n    5bfb:\tmov    %dl,0xb(%rbp)\n    5bfe:\tmovb   $0x1,0xc(%rbp)\n    5c02:\ttest   %rcx,%rcx\n    5c05:\tje     5ceb <int32_ansi_mul_add_A_never::run_batch+0x1cb>\n    5c0b:\tinc    %r12\n    5c0e:\tlea    (%r14,%r14,2),%rcx\n    5c12:\tmov    0x8(%rsp),%rdx\n    5c17:\tlea    (%rcx,%rdx,8),%rcx\n    5c1b:\tadd    %rax,%rcx\n    5c1e:\tmov    %rcx,0x10(%rsp)\n    5c23:\tlea    0x0(%r13,%r14,2),%rsi\n    5c28:\tadd    %rax,%rsi\n    5c2b:\tlea    0x0(%rbp,%r14,1),%rdi\n    5c30:\tadd    %rax,%r14\n    5c33:\tneg    %rdx\n    5c36:\tmov    $0x68,%r8d\n    5c3c:\tjmp    5c61 <int32_ansi_mul_add_A_never::run_batch+0x141>\n    5c3e:\ttest   %r11b,%r11b\n    5c41:\tjne    5d03 <int32_ansi_mul_add_A_never::run_batch+0x1e3>\n    5c47:\tmov    %ecx,-0x193(%rdi,%r8,4)\n    5c4f:\tlea    0x1(%rdx,%r8,1),%rcx\n    5c54:\tinc    %r8\n    5c57:\tcmp    $0x68,%rcx\n    5c5b:\tje     5ceb <int32_ansi_mul_add_A_never::run_batch+0x1cb>\n    5c61:\tlea    -0x68(%r8),%r11\n    5c65:\tmov    %r11,%r10\n    5c68:\tshr    $0x3,%r10\n    5c6c:\tmov    %r11d,%ecx\n    5c6f:\tand    $0x7,%cl\n    5c72:\tmov    $0x1,%r9b\n    5c75:\tshl    %cl,%r9b\n    5c78:\tmovzbl 0xd(%r10,%rax,1),%r13d\n    5c7e:\tand    $0x7,%r11d\n    5c82:\txor    %ecx,%ecx\n    5c84:\tbt     %r11d,%r13d\n    5c88:\tjae    5c47 <int32_ansi_mul_add_A_never::run_batch+0x127>\n    5c8a:\tlea    (%r10,%rax,1),%r11\n    5c8e:\tmovzbl (%r15,%r11,1),%r11d\n    5c93:\tand    %r9b,%r11b\n    5c96:\tje     5c47 <int32_ansi_mul_add_A_never::run_batch+0x127>\n    5c98:\tadd    %r12,%r10\n    5c9b:\tmov    -0x192(%rsi,%r8,4),%r13d\n    5ca3:\timul   -0x193(%r14,%r8,4),%r13d\n    5cac:\tseto   %r11b\n    5cb0:\ttest   %r9b,(%rax,%r10,1)\n    5cb4:\tje     5c3e <int32_ansi_mul_add_A_never::run_batch+0x11e>\n    5cb6:\txor    %ecx,%ecx\n    5cb8:\ttest   %r11b,%r11b\n    5cbb:\tjne    5cc0 <int32_ansi_mul_add_A_never::run_batch+0x1a0>\n    5cbd:\tmov    %r13d,%ecx\n    5cc0:\tmov    0x10(%rsp),%r10\n    5cc5:\tadd    -0x191(%r10,%r8,4),%ecx\n    5ccd:\tseto   %r10b\n    5cd1:\tor     %r11b,%r10b\n    5cd4:\ttest   $0x1,%r10b\n    5cd8:\tjne    5d03 <int32_ansi_mul_add_A_never::run_batch+0x1e3>\n    5cda:\tmov    %r8,%r10\n    5cdd:\tshr    $0x3,%r10\n    5ce1:\tor     %r9b,0x0(%rbp,%r10,1)\n    5ce6:\tjmp    5c47 <int32_ansi_mul_add_A_never::run_batch+0x127>\n    5ceb:\tmov    0x28(%rsp),%rax\n    5cf0:\tmov    %rax,0x10(%rbx)\n    5cf4:\tvmovups 0x18(%rsp),%xmm0\n    5cfa:\tvmovups %xmm0,(%rbx)\n    5cfe:\tjmp    5bb3 <int32_ansi_mul_add_A_never::run_batch+0x93>\n    5d03:\tlea    0x30(%rsp),%rdi\n    5d08:\tcall   5a30 <int32_ansi_mul_add_A_never::ove",
+        "binary": "/tmp/tmpiy4qcgap/int32_ansi_mul_add/llvm_proxy_A_prim_never/int32_ansi_mul_add_A_never"
+      },
+      "llvm_proxy_A_prim_always": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "A",
+        "simd_primitive_inline": "always",
+        "compile_seconds": 2.943537038000045,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 13,
+        "call_count": 5,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.002286551999986841,
+        "oneshot_samples_s": [
+          0.0025676550000071074,
+          0.002286551999986841,
+          0.002117249000036736
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <int32_ansi_mul_add_A_always::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x48,%rsp\n    5b2e:\tmov    %rdi,%rbx\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b37:\tcmpl   $0x314b5352,(%rsi)\n    5b3d:\tjne    5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b3f:\tcmpl   $0x3,0x8(%rsi)\n    5b43:\tjne    5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b45:\tcmp    $0xc,%rdx\n    5b49:\tje     5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b4b:\tcmpb   $0x1,0xc(%rsi)\n    5b4f:\tjne    5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b51:\tmov    0x4(%rsi),%ecx\n    5b54:\tlea    0x7(%rcx),%r14\n    5b58:\tshr    $0x3,%r14\n    5b5c:\tlea    0x0(,%rcx,4),%r13\n    5b64:\tlea    0xd(%r14,%rcx,4),%rax\n    5b69:\tcmp    %rdx,%rax\n    5b6c:\tja     5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b6e:\tjae    5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b70:\tcmpb   $0x1,(%rsi,%rax,1)\n    5b74:\tjne    5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b76:\tlea    0x1(%rax),%r15\n    5b7a:\tlea    0x1(%rax,%r14,1),%r12\n    5b7f:\tadd    %r13,%r12\n    5b82:\tcmp    %rdx,%r12\n    5b85:\tja     5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b87:\tjae    5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b89:\tcmpb   $0x1,(%rsi,%r12,1)\n    5b8e:\tjne    5ba2 <int32_ansi_mul_add_A_always::run_batch+0x82>\n    5b90:\tmov    %rcx,0x8(%rsp)\n    5b95:\tlea    0x1(%r12,%r14,1),%rcx\n    5b9a:\tadd    %r13,%rcx\n    5b9d:\tcmp    %rdx,%rcx\n    5ba0:\tjbe    5bc2 <int32_ansi_mul_add_A_always::run_batch+0xa2>\n    5ba2:\tmovb   $0x4,0x8(%rbx)\n    5ba6:\tmovabs $0x8000000000000000,%rax\n    5bb0:\tmov    %rax,(%rbx)\n    5bb3:\tadd    $0x48,%rsp\n    5bb7:\tpop    %rbx\n    5bb8:\tpop    %r12\n    5bba:\tpop    %r13\n    5bbc:\tpop    %r14\n    5bbe:\tpop    %r15\n    5bc0:\tpop    %rbp\n    5bc1:\tret\n    5bc2:\tlea    0x18(%rsp),%rdi\n    5bc7:\tmov    %rsi,%rbp\n    5bca:\tmov    %rax,%rsi\n    5bcd:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5bd2:\tmov    %rbp,%rax\n    5bd5:\tmov    0x20(%rsp),%rbp\n    5bda:\tmov    0x8(%rsp),%rcx\n    5bdf:\tmov    %ecx,%esi\n    5be1:\tshr    $0x10,%esi\n    5be4:\tmov    %ecx,%edx\n    5be6:\tmovq   $0x314f5352,0x0(%rbp)\n    5bee:\tmov    %cl,0x8(%rbp)\n    5bf1:\tmov    %ch,0x9(%rbp)\n    5bf4:\tmov    %sil,0xa(%rbp)\n    5bf8:\tshr    $0x18,%edx\n    5bfb:\tmov    %dl,0xb(%rbp)\n    5bfe:\tmovb   $0x1,0xc(%rbp)\n    5c02:\ttest   %rcx,%rcx\n    5c05:\tje     5ceb <int32_ansi_mul_add_A_always::run_batch+0x1cb>\n    5c0b:\tinc    %r12\n    5c0e:\tlea    (%r14,%r14,2),%rcx\n    5c12:\tmov    0x8(%rsp),%rdx\n    5c17:\tlea    (%rcx,%rdx,8),%rcx\n    5c1b:\tadd    %rax,%rcx\n    5c1e:\tmov    %rcx,0x10(%rsp)\n    5c23:\tlea    0x0(%r13,%r14,2),%rsi\n    5c28:\tadd    %rax,%rsi\n    5c2b:\tlea    0x0(%rbp,%r14,1),%rdi\n    5c30:\tadd    %rax,%r14\n    5c33:\tneg    %rdx\n    5c36:\tmov    $0x68,%r8d\n    5c3c:\tjmp    5c61 <int32_ansi_mul_add_A_always::run_batch+0x141>\n    5c3e:\ttest   %r11b,%r11b\n    5c41:\tjne    5d03 <int32_ansi_mul_add_A_always::run_batch+0x1e3>\n    5c47:\tmov    %ecx,-0x193(%rdi,%r8,4)\n    5c4f:\tlea    0x1(%rdx,%r8,1),%rcx\n    5c54:\tinc    %r8\n    5c57:\tcmp    $0x68,%rcx\n    5c5b:\tje     5ceb <int32_ansi_mul_add_A_always::run_batch+0x1cb>\n    5c61:\tlea    -0x68(%r8),%r11\n    5c65:\tmov    %r11,%r10\n    5c68:\tshr    $0x3,%r10\n    5c6c:\tmov    %r11d,%ecx\n    5c6f:\tand    $0x7,%cl\n    5c72:\tmov    $0x1,%r9b\n    5c75:\tshl    %cl,%r9b\n    5c78:\tmovzbl 0xd(%r10,%rax,1),%r13d\n    5c7e:\tand    $0x7,%r11d\n    5c82:\txor    %ecx,%ecx\n    5c84:\tbt     %r11d,%r13d\n    5c88:\tjae    5c47 <int32_ansi_mul_add_A_always::run_batch+0x127>\n    5c8a:\tlea    (%r10,%rax,1),%r11\n    5c8e:\tmovzbl (%r15,%r11,1),%r11d\n    5c93:\tand    %r9b,%r11b\n    5c96:\tje     5c47 <int32_ansi_mul_add_A_always::run_batch+0x127>\n    5c98:\tadd    %r12,%r10\n    5c9b:\tmov    -0x192(%rsi,%r8,4),%r13d\n    5ca3:\timul   -0x193(%r14,%r8,4),%r13d\n    5cac:\tseto   %r11b\n    5cb0:\ttest   %r9b,(%rax,%r10,1)\n    5cb4:\tje     5c3e <int32_ansi_mul_add_A_always::run_batch+0x11e>\n    5cb6:\txor    %ecx,%ecx\n    5cb8:\ttest   %r11b,%r11b\n    5cbb:\tjne    5cc0 <int32_ansi_mul_add_A_always::run_batch+0x1a0>\n    5cbd:\tmov    %r13d,%ecx\n    5cc0:\tmov    0x10(%rsp),%r10\n    5cc5:\tadd    -0x191(%r10,%r8,4),%ecx\n    5ccd:\tseto   %r10b\n    5cd1:\tor     %r11b,%r10b\n    5cd4:\ttest   $0x1,%r10b\n    5cd8:\tjne    5d03 <int32_ansi_mul_add_A_always::run_batch+0x1e3>\n    5cda:\tmov    %r8,%r10\n    5cdd:\tshr    $0x3,%r10\n    5ce1:\tor     %r9b,0x0(%rbp,%r10,1)\n    5ce6:\tjmp    5c47 <int32_ansi_mul_add_A_always::run_batch+0x127>\n    5ceb:\tmov    0x28(%rsp),%rax\n    5cf0:\tmov    %rax,0x10(%rbx)\n    5cf4:\tvmovups 0x18(%rsp),%xmm0\n    5cfa:\tvmovups %xmm0,(%rbx)\n    5cfe:\tjmp    5bb3 <int32_ansi_mul_add_A_always::run_batch+0x93>\n    5d03:\tlea    0x30(%rsp),%rdi\n    5d08:\tcall   5a30 <int32_a",
+        "binary": "/tmp/tmpiy4qcgap/int32_ansi_mul_add/llvm_proxy_A_prim_always/int32_ansi_mul_add_A_always"
+      },
+      "llvm_proxy_E_prim_never": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "E",
+        "simd_primitive_inline": "never",
+        "compile_seconds": 3.034367816999975,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 29,
+        "call_count": 9,
+        "primitive_calls": [
+          "int32_ansi_mul_add_E_never::rattle_simd_lib::v_mul_i32_checked",
+          "int32_ansi_mul_add_E_never::rattle_simd_lib::v_add_i32_checked",
+          "int32_ansi_mul_add_E_never::rattle_simd_lib::v_select_i32"
+        ],
+        "helpers_called": [
+          "v_add",
+          "v_mul",
+          "v_select"
+        ],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0027793759999781287,
+        "oneshot_samples_s": [
+          0.0027793759999781287,
+          0.0033963120000066738,
+          0.002173018000007687
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005a30 <int32_ansi_mul_add_E_never::rattle_simd_lib::v_add_i32_checked>:\n    5a30:\tmov    (%rsi),%eax\n    5a32:\tadd    (%rdx),%eax\n    5a34:\tseto   %r8b\n    5a38:\tmov    %eax,(%rdi)\n    5a3a:\tmov    0x4(%rsi),%eax\n    5a3d:\tadd    0x4(%rdx),%eax\n    5a40:\tseto   %r9b\n    5a44:\tmov    %eax,0x4(%rdi)\n    5a47:\tadd    %r9b,%r9b\n    5a4a:\tor     %r8b,%r9b\n    5a4d:\tmov    0x8(%rsi),%eax\n    5a50:\tadd    0x8(%rdx),%eax\n    5a53:\tseto   %r8b\n    5a57:\tmov    %eax,0x8(%rdi)\n    5a5a:\tshl    $0x2,%r8b\n    5a5e:\tor     %r9b,%r8b\n    5a61:\tmov    0xc(%rsi),%eax\n    5a64:\tadd    0xc(%rdx),%eax\n    5a67:\tseto   %r9b\n    5a6b:\tmov    %eax,0xc(%rdi)\n    5a6e:\tshl    $0x3,%r9b\n    5a72:\tor     %r8b,%r9b\n    5a75:\tmov    0x10(%rsi),%eax\n    5a78:\tadd    0x10(%rdx),%eax\n    5a7b:\tseto   %r8b\n    5a7f:\tmov    %eax,0x10(%rdi)\n    5a82:\tshl    $0x4,%r8b\n    5a86:\tor     %r9b,%r8b\n    5a89:\tmov    0x14(%rsi),%eax\n    5a8c:\tadd    0x14(%rdx),%eax\n    5a8f:\tseto   %r9b\n    5a93:\tmov    %eax,0x14(%rdi)\n    5a96:\tshl    $0x5,%r9b\n    5a9a:\tor     %r8b,%r9b\n    5a9d:\tmov    0x18(%rsi),%eax\n    5aa0:\tadd    0x18(%rdx),%eax\n    5aa3:\tseto   %r8b\n    5aa7:\tmov    %eax,0x18(%rdi)\n    5aaa:\tshl    $0x6,%r8b\n    5aae:\tmov    0x1c(%rsi),%esi\n    5ab1:\tadd    0x1c(%rdx),%esi\n    5ab4:\tseto   %al\n    5ab7:\tmov    %esi,0x1c(%rdi)\n    5aba:\tshl    $0x7,%al\n    5abd:\tor     %r8b,%al\n    5ac0:\tor     %r9b,%al\n    5ac3:\tand    %cl,%al\n    5ac5:\tret\n    5ac6:\tcs nopw 0x0(%rax,%rax,1)\n\n0000000000005b70 <int32_ansi_mul_add_E_never::rattle_simd_lib::v_select_i32>:\n    5b70:\ttest   $0x1,%sil\n    5b74:\tmov    %rdx,%rax\n    5b77:\tcmove  %rcx,%rax\n    5b7b:\tmov    (%rax),%eax\n    5b7d:\tmov    %eax,(%rdi)\n    5b7f:\ttest   $0x2,%sil\n    5b83:\tmov    %rdx,%rax\n    5b86:\tcmove  %rcx,%rax\n    5b8a:\tmov    0x4(%rax),%eax\n    5b8d:\tmov    %eax,0x4(%rdi)\n    5b90:\ttest   $0x4,%sil\n    5b94:\tmov    %rdx,%rax\n    5b97:\tcmove  %rcx,%rax\n    5b9b:\tmov    0x8(%rax),%eax\n    5b9e:\tmov    %eax,0x8(%rdi)\n    5ba1:\ttest   $0x8,%sil\n    5ba5:\tmov    %rdx,%rax\n    5ba8:\tcmove  %rcx,%rax\n    5bac:\tmov    0xc(%rax),%eax\n    5baf:\tmov    %eax,0xc(%rdi)\n    5bb2:\ttest   $0x10,%sil\n    5bb6:\tmov    %rdx,%rax\n    5bb9:\tcmove  %rcx,%rax\n    5bbd:\tmov    0x10(%rax),%eax\n    5bc0:\tmov    %eax,0x10(%rdi)\n    5bc3:\ttest   $0x20,%sil\n    5bc7:\tmov    %rdx,%rax\n    5bca:\tcmove  %rcx,%rax\n    5bce:\tmov    0x14(%rax),%eax\n    5bd1:\tmov    %eax,0x14(%rdi)\n    5bd4:\ttest   $0x40,%sil\n    5bd8:\tmov    %rdx,%rax\n    5bdb:\tcmove  %rcx,%rax\n    5bdf:\tmov    0x18(%rax),%eax\n    5be2:\tmov    %eax,0x18(%rdi)\n    5be5:\ttest   %sil,%sil\n    5be8:\tcmovs  %rdx,%rcx\n    5bec:\tmov    0x1c(%rcx),%eax\n    5bef:\tmov    %eax,0x1c(%rdi)\n    5bf2:\tret\n    5bf3:\tcs nopw 0x0(%rax,%rax,1)\n    5bfd:\tnopl   (%rax)\n\n0000000000005cf0 <int32_ansi_mul_add_E_never::run_batch>:\n    5cf0:\tpush   %rbp\n    5cf1:\tpush   %r15\n    5cf3:\tpush   %r14\n    5cf5:\tpush   %r13\n    5cf7:\tpush   %r12\n    5cf9:\tpush   %rbx\n    5cfa:\tsub    $0x168,%rsp\n    5d01:\tmov    %rdi,%rbx\n    5d04:\tcmp    $0xc,%rdx\n    5d08:\tjb     5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d0a:\tcmpl   $0x314b5352,(%rsi)\n    5d10:\tjne    5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d12:\tcmpl   $0x3,0x8(%rsi)\n    5d16:\tjne    5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d18:\tcmp    $0xc,%rdx\n    5d1c:\tje     5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d1e:\tcmpb   $0x1,0xc(%rsi)\n    5d22:\tjne    5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d24:\tmov    0x4(%rsi),%ecx\n    5d27:\tlea    0x7(%rcx),%r13\n    5d2b:\tshr    $0x3,%r13\n    5d2f:\tlea    0x0(,%rcx,4),%rbp\n    5d37:\tlea    0xd(%r13,%rcx,4),%rax\n    5d3c:\tcmp    %rdx,%rax\n    5d3f:\tja     5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d41:\tjae    5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d43:\tcmpb   $0x1,(%rsi,%rax,1)\n    5d47:\tjne    5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d49:\tlea    0x1(%rax),%rdi\n    5d4d:\tlea    0x1(%rax,%r13,1),%r9\n    5d52:\tlea    (%r9,%rbp,1),%r8\n    5d56:\tcmp    %rdx,%r8\n    5d59:\tja     5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d5b:\tjae    5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d5d:\tcmpb   $0x1,(%rsi,%r8,1)\n    5d62:\tjne    5d77 <int32_ansi_mul_add_E_never::run_batch+0x87>\n    5d64:\tmov    %rcx,0x10(%rsp)\n    5d69:\tlea    0x1(%r8,%r13,1),%r10\n    5d6e:\tlea    (%r10,%rbp,1),%rcx\n    5d72:\tcmp    %rdx,%rcx\n    5d75:\tjbe    5d9a <int32_ansi_mul_add_E_never::run_batch+0xaa>\n    5d77:\tmovb   $0x4,0x8(%rbx)\n    5d7b:\tmovabs $0x8000000000000000,%rax\n    5d85:\tmov    %rax,(%rbx)\n    5d88:\tadd    $0x168,%rsp\n    5d8f:\tpop    %rbx\n    5d90:\tpop    %r12\n    5d92:\tpop    %r13\n    5d94:\tpop    %r14\n    5d96:\tpop    %r15\n    5d98:\tpop    %rbp\n    5d99:\tret\n    5d9a:\tmov    %rdi,0x20(%rsp)\n    5d9f:\tinc    %r8\n    5da2:\tmov    %r8,0x30(%rsp)\n    5da7:\tlea    0x88(%rsp),%rdi\n    5daf:\tmov    %rsi,0x38(%rsp)\n    5db4:\tmov    %rax,%rsi\n    5db7:\tmov    %r9,%r14\n    5dba:\tmov    ",
+        "binary": "/tmp/tmpiy4qcgap/int32_ansi_mul_add/llvm_proxy_E_prim_never/int32_ansi_mul_add_E_never"
+      },
+      "llvm_proxy_E_prim_always": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "E",
+        "simd_primitive_inline": "always",
+        "compile_seconds": 3.063312819000032,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 29,
+        "call_count": 6,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0021661499999936495,
+        "oneshot_samples_s": [
+          0.0021239530000229934,
+          0.002380862000052275,
+          0.0021661499999936495
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <int32_ansi_mul_add_E_always::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0xa8,%rsp\n    5b31:\tmov    %rdi,%rbx\n    5b34:\tcmp    $0xc,%rdx\n    5b38:\tjb     5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b3a:\tcmpl   $0x314b5352,(%rsi)\n    5b40:\tjne    5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b42:\tcmpl   $0x3,0x8(%rsi)\n    5b46:\tjne    5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b48:\tcmp    $0xc,%rdx\n    5b4c:\tje     5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b4e:\tcmpb   $0x1,0xc(%rsi)\n    5b52:\tjne    5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b54:\tmov    0x4(%rsi),%ecx\n    5b57:\tlea    0x7(%rcx),%r12\n    5b5b:\tshr    $0x3,%r12\n    5b5f:\tlea    0x0(,%rcx,4),%r9\n    5b67:\tlea    0xd(%r12,%rcx,4),%rax\n    5b6c:\tcmp    %rdx,%rax\n    5b6f:\tja     5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b71:\tjae    5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b73:\tcmpb   $0x1,(%rsi,%rax,1)\n    5b77:\tjne    5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b79:\tlea    0x1(%rax),%rdi\n    5b7d:\tlea    0x1(%rax,%r12,1),%r8\n    5b82:\tadd    %r9,%r8\n    5b85:\tcmp    %rdx,%r8\n    5b88:\tja     5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b8a:\tjae    5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b8c:\tcmpb   $0x1,(%rsi,%r8,1)\n    5b91:\tjne    5ba5 <int32_ansi_mul_add_E_always::run_batch+0x85>\n    5b93:\tmov    %rcx,0x10(%rsp)\n    5b98:\tlea    0x1(%r8,%r12,1),%rcx\n    5b9d:\tadd    %r9,%rcx\n    5ba0:\tcmp    %rdx,%rcx\n    5ba3:\tjbe    5bc8 <int32_ansi_mul_add_E_always::run_batch+0xa8>\n    5ba5:\tmovb   $0x4,0x8(%rbx)\n    5ba9:\tmovabs $0x8000000000000000,%rax\n    5bb3:\tmov    %rax,(%rbx)\n    5bb6:\tadd    $0xa8,%rsp\n    5bbd:\tpop    %rbx\n    5bbe:\tpop    %r12\n    5bc0:\tpop    %r13\n    5bc2:\tpop    %r14\n    5bc4:\tpop    %r15\n    5bc6:\tpop    %rbp\n    5bc7:\tret\n    5bc8:\tmov    %r9,0x30(%rsp)\n    5bcd:\tmov    %rdi,0x38(%rsp)\n    5bd2:\tinc    %r8\n    5bd5:\tmov    %r8,0x40(%rsp)\n    5bda:\tlea    0x58(%rsp),%rdi\n    5bdf:\tmov    %rsi,0x20(%rsp)\n    5be4:\tmov    %rax,%rsi\n    5be7:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5bec:\tmov    0x60(%rsp),%rsi\n    5bf1:\tmov    0x10(%rsp),%rax\n    5bf6:\tmov    %eax,%ecx\n    5bf8:\tshr    $0x10,%ecx\n    5bfb:\tmov    %eax,%edx\n    5bfd:\tmovq   $0x314f5352,(%rsi)\n    5c04:\tmov    %al,0x8(%rsi)\n    5c07:\tmov    %ah,0x9(%rsi)\n    5c0a:\tmov    %cl,0xa(%rsi)\n    5c0d:\tshr    $0x18,%edx\n    5c10:\tmov    %dl,0xb(%rsi)\n    5c13:\tmov    %rsi,0x28(%rsp)\n    5c18:\tmovb   $0x1,0xc(%rsi)\n    5c1c:\tcmp    $0x8,%eax\n    5c1f:\tjb     5e98 <int32_ansi_mul_add_E_always::run_batch+0x378>\n    5c25:\tmov    0x10(%rsp),%rax\n    5c2a:\tmov    %eax,%ecx\n    5c2c:\tshr    $0x3,%ecx\n    5c2f:\tmov    %rcx,0x70(%rsp)\n    5c34:\tmov    0x40(%rsp),%rcx\n    5c39:\tmov    0x20(%rsp),%rdx\n    5c3e:\tadd    %rdx,%rcx\n    5c41:\tmov    %rcx,0x80(%rsp)\n    5c49:\tmov    0x38(%rsp),%rcx\n    5c4e:\tadd    %rdx,%rcx\n    5c51:\tmov    %rcx,0x78(%rsp)\n    5c56:\tlea    (%r12,%r12,2),%rcx\n    5c5a:\tlea    0x2b(%rcx,%rax,8),%rax\n    5c5f:\tmov    %rax,0x48(%rsp)\n    5c64:\tmov    0x30(%rsp),%rax\n    5c69:\tlea    0x2a(%rax,%r12,2),%rdx\n    5c6e:\tmov    %r12,%r10\n    5c71:\txor    %edi,%edi\n    5c73:\tmov    %rdi,0x50(%rsp)\n    5c78:\tmov    0x20(%rsp),%rcx\n    5c7d:\tmov    0xd(%rcx,%r10,1),%r11d\n    5c82:\tmov    0x11(%rcx,%r10,1),%esi\n    5c87:\tmov    0x15(%rcx,%r10,1),%r8d\n    5c8c:\tmov    0x19(%rcx,%r10,1),%r14d\n    5c91:\tmov    0x1d(%rcx,%r10,1),%r9d\n    5c96:\tmov    0x21(%rcx,%r10,1),%r15d\n    5c9b:\tmov    0x25(%rcx,%r10,1),%ebp\n    5ca0:\tmov    0x78(%rsp),%rax\n    5ca5:\tmovzbl (%rax,%rdi,1),%eax\n    5ca9:\tand    0xd(%rcx,%rdi,1),%al\n    5cad:\tmov    %al,0xf(%rsp)\n    5cb1:\timul   -0x1c(%rcx,%rdx,1),%r11d\n    5cb7:\tmov    %r11d,0x1c(%rsp)\n    5cbc:\tseto   %dil\n    5cc0:\tmov    0x29(%rcx,%r10,1),%r11d\n    5cc5:\timul   -0x18(%rcx,%rdx,1),%esi\n    5cca:\tseto   %r13b\n    5cce:\tadd    %r13b,%r13b\n    5cd1:\tor     %dil,%r13b\n    5cd4:\timul   -0x14(%rcx,%rdx,1),%r8d\n    5cda:\tmov    %r8d,0x18(%rsp)\n    5cdf:\tseto   %dil\n    5ce3:\tshl    $0x2,%dil\n    5ce7:\tor     %r13b,%dil\n    5cea:\timul   -0x10(%rcx,%rdx,1),%r14d\n    5cf0:\tseto   %r13b\n    5cf4:\tshl    $0x3,%r13b\n    5cf8:\tor     %dil,%r13b\n    5cfb:\timul   -0xc(%rcx,%rdx,1),%r9d\n    5d01:\tseto   %dil\n    5d05:\tshl    $0x4,%dil\n    5d09:\tor     %r13b,%dil\n    5d0c:\timul   -0x8(%rcx,%rdx,1),%r15d\n    5d12:\tseto   %r13b\n    5d16:\tshl    $0x5,%r13b\n    5d1a:\tor     %dil,%r13b\n    5d1d:\timul   -0x4(%rcx,%rdx,1),%ebp\n    5d22:\tseto   %r8b\n    5d26:\tshl    $0x6,%r8b\n    5d2a:\tmov    %rdx,0x88(%rsp)\n    5d32:\timul   (%rcx,%rdx,1),%r11d\n    5d37:\tseto   %dil\n    5d3b:\tshl    $0x7,%dil\n    5d3f:\tor     %r8b,%dil\n    5d42:\tor     %r13b,%dil\n    5d45:\tmov    0x80(%rsp),%rax\n    5d4d:\tmov    0x50(%rsp),%rdx\n    5d52:\tmovzbl (%rax,%rdx,1),%r13d\n    5d57:\tan",
+        "binary": "/tmp/tmpiy4qcgap/int32_ansi_mul_add/llvm_proxy_E_prim_always/int32_ansi_mul_add_E_always"
+      }
+    },
+    "verified_pie": {
+      "A": {
+        "variant": "A",
+        "status": "skipped-no-rattle",
+        "label": "skipped-no-rattle",
+        "proved": false,
+        "compile_seconds": null,
+        "verify_seconds": null,
+        "sha256": null,
+        "binary": null,
+        "note": "This VM has --skip-rattle-on-vm/--verify-mode set. No verified-executable timings are claimed."
+      },
+      "E": {
+        "variant": "E",
+        "status": "skipped-no-rattle",
+        "label": "skipped-no-rattle",
+        "proved": false,
+        "compile_seconds": null,
+        "verify_seconds": null,
+        "sha256": null,
+        "binary": null,
+        "note": "This VM has --skip-rattle-on-vm/--verify-mode set. No verified-executable timings are claimed."
+      }
+    },
+    "optional_engines": {
+      "pyarrow": {
+        "skipped": "No module named 'pyarrow'"
+      },
+      "duckdb": {
+        "skipped": "No module named 'duckdb'"
+      },
+      "pyspark": {
+        "skipped": "No module named 'pyspark'"
+      }
+    }
+  },
+  {
+    "query": "g1_case_gt100",
+    "sql": "SELECT CASE WHEN a > 100 THEN a + b ELSE a - b END AS out FROM t",
+    "nrows": 100000,
+    "ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1]|out[out=case:int32:when(cmp:gt(col:0:a:int32:1,lit:int32:100:0)=>arith:add:ansi(col:0:a:int32:1,col:1:b:int32:1)),else(arith:sub:ansi(col:0:a:int32:1,col:1:b:int32:1))]",
+    "mode": "verify-harness",
+    "c_o3_native": {
+      "label": "clang-O3-march=native",
+      "not_a_verdict": true,
+      "compile_object_seconds": 0.060582762000024104,
+      "compile_fileio_seconds": 0.08944125200002873,
+      "compile_so_seconds": 0.06675763399999823,
+      "fileio_median_s": 0.0017129849999832913,
+      "fileio_samples_s": [
+        0.0017163309999546073,
+        0.0017129849999832913,
+        0.0016238170000519858
+      ],
+      "instruction_count": 15,
+      "call_count": 1,
+      "simd_mnemonics": [
+        "vmovdqa"
+      ],
+      "objdump_excerpt": "0000000000000020 <rattle_run_buffers>:\n  20:\tmov    $0x4,%eax\n  25:\ttest   %rdi,%rdi\n  28:\tje     567 <rattle_run_buffers+0x547>\n  2e:\tpush   %rbp\n  2f:\tpush   %r15\n  31:\tpush   %r14\n  33:\tpush   %r13\n  35:\tpush   %r12\n  37:\tpush   %rbx\n  38:\tsub    $0x58,%rsp\n  3c:\tmov    (%rdi),%ecx\n  3e:\tmov    %rcx,0x10(%rsp)\n  43:\ttest   %rcx,%rcx\n  46:\tje     5e <rattle_run_buffers+0x3e>\n  48:\tcmpq   $0x0,0x28(%rdi)\n  4d:\tje     559 <rattle_run_buffers+0x539>\n  53:\tcmpq   $0x0,0x30(%rdi)\n  58:\tje     559 <rattle_run_buffers+0x539>\n  5e:\tmov    0x8(%rdi),%rcx\n  62:\tmov    %rcx,0x48(%rsp)\n  67:\ttest   %rcx,%rcx\n  6a:\tje     559 <rattle_run_buffers+0x539>\n  70:\tmov    0x10(%rdi),%rcx\n  74:\tmov    %rcx,0x20(%rsp)\n  79:\ttest   %rcx,%rcx\n  7c:\tje     559 <rattle_run_buffers+0x539>\n  82:\tmov    0x18(%rdi),%rcx\n  86:\tmov    %rcx,0x40(%rsp)\n  8b:\ttest   %rcx,%rcx\n  8e:\tje     559 <rattle_run_buffers+0x539>\n  94:\tmov    0x20(%rdi),%rcx\n  98:\tmov    %rcx,0x38(%rsp)\n  9d:\ttest   %rcx,%rcx\n  a0:\tje     559 <rattle_run_buffers+0x539>\n  a6:\tmov    0x28(%rdi),%rax\n  aa:\tmov    0x30(%rdi),%rcx\n  ae:\tmov    %rcx,0x30(%rsp)\n  b3:\tcmpq   $0x0,0x10(%rsp)\n  b9:\tmov    %rax,0x28(%rsp)\n  be:\tje     dc <rattle_run_buffers+0xbc>\n  c0:\tmov    0x10(%rsp),%rbx\n  c5:\tlea    0x7(%rbx),%rdx\n  c9:\tshr    $0x3,%rdx\n  cd:\tmov    %rax,%rdi\n  d0:\txor    %esi,%esi\n  d2:\tcall   d7 <rattle_run_buffers+0xb7>\n  d7:\tcmp    $0x8,%ebx\n  da:\tjae    e3 <rattle_run_buffers+0xc3>\n  dc:\txor    %edx,%edx\n  de:\tjmp    54d <rattle_run_buffers+0x52d>\n  e3:\tvmovdqa 0x0(%rip),%xmm0        # eb <rattle_run_buffers+0xcb>\n  eb:\tvmovdqa 0x0(%rip),%xmm1        # f3 <rattle_run_buffers+0xd3>\n  f3:\tvpbroadcastd 0x0(%rip),%xmm2        # fc <rattle_run_buffers+0xdc>\n  fc:\tvpbroadcastb 0x0(%rip),%xmm3        # 105 <rattle_run_buffers+0xe5>\n 105:\tvmovdqa 0x0(%rip),%ymm4        # 10d <rattle_run_buffers+0xed>\n 10d:\txor    %esi,%esi\n 10f:\txor    %ecx,%ecx\n 111:\tdata16 data16 data16 data16 data16 cs nopw 0x0(%rax,%rax,1)\n 120:\tmov    0x48(%rsp),%rax\n 125:\tmovzbl (%rax,%rsi,1),%edi\n 129:\tmov    0x40(%rsp),%rax\n 12e:\tmov    %rsi,0x50(%rsp)\n 133:\tmovzbl (%rax,%rsi,1),%r10d\n 138:\tmov    %r10d,0x1c(%rsp)\n 13d:\tnot    %r10d\n 140:\tmov    0x20(%rsp),%rax\n 145:\tmov    (%rax,%rcx,4),%r8d\n 149:\tmov    %edi,%edx\n 14b:\tmov    %edi,%ebx\n 14d:\tmov    %edi,0x18(%rsp)\n 151:\tand    $0x1,%edx\n 154:\tsete   %bpl\n 158:\txor    $0x1,%edx\n 15b:\tmov    %r10d,%r9d\n 15e:\tand    $0x1,%r9d\n 162:\tor     %edx,%r9d\n 165:\tmov    %r9d,%edi\n 168:\txor    $0x1,%dil\n 16c:\tcmp    $0x65,%r8d\n 170:\tsetl   %r11b\n 174:\tmov    0x38(%rsp),%rdx\n 179:\tmov    (%rdx,%rcx,4),%r12d\n 17d:\tmov    %rdx,%rsi\n 180:\tor     %bpl,%r11b\n 183:\txor    %r15d,%r15d\n 186:\tmov    %r8d,%ebp\n 189:\tadd    %r12d,%ebp\n 18c:\tseto   %r15b\n 190:\tvpbroadcastd %r10d,%xmm5\n 196:\txor    %r10d,%r10d\n 199:\tsub    %r12d,%r8d\n 19c:\tseto   %r10b\n 1a0:\ttest   %r11b,%r11b\n 1a3:\tcmovne %r10d,%r15d\n 1a7:\tcmove  %ebp,%r8d\n 1ab:\tmov    %dil,0xf(%rsp)\n 1b0:\tmovzbl %dil,%r10d\n 1b4:\ttest   %r15b,%r15b\n 1b7:\tmov    $0x0,%edx\n 1bc:\tcmove  %edx,%r10d\n 1c0:\ttest   %r9d,%r9d\n 1c3:\tcmovne %edx,%r8d\n 1c7:\tmov    0x30(%rsp),%rdi\n 1cc:\tmov    %r8d,(%rdi,%rcx,4)\n 1d0:\tmov    0x4(%rax,%rcx,4),%r11d\n 1d5:\tmov    0x4(%rsi,%rcx,4),%r8d\n 1da:\tcmp    $0x65,%r11d\n 1de:\tsetl   %r9b\n 1e2:\txor    %ebp,%ebp\n 1e4:\tmov    %r11d,%r14d\n 1e7:\tadd    %r8d,%r14d\n 1ea:\tseto   %bpl\n 1ee:\txor    %r15d,%r15d\n 1f1:\tsub    %r8d,%r11d\n 1f4:\tseto   %r15b\n 1f8:\tvpbroadcastd %ebx,%xmm6\n 1fe:\tvpand  %xmm0,%xmm6,%xmm6\n 202:\tvpextrd $0x1,%xmm6,%r8d\n 208:\ttest   %r8d,%r8d\n 20b:\tsete   %r8b\n 20f:\tor     %r9b,%r8b\n 212:\tvpsrlvd %xmm1,%xmm6,%xmm7\n 217:\tvpsrlvd %xmm1,%xmm5,%xmm5\n 21c:\tvpand  %xmm2,%xmm5,%xmm5\n 220:\tvpternlogd $0xf6,%xmm2,%xmm7,%xmm5\n 227:\tvpmovdb %xmm5,%xmm5\n 22d:\tcmovne %r15d,%ebp\n 231:\tvpxor  %xmm3,%xmm5,%xmm5\n 235:\tvpextrb $0x3,%xmm5,%r8d\n 23b:\tvpextrb $0x2,%xmm5,%r9d\n 241:\tvpextrb $0x1,%xmm5,%r12d\n 247:\tcmove  %r14d,%r11d\n 24b:\ttest   %bpl,%bpl\n 24e:\tmov    $0x0,%r15d\n 254:\tcmovne %r12d,%r15d\n 258:\ttest   %r12d,%r12d\n 25b",
+      "shared_object": "/tmp/tmpiy4qcgap/g1_case_gt100/cso/g1_case_gt100_ansi.so",
+      "fileio_binary": "/tmp/tmpiy4qcgap/g1_case_gt100/cfile/g1_case_gt100_fileio"
+    },
+    "llvm_o3_proxy": {
+      "llvm_proxy_A_prim_never": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "A",
+        "simd_primitive_inline": "never",
+        "compile_seconds": 2.919968458000028,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 11,
+        "call_count": 5,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0019300120000025345,
+        "oneshot_samples_s": [
+          0.0020748559999788085,
+          0.0019300120000025345,
+          0.001824123000005784
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <g1_case_gt100_A_never::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x38,%rsp\n    5b2e:\tmov    %rdi,%rbx\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5b88 <g1_case_gt100_A_never::run_batch+0x68>\n    5b37:\tcmpl   $0x314b5352,(%rsi)\n    5b3d:\tjne    5b88 <g1_case_gt100_A_never::run_batch+0x68>\n    5b3f:\tcmpl   $0x2,0x8(%rsi)\n    5b43:\tjne    5b88 <g1_case_gt100_A_never::run_batch+0x68>\n    5b45:\tcmp    $0xc,%rdx\n    5b49:\tje     5b88 <g1_case_gt100_A_never::run_batch+0x68>\n    5b4b:\tcmpb   $0x1,0xc(%rsi)\n    5b4f:\tjne    5b88 <g1_case_gt100_A_never::run_batch+0x68>\n    5b51:\tmov    0x4(%rsi),%eax\n    5b54:\tlea    0x7(%rax),%r15\n    5b58:\tshr    $0x3,%r15\n    5b5c:\tlea    0x0(,%rax,4),%r12\n    5b64:\tlea    0xd(%r15,%rax,4),%r14\n    5b69:\tcmp    %rdx,%r14\n    5b6c:\tja     5b88 <g1_case_gt100_A_never::run_batch+0x68>\n    5b6e:\tjae    5b88 <g1_case_gt100_A_never::run_batch+0x68>\n    5b70:\tcmpb   $0x1,(%rsi,%r14,1)\n    5b75:\tjne    5b88 <g1_case_gt100_A_never::run_batch+0x68>\n    5b77:\tmov    %rax,(%rsp)\n    5b7b:\tlea    0x1(%r14,%r15,1),%rax\n    5b80:\tadd    %r12,%rax\n    5b83:\tcmp    %rdx,%rax\n    5b86:\tjbe    5ba8 <g1_case_gt100_A_never::run_batch+0x88>\n    5b88:\tmovb   $0x4,0x8(%rbx)\n    5b8c:\tmovabs $0x8000000000000000,%rax\n    5b96:\tmov    %rax,(%rbx)\n    5b99:\tadd    $0x38,%rsp\n    5b9d:\tpop    %rbx\n    5b9e:\tpop    %r12\n    5ba0:\tpop    %r13\n    5ba2:\tpop    %r14\n    5ba4:\tpop    %r15\n    5ba6:\tpop    %rbp\n    5ba7:\tret\n    5ba8:\tlea    0x8(%rsp),%rdi\n    5bad:\tmov    %rsi,%r13\n    5bb0:\tmov    %r14,%rsi\n    5bb3:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5bb8:\tmov    0x10(%rsp),%rbp\n    5bbd:\tmov    (%rsp),%rcx\n    5bc1:\tmov    %ecx,%esi\n    5bc3:\tshr    $0x10,%esi\n    5bc6:\tmov    %ecx,%edx\n    5bc8:\tmovq   $0x314f5352,0x0(%rbp)\n    5bd0:\tmov    %cl,0x8(%rbp)\n    5bd3:\tmov    %ch,0x9(%rbp)\n    5bd6:\tmov    %sil,0xa(%rbp)\n    5bda:\tshr    $0x18,%edx\n    5bdd:\tmov    %dl,0xb(%rbp)\n    5be0:\tmovb   $0x1,0xc(%rbp)\n    5be4:\ttest   %rcx,%rcx\n    5be7:\tje     5cd8 <g1_case_gt100_A_never::run_batch+0x1b8>\n    5bed:\tmov    %r13,%rax\n    5bf0:\tinc    %r14\n    5bf3:\tlea    (%r12,%r15,2),%rdx\n    5bf7:\tadd    %r13,%rdx\n    5bfa:\tlea    0x0(%rbp,%r15,1),%rsi\n    5bff:\tadd    %r13,%r15\n    5c02:\tmov    (%rsp),%r13\n    5c06:\tneg    %r13\n    5c09:\tmov    $0x68,%edi\n    5c0e:\tjmp    5c42 <g1_case_gt100_A_never::run_batch+0x122>\n    5c10:\tadd    %r9d,%ecx\n    5c13:\tjo     5ca1 <g1_case_gt100_A_never::run_batch+0x181>\n    5c19:\tmov    %rdi,%r9\n    5c1c:\tshr    $0x3,%r9\n    5c20:\tor     %r8b,0x0(%rbp,%r9,1)\n    5c25:\tmov    %ecx,%r11d\n    5c28:\tmov    %r11d,-0x193(%rsi,%rdi,4)\n    5c30:\tlea    0x1(%r13,%rdi,1),%rcx\n    5c35:\tinc    %rdi\n    5c38:\tcmp    $0x68,%rcx\n    5c3c:\tje     5cd8 <g1_case_gt100_A_never::run_batch+0x1b8>\n    5c42:\tlea    -0x68(%rdi),%rcx\n    5c46:\tmov    %rcx,%r9\n    5c49:\tshr    $0x3,%r9\n    5c4d:\tmovzbl 0xd(%r9,%rax,1),%r10d\n    5c53:\tand    $0x7,%cl\n    5c56:\tmov    $0x1,%r8b\n    5c59:\tshl    %cl,%r8b\n    5c5c:\tadd    %rax,%r9\n    5c5f:\tmov    -0x193(%r15,%rdi,4),%ecx\n    5c67:\tmovzbl (%r14,%r9,1),%r12d\n    5c6c:\tmov    -0x192(%rdx,%rdi,4),%r9d\n    5c74:\tcmp    $0x65,%ecx\n    5c77:\tjl     5c8b <g1_case_gt100_A_never::run_batch+0x16b>\n    5c79:\tmov    %r10d,%r11d\n    5c7c:\tand    %r8b,%r11b\n    5c7f:\tje     5c8b <g1_case_gt100_A_never::run_batch+0x16b>\n    5c81:\ttest   %r8b,%r12b\n    5c84:\tjne    5c10 <g1_case_gt100_A_never::run_batch+0xf0>\n    5c86:\txor    %r11d,%r11d\n    5c89:\tjmp    5c28 <g1_case_gt100_A_never::run_batch+0x108>\n    5c8b:\txor    %r11d,%r11d\n    5c8e:\ttest   %r8b,%r10b\n    5c91:\tje     5c28 <g1_case_gt100_A_never::run_batch+0x108>\n    5c93:\tand    %r8b,%r12b\n    5c96:\tje     5c28 <g1_case_gt100_A_never::run_batch+0x108>\n    5c98:\tsub    %r9d,%ecx\n    5c9b:\tjno    5c19 <g1_case_gt100_A_never::run_batch+0xf9>\n    5ca1:\tlea    0x20(%rsp),%rdi\n    5ca6:\tcall   5a30 <g1_case_gt100_A_never::overflow_bytes>\n    5cab:\tmov    0x30(%rsp),%rax\n    5cb0:\tmov    %rax,0x10(%rbx)\n    5cb4:\tvmovups 0x20(%rsp),%xmm0\n    5cba:\tvmovups %xmm0,(%rbx)\n    5cbe:\tcmpq   $0x0,0x8(%rsp)\n    5cc4:\tje     5b99 <g1_case_gt100_A_never::run_batch+0x79>\n    5cca:\tmov    %rbp,%rdi\n    5ccd:\tcall   *0x4a14d(%rip)        # 4fe20 <free@GLIBC_2.2.5>\n    5cd3:\tjmp    5b99 <g1_case_gt100_A_never::run_batch+0x79>\n    5cd8:\tmov    0x18(%rsp),%rax\n    5cdd:\tmov    %rax,0x10(%rbx)\n    5ce1:\tvmovups 0x8(%rsp),%xmm0\n    5ce7:\tvmovups %xmm0,(%rbx)\n    5ceb:\tjmp    5b99 <g1_case_gt100_A_never::run_batch+0x79>\n    5cf0:\tmov    %rax,%rbx\n    5cf3:\tcmpq   $0x0,0x8(%rsp)\n    5cf9:\tje     5d04 <g1_case_gt100_A_never::run_batch+0x1e4>\n    5cfb:\tmov    %rbp,%rdi\n    5cfe:\tcall   *0x4a11c(%rip)        # 4fe20 <free@GLIBC_2.2.5>\n    5d04:\tmov    %rbx,%rdi\n    5d07:\tcall   4030 <_Unwind_Resume@plt>\n    5d0c:\tnopl   0x0(%rax)\n\n",
+        "binary": "/tmp/tmpiy4qcgap/g1_case_gt100/llvm_proxy_A_prim_never/g1_case_gt100_A_never"
+      },
+      "llvm_proxy_A_prim_always": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "A",
+        "simd_primitive_inline": "always",
+        "compile_seconds": 2.8918439710000143,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 11,
+        "call_count": 5,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0020560890000069776,
+        "oneshot_samples_s": [
+          0.0021344529999964834,
+          0.0020560890000069776,
+          0.0018405989999905614
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <g1_case_gt100_A_always::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x38,%rsp\n    5b2e:\tmov    %rdi,%rbx\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5b88 <g1_case_gt100_A_always::run_batch+0x68>\n    5b37:\tcmpl   $0x314b5352,(%rsi)\n    5b3d:\tjne    5b88 <g1_case_gt100_A_always::run_batch+0x68>\n    5b3f:\tcmpl   $0x2,0x8(%rsi)\n    5b43:\tjne    5b88 <g1_case_gt100_A_always::run_batch+0x68>\n    5b45:\tcmp    $0xc,%rdx\n    5b49:\tje     5b88 <g1_case_gt100_A_always::run_batch+0x68>\n    5b4b:\tcmpb   $0x1,0xc(%rsi)\n    5b4f:\tjne    5b88 <g1_case_gt100_A_always::run_batch+0x68>\n    5b51:\tmov    0x4(%rsi),%eax\n    5b54:\tlea    0x7(%rax),%r15\n    5b58:\tshr    $0x3,%r15\n    5b5c:\tlea    0x0(,%rax,4),%r12\n    5b64:\tlea    0xd(%r15,%rax,4),%r14\n    5b69:\tcmp    %rdx,%r14\n    5b6c:\tja     5b88 <g1_case_gt100_A_always::run_batch+0x68>\n    5b6e:\tjae    5b88 <g1_case_gt100_A_always::run_batch+0x68>\n    5b70:\tcmpb   $0x1,(%rsi,%r14,1)\n    5b75:\tjne    5b88 <g1_case_gt100_A_always::run_batch+0x68>\n    5b77:\tmov    %rax,(%rsp)\n    5b7b:\tlea    0x1(%r14,%r15,1),%rax\n    5b80:\tadd    %r12,%rax\n    5b83:\tcmp    %rdx,%rax\n    5b86:\tjbe    5ba8 <g1_case_gt100_A_always::run_batch+0x88>\n    5b88:\tmovb   $0x4,0x8(%rbx)\n    5b8c:\tmovabs $0x8000000000000000,%rax\n    5b96:\tmov    %rax,(%rbx)\n    5b99:\tadd    $0x38,%rsp\n    5b9d:\tpop    %rbx\n    5b9e:\tpop    %r12\n    5ba0:\tpop    %r13\n    5ba2:\tpop    %r14\n    5ba4:\tpop    %r15\n    5ba6:\tpop    %rbp\n    5ba7:\tret\n    5ba8:\tlea    0x8(%rsp),%rdi\n    5bad:\tmov    %rsi,%r13\n    5bb0:\tmov    %r14,%rsi\n    5bb3:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5bb8:\tmov    0x10(%rsp),%rbp\n    5bbd:\tmov    (%rsp),%rcx\n    5bc1:\tmov    %ecx,%esi\n    5bc3:\tshr    $0x10,%esi\n    5bc6:\tmov    %ecx,%edx\n    5bc8:\tmovq   $0x314f5352,0x0(%rbp)\n    5bd0:\tmov    %cl,0x8(%rbp)\n    5bd3:\tmov    %ch,0x9(%rbp)\n    5bd6:\tmov    %sil,0xa(%rbp)\n    5bda:\tshr    $0x18,%edx\n    5bdd:\tmov    %dl,0xb(%rbp)\n    5be0:\tmovb   $0x1,0xc(%rbp)\n    5be4:\ttest   %rcx,%rcx\n    5be7:\tje     5cd8 <g1_case_gt100_A_always::run_batch+0x1b8>\n    5bed:\tmov    %r13,%rax\n    5bf0:\tinc    %r14\n    5bf3:\tlea    (%r12,%r15,2),%rdx\n    5bf7:\tadd    %r13,%rdx\n    5bfa:\tlea    0x0(%rbp,%r15,1),%rsi\n    5bff:\tadd    %r13,%r15\n    5c02:\tmov    (%rsp),%r13\n    5c06:\tneg    %r13\n    5c09:\tmov    $0x68,%edi\n    5c0e:\tjmp    5c42 <g1_case_gt100_A_always::run_batch+0x122>\n    5c10:\tadd    %r9d,%ecx\n    5c13:\tjo     5ca1 <g1_case_gt100_A_always::run_batch+0x181>\n    5c19:\tmov    %rdi,%r9\n    5c1c:\tshr    $0x3,%r9\n    5c20:\tor     %r8b,0x0(%rbp,%r9,1)\n    5c25:\tmov    %ecx,%r11d\n    5c28:\tmov    %r11d,-0x193(%rsi,%rdi,4)\n    5c30:\tlea    0x1(%r13,%rdi,1),%rcx\n    5c35:\tinc    %rdi\n    5c38:\tcmp    $0x68,%rcx\n    5c3c:\tje     5cd8 <g1_case_gt100_A_always::run_batch+0x1b8>\n    5c42:\tlea    -0x68(%rdi),%rcx\n    5c46:\tmov    %rcx,%r9\n    5c49:\tshr    $0x3,%r9\n    5c4d:\tmovzbl 0xd(%r9,%rax,1),%r10d\n    5c53:\tand    $0x7,%cl\n    5c56:\tmov    $0x1,%r8b\n    5c59:\tshl    %cl,%r8b\n    5c5c:\tadd    %rax,%r9\n    5c5f:\tmov    -0x193(%r15,%rdi,4),%ecx\n    5c67:\tmovzbl (%r14,%r9,1),%r12d\n    5c6c:\tmov    -0x192(%rdx,%rdi,4),%r9d\n    5c74:\tcmp    $0x65,%ecx\n    5c77:\tjl     5c8b <g1_case_gt100_A_always::run_batch+0x16b>\n    5c79:\tmov    %r10d,%r11d\n    5c7c:\tand    %r8b,%r11b\n    5c7f:\tje     5c8b <g1_case_gt100_A_always::run_batch+0x16b>\n    5c81:\ttest   %r8b,%r12b\n    5c84:\tjne    5c10 <g1_case_gt100_A_always::run_batch+0xf0>\n    5c86:\txor    %r11d,%r11d\n    5c89:\tjmp    5c28 <g1_case_gt100_A_always::run_batch+0x108>\n    5c8b:\txor    %r11d,%r11d\n    5c8e:\ttest   %r8b,%r10b\n    5c91:\tje     5c28 <g1_case_gt100_A_always::run_batch+0x108>\n    5c93:\tand    %r8b,%r12b\n    5c96:\tje     5c28 <g1_case_gt100_A_always::run_batch+0x108>\n    5c98:\tsub    %r9d,%ecx\n    5c9b:\tjno    5c19 <g1_case_gt100_A_always::run_batch+0xf9>\n    5ca1:\tlea    0x20(%rsp),%rdi\n    5ca6:\tcall   5a30 <g1_case_gt100_A_always::overflow_bytes>\n    5cab:\tmov    0x30(%rsp),%rax\n    5cb0:\tmov    %rax,0x10(%rbx)\n    5cb4:\tvmovups 0x20(%rsp),%xmm0\n    5cba:\tvmovups %xmm0,(%rbx)\n    5cbe:\tcmpq   $0x0,0x8(%rsp)\n    5cc4:\tje     5b99 <g1_case_gt100_A_always::run_batch+0x79>\n    5cca:\tmov    %rbp,%rdi\n    5ccd:\tcall   *0x4a14d(%rip)        # 4fe20 <free@GLIBC_2.2.5>\n    5cd3:\tjmp    5b99 <g1_case_gt100_A_always::run_batch+0x79>\n    5cd8:\tmov    0x18(%rsp),%rax\n    5cdd:\tmov    %rax,0x10(%rbx)\n    5ce1:\tvmovups 0x8(%rsp),%xmm0\n    5ce7:\tvmovups %xmm0,(%rbx)\n    5ceb:\tjmp    5b99 <g1_case_gt100_A_always::run_batch+0x79>\n    5cf0:\tmov    %rax,%rbx\n    5cf3:\tcmpq   $0x0,0x8(%rsp)\n    5cf9:\tje     5d04 <g1_case_gt100_A_always::run_batch+0x1e4>\n    5cfb:\tmov    %rbp,%rdi\n    5cfe:\tcall   *0x4a11c(%rip)        # 4fe20 <free@GLIBC_2.2.5>\n    5d04:\tmov    %rbx,%rdi\n    5d07:\tcall   4030 <_Unwind_Resume@plt>\n    5d0c:\tnopl   0x0(%rax)\n\n",
+        "binary": "/tmp/tmpiy4qcgap/g1_case_gt100/llvm_proxy_A_prim_always/g1_case_gt100_A_always"
+      },
+      "llvm_proxy_E_prim_never": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "E",
+        "simd_primitive_inline": "never",
+        "compile_seconds": 2.959481847999996,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 33,
+        "call_count": 16,
+        "primitive_calls": [
+          "g1_case_gt100_E_never::rattle_simd_lib::v_select_overflow",
+          "g1_case_gt100_E_never::rattle_simd_lib::v_cmp_gt_i32",
+          "g1_case_gt100_E_never::rattle_simd_lib::v_add_i32_checked",
+          "g1_case_gt100_E_never::rattle_simd_lib::v_select_overflow",
+          "g1_case_gt100_E_never::rattle_simd_lib::v_select_overflow",
+          "g1_case_gt100_E_never::rattle_simd_lib::v_select_i32",
+          "g1_case_gt100_E_never::rattle_simd_lib::v_sub_i32_checked",
+          "g1_case_gt100_E_never::rattle_simd_lib::v_select_overflow",
+          "g1_case_gt100_E_never::rattle_simd_lib::v_select_i32",
+          "g1_case_gt100_E_never::rattle_simd_lib::v_select_i32"
+        ],
+        "helpers_called": [
+          "v_add",
+          "v_cmp",
+          "v_select",
+          "v_sub"
+        ],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0023470979999729025,
+        "oneshot_samples_s": [
+          0.0023487839999916105,
+          0.0023470979999729025,
+          0.0021102790000213645
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005a30 <g1_case_gt100_E_never::rattle_simd_lib::v_add_i32_checked>:\n    5a30:\tmov    (%rsi),%eax\n    5a32:\tadd    (%rdx),%eax\n    5a34:\tseto   %r8b\n    5a38:\tmov    %eax,(%rdi)\n    5a3a:\tmov    0x4(%rsi),%eax\n    5a3d:\tadd    0x4(%rdx),%eax\n    5a40:\tseto   %r9b\n    5a44:\tmov    %eax,0x4(%rdi)\n    5a47:\tadd    %r9b,%r9b\n    5a4a:\tor     %r8b,%r9b\n    5a4d:\tmov    0x8(%rsi),%eax\n    5a50:\tadd    0x8(%rdx),%eax\n    5a53:\tseto   %r8b\n    5a57:\tmov    %eax,0x8(%rdi)\n    5a5a:\tshl    $0x2,%r8b\n    5a5e:\tor     %r9b,%r8b\n    5a61:\tmov    0xc(%rsi),%eax\n    5a64:\tadd    0xc(%rdx),%eax\n    5a67:\tseto   %r9b\n    5a6b:\tmov    %eax,0xc(%rdi)\n    5a6e:\tshl    $0x3,%r9b\n    5a72:\tor     %r8b,%r9b\n    5a75:\tmov    0x10(%rsi),%eax\n    5a78:\tadd    0x10(%rdx),%eax\n    5a7b:\tseto   %r8b\n    5a7f:\tmov    %eax,0x10(%rdi)\n    5a82:\tshl    $0x4,%r8b\n    5a86:\tor     %r9b,%r8b\n    5a89:\tmov    0x14(%rsi),%eax\n    5a8c:\tadd    0x14(%rdx),%eax\n    5a8f:\tseto   %r9b\n    5a93:\tmov    %eax,0x14(%rdi)\n    5a96:\tshl    $0x5,%r9b\n    5a9a:\tor     %r8b,%r9b\n    5a9d:\tmov    0x18(%rsi),%eax\n    5aa0:\tadd    0x18(%rdx),%eax\n    5aa3:\tseto   %r8b\n    5aa7:\tmov    %eax,0x18(%rdi)\n    5aaa:\tshl    $0x6,%r8b\n    5aae:\tmov    0x1c(%rsi),%esi\n    5ab1:\tadd    0x1c(%rdx),%esi\n    5ab4:\tseto   %al\n    5ab7:\tmov    %esi,0x1c(%rdi)\n    5aba:\tshl    $0x7,%al\n    5abd:\tor     %r8b,%al\n    5ac0:\tor     %r9b,%al\n    5ac3:\tand    %cl,%al\n    5ac5:\tret\n    5ac6:\tcs nopw 0x0(%rax,%rax,1)\n\n0000000000005b70 <g1_case_gt100_E_never::rattle_simd_lib::v_select_i32>:\n    5b70:\ttest   $0x1,%sil\n    5b74:\tmov    %rdx,%rax\n    5b77:\tcmove  %rcx,%rax\n    5b7b:\tmov    (%rax),%eax\n    5b7d:\tmov    %eax,(%rdi)\n    5b7f:\ttest   $0x2,%sil\n    5b83:\tmov    %rdx,%rax\n    5b86:\tcmove  %rcx,%rax\n    5b8a:\tmov    0x4(%rax),%eax\n    5b8d:\tmov    %eax,0x4(%rdi)\n    5b90:\ttest   $0x4,%sil\n    5b94:\tmov    %rdx,%rax\n    5b97:\tcmove  %rcx,%rax\n    5b9b:\tmov    0x8(%rax),%eax\n    5b9e:\tmov    %eax,0x8(%rdi)\n    5ba1:\ttest   $0x8,%sil\n    5ba5:\tmov    %rdx,%rax\n    5ba8:\tcmove  %rcx,%rax\n    5bac:\tmov    0xc(%rax),%eax\n    5baf:\tmov    %eax,0xc(%rdi)\n    5bb2:\ttest   $0x10,%sil\n    5bb6:\tmov    %rdx,%rax\n    5bb9:\tcmove  %rcx,%rax\n    5bbd:\tmov    0x10(%rax),%eax\n    5bc0:\tmov    %eax,0x10(%rdi)\n    5bc3:\ttest   $0x20,%sil\n    5bc7:\tmov    %rdx,%rax\n    5bca:\tcmove  %rcx,%rax\n    5bce:\tmov    0x14(%rax),%eax\n    5bd1:\tmov    %eax,0x14(%rdi)\n    5bd4:\ttest   $0x40,%sil\n    5bd8:\tmov    %rdx,%rax\n    5bdb:\tcmove  %rcx,%rax\n    5bdf:\tmov    0x18(%rax),%eax\n    5be2:\tmov    %eax,0x18(%rdi)\n    5be5:\ttest   %sil,%sil\n    5be8:\tcmovs  %rdx,%rcx\n    5bec:\tmov    0x1c(%rcx),%eax\n    5bef:\tmov    %eax,0x1c(%rdi)\n    5bf2:\tret\n    5bf3:\tcs nopw 0x0(%rax,%rax,1)\n    5bfd:\tnopl   (%rax)\n\n0000000000005c00 <g1_case_gt100_E_never::rattle_simd_lib::v_select_overflow>:\n    5c00:\tmov    %edi,%eax\n    5c02:\tand    %esi,%eax\n    5c04:\tret\n    5c05:\tcs nopw 0x0(%rax,%rax,1)\n    5c0f:\tnop\n\n0000000000005d70 <g1_case_gt100_E_never::run_batch>:\n    5d70:\tpush   %rbp\n    5d71:\tpush   %r15\n    5d73:\tpush   %r14\n    5d75:\tpush   %r13\n    5d77:\tpush   %r12\n    5d79:\tpush   %rbx\n    5d7a:\tsub    $0x1c8,%rsp\n    5d81:\tmov    %rdi,%rbx\n    5d84:\tcmp    $0xc,%rdx\n    5d88:\tjb     5ddc <g1_case_gt100_E_never::run_batch+0x6c>\n    5d8a:\tcmpl   $0x314b5352,(%rsi)\n    5d90:\tjne    5ddc <g1_case_gt100_E_never::run_batch+0x6c>\n    5d92:\tcmpl   $0x2,0x8(%rsi)\n    5d96:\tjne    5ddc <g1_case_gt100_E_never::run_batch+0x6c>\n    5d98:\tcmp    $0xc,%rdx\n    5d9c:\tje     5ddc <g1_case_gt100_E_never::run_batch+0x6c>\n    5d9e:\tcmpb   $0x1,0xc(%rsi)\n    5da2:\tjne    5ddc <g1_case_gt100_E_never::run_batch+0x6c>\n    5da4:\tmov    0x4(%rsi),%ecx\n    5da7:\tlea    0x7(%rcx),%rdi\n    5dab:\tshr    $0x3,%rdi\n    5daf:\tlea    0x0(,%rcx,4),%r8\n    5db7:\tlea    0xd(%rdi,%rcx,4),%rax\n    5dbc:\tcmp    %rdx,%rax\n    5dbf:\tja     5ddc <g1_case_gt100_E_never::run_batch+0x6c>\n    5dc1:\tjae    5ddc <g1_case_gt100_E_never::run_batch+0x6c>\n    5dc3:\tcmpb   $0x1,(%rsi,%rax,1)\n    5dc7:\tjne    5ddc <g1_case_gt100_E_never::run_batch+0x6c>\n    5dc9:\tmov    %rcx,0x10(%rsp)\n    5dce:\tlea    0x1(%rax,%rdi,1),%r12\n    5dd3:\tlea    (%r12,%r8,1),%rcx\n    5dd7:\tcmp    %rdx,%rcx\n    5dda:\tjbe    5dff <g1_case_gt100_E_never::run_batch+0x8f>\n    5ddc:\tmovb   $0x4,0x8(%rbx)\n    5de0:\tmovabs $0x8000000000000000,%rax\n    5dea:\tmov    %rax,(%rbx)\n    5ded:\tadd    $0x1c8,%rsp\n    5df4:\tpop    %rbx\n    5df5:\tpop    %r12\n    5df7:\tpop    %r13\n    5df9:\tpop    %r14\n    5dfb:\tpop    %r15\n    5dfd:\tpop    %rbp\n    5dfe:\tret\n    5dff:\tmov    %r8,0x68(%rsp)\n    5e04:\tmov    %rdi,0x30(%rsp)\n    5e09:\tmov    %rsi,0x20(%rsp)\n    5e0e:\tlea    0x1(%rax),%rcx\n    5e12:\tmov    %rcx,0x38(%rsp)\n    5e17:\tlea    0x88(%rsp),%rdi\n    5e1f:\tmov    %rax,%rsi\n    5e22:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5e27:\tmov    0x90(%rsp),%rdx\n    5e2f:\tmov    0x10(%rsp),%rax\n    5e34:\tmov    %eax,%esi\n    5e36:\tshr    $0x10,%esi\n    5e39:\tmov    %eax,%ec",
+        "binary": "/tmp/tmpiy4qcgap/g1_case_gt100/llvm_proxy_E_prim_never/g1_case_gt100_E_never"
+      },
+      "llvm_proxy_E_prim_always": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "E",
+        "simd_primitive_inline": "always",
+        "compile_seconds": 2.9644409479999467,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 25,
+        "call_count": 6,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [
+          "vmovdqu",
+          "vpcmpltd"
+        ],
+        "oneshot_median_s": 0.0022926819999611325,
+        "oneshot_samples_s": [
+          0.0022926819999611325,
+          0.0024607729999956973,
+          0.002193927000007534
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <g1_case_gt100_E_always::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0xd8,%rsp\n    5b31:\tmov    %rdi,%rbx\n    5b34:\tcmp    $0xc,%rdx\n    5b38:\tjb     5b8b <g1_case_gt100_E_always::run_batch+0x6b>\n    5b3a:\tcmpl   $0x314b5352,(%rsi)\n    5b40:\tjne    5b8b <g1_case_gt100_E_always::run_batch+0x6b>\n    5b42:\tcmpl   $0x2,0x8(%rsi)\n    5b46:\tjne    5b8b <g1_case_gt100_E_always::run_batch+0x6b>\n    5b48:\tcmp    $0xc,%rdx\n    5b4c:\tje     5b8b <g1_case_gt100_E_always::run_batch+0x6b>\n    5b4e:\tcmpb   $0x1,0xc(%rsi)\n    5b52:\tjne    5b8b <g1_case_gt100_E_always::run_batch+0x6b>\n    5b54:\tmov    0x4(%rsi),%ecx\n    5b57:\tlea    0x7(%rcx),%rdi\n    5b5b:\tshr    $0x3,%rdi\n    5b5f:\tlea    0x0(,%rcx,4),%r8\n    5b67:\tlea    0xd(%rdi,%rcx,4),%rax\n    5b6c:\tcmp    %rdx,%rax\n    5b6f:\tja     5b8b <g1_case_gt100_E_always::run_batch+0x6b>\n    5b71:\tjae    5b8b <g1_case_gt100_E_always::run_batch+0x6b>\n    5b73:\tcmpb   $0x1,(%rsi,%rax,1)\n    5b77:\tjne    5b8b <g1_case_gt100_E_always::run_batch+0x6b>\n    5b79:\tmov    %rcx,0x18(%rsp)\n    5b7e:\tlea    0x1(%rax,%rdi,1),%rcx\n    5b83:\tadd    %r8,%rcx\n    5b86:\tcmp    %rdx,%rcx\n    5b89:\tjbe    5bae <g1_case_gt100_E_always::run_batch+0x8e>\n    5b8b:\tmovb   $0x4,0x8(%rbx)\n    5b8f:\tmovabs $0x8000000000000000,%rax\n    5b99:\tmov    %rax,(%rbx)\n    5b9c:\tadd    $0xd8,%rsp\n    5ba3:\tpop    %rbx\n    5ba4:\tpop    %r12\n    5ba6:\tpop    %r13\n    5ba8:\tpop    %r14\n    5baa:\tpop    %r15\n    5bac:\tpop    %rbp\n    5bad:\tret\n    5bae:\tmov    %r8,0x70(%rsp)\n    5bb3:\tmov    %rdi,0x78(%rsp)\n    5bb8:\tlea    0x1(%rax),%rcx\n    5bbc:\tmov    %rcx,0x80(%rsp)\n    5bc4:\tlea    0x90(%rsp),%rdi\n    5bcc:\tmov    %rsi,0x30(%rsp)\n    5bd1:\tmov    %rax,%rsi\n    5bd4:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5bd9:\tmov    0x98(%rsp),%rdx\n    5be1:\tmov    0x18(%rsp),%rax\n    5be6:\tmov    %eax,%esi\n    5be8:\tshr    $0x10,%esi\n    5beb:\tmov    %eax,%ecx\n    5bed:\tmovq   $0x314f5352,(%rdx)\n    5bf4:\tmov    %al,0x8(%rdx)\n    5bf7:\tmov    %ah,0x9(%rdx)\n    5bfa:\tmov    %sil,0xa(%rdx)\n    5bfe:\tshr    $0x18,%ecx\n    5c01:\tmov    %cl,0xb(%rdx)\n    5c04:\tmov    %rdx,0x28(%rsp)\n    5c09:\tmovb   $0x1,0xc(%rdx)\n    5c0d:\tcmp    $0x8,%eax\n    5c10:\tjae    5c43 <g1_case_gt100_E_always::run_batch+0x123>\n    5c12:\tmov    0x18(%rsp),%rax\n    5c17:\tmov    %eax,%edx\n    5c19:\tand    $0xfffffff8,%edx\n    5c1c:\tcmp    %rax,%rdx\n    5c1f:\tjne    612c <g1_case_gt100_E_always::run_batch+0x60c>\n    5c25:\tmov    0xa0(%rsp),%rax\n    5c2d:\tmov    %rax,0x10(%rbx)\n    5c31:\tvmovdqu 0x90(%rsp),%xmm0\n    5c3a:\tvmovdqu %xmm0,(%rbx)\n    5c3e:\tjmp    5b9c <g1_case_gt100_E_always::run_batch+0x7c>\n    5c43:\tmov    0x18(%rsp),%rax\n    5c48:\tshr    $0x3,%eax\n    5c4b:\tmov    %rax,0xa8(%rsp)\n    5c53:\tmov    0x80(%rsp),%rax\n    5c5b:\tmov    0x30(%rsp),%rcx\n    5c60:\tadd    %rcx,%rax\n    5c63:\tmov    %rax,0xb0(%rsp)\n    5c6b:\tmov    0x78(%rsp),%r8\n    5c70:\tmov    0x70(%rsp),%rax\n    5c75:\tlea    0x2a(%rax,%r8,2),%r13\n    5c7a:\txor    %r9d,%r9d\n    5c7d:\tvpbroadcastd 0x3c37a(%rip),%xmm0        # 42000 <_fini+0x33c>\n    5c86:\tvmovq  0x3c3f2(%rip),%xmm1        # 42080 <_fini+0x3bc>\n    5c8e:\tjmp    5cee <g1_case_gt100_E_always::run_batch+0x1ce>\n    5c90:\tmov    0x28(%rsp),%r11\n    5c95:\tmov    0x88(%rsp),%r13\n    5c9d:\tmov    %r9b,0xd(%r11,%r13,1)\n    5ca2:\tmov    %r13,%r9\n    5ca5:\tmov    %eax,0xd(%r11,%r8,1)\n    5caa:\tmov    %r10d,0x11(%r11,%r8,1)\n    5caf:\tmov    %edi,0x15(%r11,%r8,1)\n    5cb4:\tmov    %esi,0x19(%r11,%r8,1)\n    5cb9:\tmov    %edx,0x1d(%r11,%r8,1)\n    5cbe:\tmov    %ecx,0x21(%r11,%r8,1)\n    5cc3:\tmov    %r15d,0x25(%r11,%r8,1)\n    5cc8:\tinc    %r9\n    5ccb:\tmov    %r12d,0x29(%r11,%r8,1)\n    5cd0:\tmov    0xb8(%rsp),%r13\n    5cd8:\tadd    $0x20,%r13\n    5cdc:\tadd    $0x20,%r8\n    5ce0:\tcmp    %r9,0xa8(%rsp)\n    5ce8:\tje     5c12 <g1_case_gt100_E_always::run_batch+0xf2>\n    5cee:\tmov    0x30(%rsp),%r14\n    5cf3:\tmov    %r9,0x88(%rsp)\n    5cfb:\tmovzbl 0xd(%r14,%r9,1),%r9d\n    5d01:\tmov    0x21(%r14,%r8,1),%edx\n    5d06:\tmov    %edx,0x8(%rsp)\n    5d0a:\tmov    0x25(%r14,%r8,1),%eax\n    5d0f:\tmov    %eax,0x24(%rsp)\n    5d13:\tmov    0x29(%r14,%r8,1),%edi\n    5d18:\tmov    %edi,0x5c(%rsp)\n    5d1c:\tmov    -0x1c(%r14,%r13,1),%r12d\n    5d21:\tmov    %r12d,0x68(%rsp)\n    5d26:\tmov    -0x18(%r14,%r13,1),%r15d\n    5d2b:\tmov    %r15d,0x6c(%rsp)\n    5d30:\tmov    -0x14(%r14,%r13,1),%ecx\n    5d35:\tmov    %ecx,0x4(%rsp)\n    5d39:\tmov    0xd(%r14,%r8,1),%r10d\n    5d3e:\tmov    0x11(%r14,%r8,1),%r11d\n    5d43:\tmov    %r11d,0x10(%rsp)\n    5d48:\tcmp    $0x65,%r10d\n    5d4c:\tmov    %r10d,0x14(%rsp)\n    5d51:\tsetge  %cl\n    5d54:\tmov    0x15(%r14,%r8,1),%ebp\n    5d59:\tmov    %ebp,0xc(%rsp)\n    5d5d:\tvpcmpltd 0x11(%r14,%r8,1),%xmm0,%k1\n    5d69:\tvmovdqu8 0x3c2fd(%rip),%xmm2{%k1}{z}        # 42070 <_fini+0x3ac>\n    5d73:\tcmp    $0x65,%edx\n    5d76:\tsetge  %dl\n    5d79:\tshl    $0x5,%dl\n    5d7c:\tcmp    $0x",
+        "binary": "/tmp/tmpiy4qcgap/g1_case_gt100/llvm_proxy_E_prim_always/g1_case_gt100_E_always"
+      }
+    },
+    "verified_pie": {
+      "A": {
+        "variant": "A",
+        "status": "skipped-no-rattle",
+        "label": "skipped-no-rattle",
+        "proved": false,
+        "compile_seconds": null,
+        "verify_seconds": null,
+        "sha256": null,
+        "binary": null,
+        "note": "This VM has --skip-rattle-on-vm/--verify-mode set. No verified-executable timings are claimed."
+      },
+      "E": {
+        "variant": "E",
+        "status": "skipped-no-rattle",
+        "label": "skipped-no-rattle",
+        "proved": false,
+        "compile_seconds": null,
+        "verify_seconds": null,
+        "sha256": null,
+        "binary": null,
+        "note": "This VM has --skip-rattle-on-vm/--verify-mode set. No verified-executable timings are claimed."
+      }
+    },
+    "optional_engines": {
+      "pyarrow": {
+        "skipped": "No module named 'pyarrow'"
+      },
+      "duckdb": {
+        "skipped": "No module named 'duckdb'"
+      },
+      "pyspark": {
+        "skipped": "No module named 'pyspark'"
+      }
+    }
+  },
+  {
+    "query": "g1_five_col_compound",
+    "sql": "SELECT CASE WHEN (a + b) < c AND d = e THEN a * 3 ELSE b - a END AS out FROM t",
+    "nrows": 100000,
+    "ir": "rattle-spark-ir/1|ansi|in[a:int32:1,b:int32:1,c:int32:1,d:int32:1,e:int32:1]|out[out=case:int32:when(and(cmp:lt(arith:add:ansi(col:0:a:int32:1,col:1:b:int32:1),col:2:c:int32:1),cmp:eq(col:3:d:int32:1,col:4:e:int32:1))=>arith:mul:ansi(col:0:a:int32:1,lit:int32:3:0)),else(arith:sub:ansi(col:1:b:int32:1,col:0:a:int32:1))]",
+    "mode": "verify-harness",
+    "c_o3_native": {
+      "label": "clang-O3-march=native",
+      "not_a_verdict": true,
+      "compile_object_seconds": 0.04755141099997218,
+      "compile_fileio_seconds": 0.08728471799997806,
+      "compile_so_seconds": 0.0648800929999993,
+      "fileio_median_s": 0.0024371940000378345,
+      "fileio_samples_s": [
+        0.0024371940000378345,
+        0.0023269060000075115,
+        0.0029848010000250724
+      ],
+      "instruction_count": 10,
+      "call_count": 1,
+      "simd_mnemonics": [],
+      "objdump_excerpt": "0000000000000020 <rattle_run_buffers>:\n  20:\tmov    $0x4,%eax\n  25:\ttest   %rdi,%rdi\n  28:\tje     357 <rattle_run_buffers+0x337>\n  2e:\tpush   %rbp\n  2f:\tpush   %r15\n  31:\tpush   %r14\n  33:\tpush   %r13\n  35:\tpush   %r12\n  37:\tpush   %rbx\n  38:\tsub    $0xa8,%rsp\n  3f:\tmov    (%rdi),%r12d\n  42:\ttest   %r12,%r12\n  45:\tje     5d <rattle_run_buffers+0x3d>\n  47:\tcmpq   $0x0,0x58(%rdi)\n  4c:\tje     346 <rattle_run_buffers+0x326>\n  52:\tcmpq   $0x0,0x60(%rdi)\n  57:\tje     346 <rattle_run_buffers+0x326>\n  5d:\tmov    0x8(%rdi),%r13\n  61:\ttest   %r13,%r13\n  64:\tje     346 <rattle_run_buffers+0x326>\n  6a:\tmov    0x10(%rdi),%rbx\n  6e:\ttest   %rbx,%rbx\n  71:\tje     346 <rattle_run_buffers+0x326>\n  77:\tmov    0x18(%rdi),%r14\n  7b:\ttest   %r14,%r14\n  7e:\tje     346 <rattle_run_buffers+0x326>\n  84:\tmov    0x20(%rdi),%r15\n  88:\ttest   %r15,%r15\n  8b:\tje     346 <rattle_run_buffers+0x326>\n  91:\tmov    0x28(%rdi),%rcx\n  95:\tmov    %rcx,0x78(%rsp)\n  9a:\ttest   %rcx,%rcx\n  9d:\tje     346 <rattle_run_buffers+0x326>\n  a3:\tmov    0x30(%rdi),%rcx\n  a7:\tmov    %rcx,0x58(%rsp)\n  ac:\ttest   %rcx,%rcx\n  af:\tje     346 <rattle_run_buffers+0x326>\n  b5:\tmov    0x38(%rdi),%rcx\n  b9:\tmov    %rcx,0x70(%rsp)\n  be:\ttest   %rcx,%rcx\n  c1:\tje     346 <rattle_run_buffers+0x326>\n  c7:\tmov    0x40(%rdi),%rcx\n  cb:\tmov    %rcx,0x50(%rsp)\n  d0:\ttest   %rcx,%rcx\n  d3:\tje     346 <rattle_run_buffers+0x326>\n  d9:\tmov    0x48(%rdi),%rcx\n  dd:\tmov    %rcx,0x68(%rsp)\n  e2:\ttest   %rcx,%rcx\n  e5:\tje     346 <rattle_run_buffers+0x326>\n  eb:\tmov    0x50(%rdi),%rcx\n  ef:\tmov    %rcx,0x40(%rsp)\n  f4:\ttest   %rcx,%rcx\n  f7:\tje     346 <rattle_run_buffers+0x326>\n  fd:\tmov    0x58(%rdi),%rax\n 101:\tmov    0x60(%rdi),%rcx\n 105:\tmov    %rcx,0x38(%rsp)\n 10a:\ttest   %r12,%r12\n 10d:\tmov    %rbx,0x18(%rsp)\n 112:\tmov    %r14,0x60(%rsp)\n 117:\tmov    %r15,0x48(%rsp)\n 11c:\tmov    %rax,0x30(%rsp)\n 121:\tje     13c <rattle_run_buffers+0x11c>\n 123:\tlea    0x7(%r12),%rdx\n 128:\tshr    $0x3,%rdx\n 12c:\tmov    %rax,%rdi\n 12f:\txor    %esi,%esi\n 131:\tcall   136 <rattle_run_buffers+0x116>\n 136:\tcmp    $0x8,%r12d\n 13a:\tjae    144 <rattle_run_buffers+0x124>\n 13c:\txor    %r8d,%r8d\n 13f:\tjmp    332 <rattle_run_buffers+0x312>\n 144:\tmov    $0x8,%eax\n 149:\tmov    0x38(%rsp),%rdx\n 14e:\tmov    0x40(%rsp),%rcx\n 153:\tmov    0x50(%rsp),%r11\n 158:\tmov    0x58(%rsp),%rsi\n 15d:\tmov    %r15,%r9\n 160:\txor    %r8d,%r8d\n 163:\tmov    %r12,0x88(%rsp)\n 16b:\tmov    %r13,0x80(%rsp)\n 173:\tmov    %rsi,0x8(%rsp)\n 178:\tmov    %rcx,0x10(%rsp)\n 17d:\tmov    %rax,(%rsp)\n 181:\tshr    $0x3,%r8\n 185:\tmovzbl 0x0(%r13,%r8,1),%edi\n 18b:\tmov    0x78(%rsp),%rax\n 190:\tmovzbl (%rax,%r8,1),%r10d\n 195:\tmov    0x68(%rsp),%rax\n 19a:\tmovzbl (%rax,%r8,1),%eax\n 19f:\tnot    %edi\n 1a1:\tmovzbl (%r14,%r8,1),%ebp\n 1a6:\tnot    %ebp\n 1a8:\tmov    %edi,0x2c(%rsp)\n 1ac:\tor     %edi,%ebp\n 1ae:\tnot    %r10d\n 1b1:\tmov    %ebp,0x24(%rsp)\n 1b5:\tor     %ebp,%r10d\n 1b8:\tmov    %r10d,0x28(%rsp)\n 1bd:\tmov    0x70(%rsp),%rcx\n 1c2:\tmov    %r8,0x90(%rsp)\n 1ca:\tand    (%rcx,%r8,1),%al\n 1ce:\tmovzbl %al,%eax\n 1d1:\tmov    %eax,0x20(%rsp)\n 1d5:\txor    %eax,%eax\n 1d7:\txor    %r12d,%r12d\n 1da:\txor    %r15d,%r15d\n 1dd:\tmov    %r9,0xa0(%rsp)\n 1e5:\tmov    %rdx,0x98(%rsp)\n 1ed:\tnopl   (%rax)\n 1f0:\tmov    %rbx,%r10\n 1f3:\tmov    (%rbx,%rax,4),%edi\n 1f6:\tmov    (%r9,%rax,4),%esi\n 1fa:\tshrx   %eax,0x24(%rsp),%ebx\n 201:\tand    $0x1,%ebx\n 204:\tmov    %ebx,%ecx\n 206:\txor    $0x1,%cl\n 209:\tmov    0x28(%rsp),%r8d\n 20e:\tbt     %eax,%r8d\n 212:\tsetae  %r9b\n 216:\tmov    %edi,%r8d\n 219:\tadd    %esi,%r8d\n 21c:\tmovzbl %cl,%ecx\n 21f:\tmov    $0x0,%edx\n 224:\tcmovo  %ecx,%edx\n 227:\tmov    0x8(%rsp),%r14\n 22c:\tcmp    (%r14,%rax,4),%r8d\n 230:\tsetl   %r14b\n 234:\tmov    (%r11,%rax,4),%r8d\n 238:\tmov    0x20(%rsp),%ebp\n 23c:\tbt     %eax,%ebp\n 23f:\tmov    %r11,%r13\n 242:\tsetb   %r11b\n 246:\tmov    0x10(%rsp),%rbp\n 24b:\tcmp    0x0(%rbp,%rax,4),%r8d\n 250:\tsete   %r8b\n 254:\tand    %r11b,%r8b\n 257:\tmov    %r13,%r11\n 25a:\tand    %r9b,%r8b\n 25d:\tand    %r14b,%r8b\n 260:\tmov    $0x0,%r14d\n 266:\tcmovne %r14d,%ecx\n 26a:\tsub   ",
+      "shared_object": "/tmp/tmpiy4qcgap/g1_five_col_compound/cso/g1_five_col_compound_ansi.so",
+      "fileio_binary": "/tmp/tmpiy4qcgap/g1_five_col_compound/cfile/g1_five_col_compound_fileio"
+    },
+    "llvm_o3_proxy": {
+      "llvm_proxy_A_prim_never": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "A",
+        "simd_primitive_inline": "never",
+        "compile_seconds": 2.932628328000021,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 19,
+        "call_count": 5,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.00298612800003184,
+        "oneshot_samples_s": [
+          0.003293997000014315,
+          0.00298612800003184,
+          0.0028356519999874763
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <g1_five_col_compound_A_never::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x98,%rsp\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5b3b:\tcmpl   $0x314b5352,(%rsi)\n    5b41:\tjne    5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5b47:\tcmpl   $0x5,0x8(%rsi)\n    5b4b:\tjne    5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5b51:\tcmp    $0xc,%rdx\n    5b55:\tje     5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5b5b:\tcmpb   $0x1,0xc(%rsi)\n    5b5f:\tjne    5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5b65:\tmov    0x4(%rsi),%ebx\n    5b68:\tlea    0x7(%rbx),%r14\n    5b6c:\tshr    $0x3,%r14\n    5b70:\tlea    0x0(,%rbx,4),%rbp\n    5b78:\tlea    0xd(%r14,%rbx,4),%rax\n    5b7d:\tcmp    %rdx,%rax\n    5b80:\tja     5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5b86:\tjae    5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5b8c:\tcmpb   $0x1,(%rsi,%rax,1)\n    5b90:\tjne    5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5b96:\tlea    0x1(%rax),%r15\n    5b9a:\tlea    0x1(%rax,%r14,1),%r12\n    5b9f:\tadd    %rbp,%r12\n    5ba2:\tcmp    %rdx,%r12\n    5ba5:\tja     5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5ba7:\tjae    5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5ba9:\tcmpb   $0x1,(%rsi,%r12,1)\n    5bae:\tjne    5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5bb0:\tlea    0x1(%r12,%r14,1),%r13\n    5bb5:\tinc    %r12\n    5bb8:\tadd    %rbp,%r13\n    5bbb:\tcmp    %rdx,%r13\n    5bbe:\tja     5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5bc0:\tjae    5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5bc2:\tcmpb   $0x1,(%rsi,%r13,1)\n    5bc7:\tjne    5c24 <g1_five_col_compound_A_never::run_batch+0x104>\n    5bc9:\tmov    %rsi,0x28(%rsp)\n    5bce:\tmov    %rdi,0x10(%rsp)\n    5bd3:\tlea    0x1(%r13,%r14,1),%rsi\n    5bd8:\tinc    %r13\n    5bdb:\tadd    %rbp,%rsi\n    5bde:\tmov    %rsi,0x20(%rsp)\n    5be3:\tcmp    %rdx,%rsi\n    5be6:\tja     5c0c <g1_five_col_compound_A_never::run_batch+0xec>\n    5be8:\tjae    5c0c <g1_five_col_compound_A_never::run_batch+0xec>\n    5bea:\tmov    0x28(%rsp),%rcx\n    5bef:\tmov    0x20(%rsp),%rsi\n    5bf4:\tcmpb   $0x1,(%rcx,%rsi,1)\n    5bf8:\tjne    5c0c <g1_five_col_compound_A_never::run_batch+0xec>\n    5bfa:\tmov    0x20(%rsp),%rcx\n    5bff:\tlea    0x1(%rcx,%r14,1),%rcx\n    5c04:\tadd    %rbp,%rcx\n    5c07:\tcmp    %rdx,%rcx\n    5c0a:\tjbe    5c47 <g1_five_col_compound_A_never::run_batch+0x127>\n    5c0c:\tmov    0x10(%rsp),%rax\n    5c11:\tmovb   $0x4,0x8(%rax)\n    5c15:\tmovabs $0x8000000000000000,%rcx\n    5c1f:\tmov    %rcx,(%rax)\n    5c22:\tjmp    5c35 <g1_five_col_compound_A_never::run_batch+0x115>\n    5c24:\tmovb   $0x4,0x8(%rdi)\n    5c28:\tmovabs $0x8000000000000000,%rax\n    5c32:\tmov    %rax,(%rdi)\n    5c35:\tadd    $0x98,%rsp\n    5c3c:\tpop    %rbx\n    5c3d:\tpop    %r12\n    5c3f:\tpop    %r13\n    5c41:\tpop    %r14\n    5c43:\tpop    %r15\n    5c45:\tpop    %rbp\n    5c46:\tret\n    5c47:\tlea    0x68(%rsp),%rdi\n    5c4c:\tmov    %rax,%rsi\n    5c4f:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5c54:\tmov    0x70(%rsp),%rdx\n    5c59:\tmov    %ebx,%eax\n    5c5b:\tshr    $0x10,%eax\n    5c5e:\tmov    %ebx,%ecx\n    5c60:\tmovq   $0x314f5352,(%rdx)\n    5c67:\tmov    %bl,0x8(%rdx)\n    5c6a:\tmov    %bh,0x9(%rdx)\n    5c6d:\tmov    %al,0xa(%rdx)\n    5c70:\tshr    $0x18,%ecx\n    5c73:\tmov    %cl,0xb(%rdx)\n    5c76:\tmov    %rdx,0x18(%rsp)\n    5c7b:\tmovb   $0x1,0xc(%rdx)\n    5c7f:\ttest   %rbx,%rbx\n    5c82:\tje     5e62 <g1_five_col_compound_A_never::run_batch+0x342>\n    5c88:\tincq   0x20(%rsp)\n    5c8d:\tmov    %rbx,%rdx\n    5c90:\tshl    $0x4,%rdx\n    5c94:\tlea    (%r14,%r14,4),%rax\n    5c98:\tmov    0x28(%rsp),%rcx\n    5c9d:\tadd    %rcx,%rdx\n    5ca0:\tadd    %rax,%rdx\n    5ca3:\tmov    %rdx,0x60(%rsp)\n    5ca8:\tlea    (%rbx,%rbx,2),%rax\n    5cac:\tlea    0x0(,%r14,4),%rdx\n    5cb4:\tlea    (%rdx,%rax,4),%rax\n    5cb8:\tadd    %rcx,%rax\n    5cbb:\tmov    %rax,0x58(%rsp)\n    5cc0:\tlea    (%r14,%r14,2),%rax\n    5cc4:\tlea    (%rax,%rbx,8),%rax\n    5cc8:\tadd    %rcx,%rax\n    5ccb:\tmov    %rax,0x40(%rsp)\n    5cd0:\tlea    0x0(%rbp,%r14,2),%rax\n    5cd5:\tadd    %rcx,%rax\n    5cd8:\tmov    %rax,0x50(%rsp)\n    5cdd:\tmov    0x18(%rsp),%rax\n    5ce2:\tadd    %r14,%rax\n    5ce5:\tmov    %rax,0x48(%rsp)\n    5cea:\tadd    %rcx,%r14\n    5ced:\tneg    %rbx\n    5cf0:\tmov    $0x68,%r9d\n    5cf6:\tjmp    5d19 <g1_five_col_compound_A_never::run_batch+0x1f9>\n    5cf8:\txor    %ecx,%ecx\n    5cfa:\tmov    0x48(%rsp),%rax\n    5cff:\tmov    %ecx,-0x193(%rax,%r9,4)\n    5d07:\tlea    0x1(%rbx,%r9,1),%rax\n    5d0c:\tinc    %r9\n    5d0f:\tcmp    $0x68,%rax\n    5d13:\tje     5e62 <g1_five_col_compound_A_never::run_batch+0x342>\n    5d19:\tlea    -0x68(%r9),%rax\n    5d1d:\tmov    %rax,%rsi\n    5d20:\tshr    $0x3,%rsi\n    5d24:\tmov    0x28(%rsp),%rdx\n    5d29:\tmovzbl 0xd(%rsi,%rdx,1),%edi\n  ",
+        "binary": "/tmp/tmpiy4qcgap/g1_five_col_compound/llvm_proxy_A_prim_never/g1_five_col_compound_A_never"
+      },
+      "llvm_proxy_A_prim_always": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "A",
+        "simd_primitive_inline": "always",
+        "compile_seconds": 2.9253712809999683,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 19,
+        "call_count": 5,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.003011947000004511,
+        "oneshot_samples_s": [
+          0.003011947000004511,
+          0.0030879669999990256,
+          0.002907910000033098
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <g1_five_col_compound_A_always::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x98,%rsp\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5b3b:\tcmpl   $0x314b5352,(%rsi)\n    5b41:\tjne    5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5b47:\tcmpl   $0x5,0x8(%rsi)\n    5b4b:\tjne    5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5b51:\tcmp    $0xc,%rdx\n    5b55:\tje     5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5b5b:\tcmpb   $0x1,0xc(%rsi)\n    5b5f:\tjne    5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5b65:\tmov    0x4(%rsi),%ebx\n    5b68:\tlea    0x7(%rbx),%r14\n    5b6c:\tshr    $0x3,%r14\n    5b70:\tlea    0x0(,%rbx,4),%rbp\n    5b78:\tlea    0xd(%r14,%rbx,4),%rax\n    5b7d:\tcmp    %rdx,%rax\n    5b80:\tja     5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5b86:\tjae    5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5b8c:\tcmpb   $0x1,(%rsi,%rax,1)\n    5b90:\tjne    5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5b96:\tlea    0x1(%rax),%r15\n    5b9a:\tlea    0x1(%rax,%r14,1),%r12\n    5b9f:\tadd    %rbp,%r12\n    5ba2:\tcmp    %rdx,%r12\n    5ba5:\tja     5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5ba7:\tjae    5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5ba9:\tcmpb   $0x1,(%rsi,%r12,1)\n    5bae:\tjne    5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5bb0:\tlea    0x1(%r12,%r14,1),%r13\n    5bb5:\tinc    %r12\n    5bb8:\tadd    %rbp,%r13\n    5bbb:\tcmp    %rdx,%r13\n    5bbe:\tja     5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5bc0:\tjae    5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5bc2:\tcmpb   $0x1,(%rsi,%r13,1)\n    5bc7:\tjne    5c24 <g1_five_col_compound_A_always::run_batch+0x104>\n    5bc9:\tmov    %rsi,0x28(%rsp)\n    5bce:\tmov    %rdi,0x10(%rsp)\n    5bd3:\tlea    0x1(%r13,%r14,1),%rsi\n    5bd8:\tinc    %r13\n    5bdb:\tadd    %rbp,%rsi\n    5bde:\tmov    %rsi,0x20(%rsp)\n    5be3:\tcmp    %rdx,%rsi\n    5be6:\tja     5c0c <g1_five_col_compound_A_always::run_batch+0xec>\n    5be8:\tjae    5c0c <g1_five_col_compound_A_always::run_batch+0xec>\n    5bea:\tmov    0x28(%rsp),%rcx\n    5bef:\tmov    0x20(%rsp),%rsi\n    5bf4:\tcmpb   $0x1,(%rcx,%rsi,1)\n    5bf8:\tjne    5c0c <g1_five_col_compound_A_always::run_batch+0xec>\n    5bfa:\tmov    0x20(%rsp),%rcx\n    5bff:\tlea    0x1(%rcx,%r14,1),%rcx\n    5c04:\tadd    %rbp,%rcx\n    5c07:\tcmp    %rdx,%rcx\n    5c0a:\tjbe    5c47 <g1_five_col_compound_A_always::run_batch+0x127>\n    5c0c:\tmov    0x10(%rsp),%rax\n    5c11:\tmovb   $0x4,0x8(%rax)\n    5c15:\tmovabs $0x8000000000000000,%rcx\n    5c1f:\tmov    %rcx,(%rax)\n    5c22:\tjmp    5c35 <g1_five_col_compound_A_always::run_batch+0x115>\n    5c24:\tmovb   $0x4,0x8(%rdi)\n    5c28:\tmovabs $0x8000000000000000,%rax\n    5c32:\tmov    %rax,(%rdi)\n    5c35:\tadd    $0x98,%rsp\n    5c3c:\tpop    %rbx\n    5c3d:\tpop    %r12\n    5c3f:\tpop    %r13\n    5c41:\tpop    %r14\n    5c43:\tpop    %r15\n    5c45:\tpop    %rbp\n    5c46:\tret\n    5c47:\tlea    0x68(%rsp),%rdi\n    5c4c:\tmov    %rax,%rsi\n    5c4f:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5c54:\tmov    0x70(%rsp),%rdx\n    5c59:\tmov    %ebx,%eax\n    5c5b:\tshr    $0x10,%eax\n    5c5e:\tmov    %ebx,%ecx\n    5c60:\tmovq   $0x314f5352,(%rdx)\n    5c67:\tmov    %bl,0x8(%rdx)\n    5c6a:\tmov    %bh,0x9(%rdx)\n    5c6d:\tmov    %al,0xa(%rdx)\n    5c70:\tshr    $0x18,%ecx\n    5c73:\tmov    %cl,0xb(%rdx)\n    5c76:\tmov    %rdx,0x18(%rsp)\n    5c7b:\tmovb   $0x1,0xc(%rdx)\n    5c7f:\ttest   %rbx,%rbx\n    5c82:\tje     5e62 <g1_five_col_compound_A_always::run_batch+0x342>\n    5c88:\tincq   0x20(%rsp)\n    5c8d:\tmov    %rbx,%rdx\n    5c90:\tshl    $0x4,%rdx\n    5c94:\tlea    (%r14,%r14,4),%rax\n    5c98:\tmov    0x28(%rsp),%rcx\n    5c9d:\tadd    %rcx,%rdx\n    5ca0:\tadd    %rax,%rdx\n    5ca3:\tmov    %rdx,0x60(%rsp)\n    5ca8:\tlea    (%rbx,%rbx,2),%rax\n    5cac:\tlea    0x0(,%r14,4),%rdx\n    5cb4:\tlea    (%rdx,%rax,4),%rax\n    5cb8:\tadd    %rcx,%rax\n    5cbb:\tmov    %rax,0x58(%rsp)\n    5cc0:\tlea    (%r14,%r14,2),%rax\n    5cc4:\tlea    (%rax,%rbx,8),%rax\n    5cc8:\tadd    %rcx,%rax\n    5ccb:\tmov    %rax,0x40(%rsp)\n    5cd0:\tlea    0x0(%rbp,%r14,2),%rax\n    5cd5:\tadd    %rcx,%rax\n    5cd8:\tmov    %rax,0x50(%rsp)\n    5cdd:\tmov    0x18(%rsp),%rax\n    5ce2:\tadd    %r14,%rax\n    5ce5:\tmov    %rax,0x48(%rsp)\n    5cea:\tadd    %rcx,%r14\n    5ced:\tneg    %rbx\n    5cf0:\tmov    $0x68,%r9d\n    5cf6:\tjmp    5d19 <g1_five_col_compound_A_always::run_batch+0x1f9>\n    5cf8:\txor    %ecx,%ecx\n    5cfa:\tmov    0x48(%rsp),%rax\n    5cff:\tmov    %ecx,-0x193(%rax,%r9,4)\n    5d07:\tlea    0x1(%rbx,%r9,1),%rax\n    5d0c:\tinc    %r9\n    5d0f:\tcmp    $0x68,%rax\n    5d13:\tje     5e62 <g1_five_col_compound_A_always::run_batch+0x342>\n    5d19:\tlea    -0x68(%r9),%rax\n    5d1d:\tmov    %rax,%rsi\n    5d20:\tshr    $0x3,%rsi\n    5d24:\tmov    0x28(%rsp),%rdx\n    5d29:\tmovzbl 0",
+        "binary": "/tmp/tmpiy4qcgap/g1_five_col_compound/llvm_proxy_A_prim_always/g1_five_col_compound_A_always"
+      },
+      "llvm_proxy_E_prim_never": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "E",
+        "simd_primitive_inline": "never",
+        "compile_seconds": 3.1078873700000145,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 45,
+        "call_count": 19,
+        "primitive_calls": [
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_add_i32_checked",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_cmp_lt_i32",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_cmp_eq_i32",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_kleene_and",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_mul_i32_checked",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_select_overflow",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_select_overflow",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_select_overflow",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_select_i32",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_sub_i32_checked",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_select_overflow",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_select_i32",
+          "g1_five_col_compound_E_never::rattle_simd_lib::v_select_i32"
+        ],
+        "helpers_called": [
+          "v_add",
+          "v_cmp",
+          "v_kleene",
+          "v_mul",
+          "v_select",
+          "v_sub"
+        ],
+        "simd_mnemonics": [],
+        "oneshot_median_s": 0.0032955839999999625,
+        "oneshot_samples_s": [
+          0.003439038999999866,
+          0.0030738840000026357,
+          0.0032955839999999625
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005a30 <g1_five_col_compound_E_never::rattle_simd_lib::v_add_i32_checked>:\n    5a30:\tmov    (%rsi),%eax\n    5a32:\tadd    (%rdx),%eax\n    5a34:\tseto   %r8b\n    5a38:\tmov    %eax,(%rdi)\n    5a3a:\tmov    0x4(%rsi),%eax\n    5a3d:\tadd    0x4(%rdx),%eax\n    5a40:\tseto   %r9b\n    5a44:\tmov    %eax,0x4(%rdi)\n    5a47:\tadd    %r9b,%r9b\n    5a4a:\tor     %r8b,%r9b\n    5a4d:\tmov    0x8(%rsi),%eax\n    5a50:\tadd    0x8(%rdx),%eax\n    5a53:\tseto   %r8b\n    5a57:\tmov    %eax,0x8(%rdi)\n    5a5a:\tshl    $0x2,%r8b\n    5a5e:\tor     %r9b,%r8b\n    5a61:\tmov    0xc(%rsi),%eax\n    5a64:\tadd    0xc(%rdx),%eax\n    5a67:\tseto   %r9b\n    5a6b:\tmov    %eax,0xc(%rdi)\n    5a6e:\tshl    $0x3,%r9b\n    5a72:\tor     %r8b,%r9b\n    5a75:\tmov    0x10(%rsi),%eax\n    5a78:\tadd    0x10(%rdx),%eax\n    5a7b:\tseto   %r8b\n    5a7f:\tmov    %eax,0x10(%rdi)\n    5a82:\tshl    $0x4,%r8b\n    5a86:\tor     %r9b,%r8b\n    5a89:\tmov    0x14(%rsi),%eax\n    5a8c:\tadd    0x14(%rdx),%eax\n    5a8f:\tseto   %r9b\n    5a93:\tmov    %eax,0x14(%rdi)\n    5a96:\tshl    $0x5,%r9b\n    5a9a:\tor     %r8b,%r9b\n    5a9d:\tmov    0x18(%rsi),%eax\n    5aa0:\tadd    0x18(%rdx),%eax\n    5aa3:\tseto   %r8b\n    5aa7:\tmov    %eax,0x18(%rdi)\n    5aaa:\tshl    $0x6,%r8b\n    5aae:\tmov    0x1c(%rsi),%esi\n    5ab1:\tadd    0x1c(%rdx),%esi\n    5ab4:\tseto   %al\n    5ab7:\tmov    %esi,0x1c(%rdi)\n    5aba:\tshl    $0x7,%al\n    5abd:\tor     %r8b,%al\n    5ac0:\tor     %r9b,%al\n    5ac3:\tand    %cl,%al\n    5ac5:\tret\n    5ac6:\tcs nopw 0x0(%rax,%rax,1)\n\n0000000000005c10 <g1_five_col_compound_E_never::rattle_simd_lib::v_select_i32>:\n    5c10:\ttest   $0x1,%sil\n    5c14:\tmov    %rdx,%rax\n    5c17:\tcmove  %rcx,%rax\n    5c1b:\tmov    (%rax),%eax\n    5c1d:\tmov    %eax,(%rdi)\n    5c1f:\ttest   $0x2,%sil\n    5c23:\tmov    %rdx,%rax\n    5c26:\tcmove  %rcx,%rax\n    5c2a:\tmov    0x4(%rax),%eax\n    5c2d:\tmov    %eax,0x4(%rdi)\n    5c30:\ttest   $0x4,%sil\n    5c34:\tmov    %rdx,%rax\n    5c37:\tcmove  %rcx,%rax\n    5c3b:\tmov    0x8(%rax),%eax\n    5c3e:\tmov    %eax,0x8(%rdi)\n    5c41:\ttest   $0x8,%sil\n    5c45:\tmov    %rdx,%rax\n    5c48:\tcmove  %rcx,%rax\n    5c4c:\tmov    0xc(%rax),%eax\n    5c4f:\tmov    %eax,0xc(%rdi)\n    5c52:\ttest   $0x10,%sil\n    5c56:\tmov    %rdx,%rax\n    5c59:\tcmove  %rcx,%rax\n    5c5d:\tmov    0x10(%rax),%eax\n    5c60:\tmov    %eax,0x10(%rdi)\n    5c63:\ttest   $0x20,%sil\n    5c67:\tmov    %rdx,%rax\n    5c6a:\tcmove  %rcx,%rax\n    5c6e:\tmov    0x14(%rax),%eax\n    5c71:\tmov    %eax,0x14(%rdi)\n    5c74:\ttest   $0x40,%sil\n    5c78:\tmov    %rdx,%rax\n    5c7b:\tcmove  %rcx,%rax\n    5c7f:\tmov    0x18(%rax),%eax\n    5c82:\tmov    %eax,0x18(%rdi)\n    5c85:\ttest   %sil,%sil\n    5c88:\tcmovs  %rdx,%rcx\n    5c8c:\tmov    0x1c(%rcx),%eax\n    5c8f:\tmov    %eax,0x1c(%rdi)\n    5c92:\tret\n    5c93:\tcs nopw 0x0(%rax,%rax,1)\n    5c9d:\tnopl   (%rax)\n\n0000000000005ca0 <g1_five_col_compound_E_never::rattle_simd_lib::v_select_overflow>:\n    5ca0:\tmov    %edi,%eax\n    5ca2:\tand    %esi,%eax\n    5ca4:\tret\n    5ca5:\tcs nopw 0x0(%rax,%rax,1)\n    5caf:\tnop\n\n0000000000005ea0 <g1_five_col_compound_E_never::run_batch>:\n    5ea0:\tpush   %rbp\n    5ea1:\tpush   %r15\n    5ea3:\tpush   %r14\n    5ea5:\tpush   %r13\n    5ea7:\tpush   %r12\n    5ea9:\tpush   %rbx\n    5eaa:\tsub    $0x298,%rsp\n    5eb1:\tcmp    $0xc,%rdx\n    5eb5:\tjb     5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5ebb:\tcmpl   $0x314b5352,(%rsi)\n    5ec1:\tjne    5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5ec7:\tcmpl   $0x5,0x8(%rsi)\n    5ecb:\tjne    5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5ed1:\tcmp    $0xc,%rdx\n    5ed5:\tje     5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5edb:\tcmpb   $0x1,0xc(%rsi)\n    5edf:\tjne    5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5ee5:\tmov    0x4(%rsi),%ebx\n    5ee8:\tlea    0x7(%rbx),%r12\n    5eec:\tshr    $0x3,%r12\n    5ef0:\tlea    0xd(%r12),%r15\n    5ef5:\tlea    0x0(,%rbx,4),%r13\n    5efd:\tlea    0xd(%r12,%rbx,4),%rax\n    5f02:\tcmp    %rdx,%rax\n    5f05:\tja     5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5f0b:\tjae    5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5f11:\tcmpb   $0x1,(%rsi,%rax,1)\n    5f15:\tjne    5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5f1b:\tlea    0x1(%rax),%rcx\n    5f1f:\tlea    0x1(%rax,%r12,1),%rbp\n    5f24:\tlea    0x0(%rbp,%r13,1),%r14\n    5f29:\tcmp    %rdx,%r14\n    5f2c:\tja     5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5f32:\tjae    5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5f38:\tcmpb   $0x1,(%rsi,%r14,1)\n    5f3d:\tjne    5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5f43:\tlea    0x1(%r14,%r12,1),%r9\n    5f48:\tinc    %r14\n    5f4b:\tlea    (%r9,%r13,1),%r8\n    5f4f:\tcmp    %rdx,%r8\n    5f52:\tja     5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5f58:\tjae    5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5f5a:\tcmpb   $0x1,(%rsi,%r8,1)\n    5f5f:\tjne    5fd9 <g1_five_col_compound_E_never::run_batch+0x139>\n    5f61:\tmov    %r9,0x28(%rsp)\n    5f66:\tmov    %rcx,0x80(%rsp)\n    5f6e:\tmov   ",
+        "binary": "/tmp/tmpiy4qcgap/g1_five_col_compound/llvm_proxy_E_prim_never/g1_five_col_compound_E_never"
+      },
+      "llvm_proxy_E_prim_always": {
+        "label": "llvm-o3-proxy",
+        "not_a_verdict": "rustc -C opt-level=3 proxy of generated Rattle source. Not a rattle verdict. Do not report these timings as verified-executable.",
+        "variant": "E",
+        "simd_primitive_inline": "always",
+        "compile_seconds": 3.017138313999965,
+        "has_run_batch": true,
+        "has_eval_tile8": false,
+        "instruction_count": 36,
+        "call_count": 6,
+        "primitive_calls": [],
+        "helpers_called": [],
+        "simd_mnemonics": [
+          "vmovdqu",
+          "vpcmpeqd",
+          "vpcmpltd"
+        ],
+        "oneshot_median_s": 0.003104651000001013,
+        "oneshot_samples_s": [
+          0.0032953449999695295,
+          0.003104651000001013,
+          0.0026833800000076735
+        ],
+        "runtime_error": null,
+        "objdump_excerpt": "0000000000005b20 <g1_five_col_compound_E_always::run_batch>:\n    5b20:\tpush   %rbp\n    5b21:\tpush   %r15\n    5b23:\tpush   %r14\n    5b25:\tpush   %r13\n    5b27:\tpush   %r12\n    5b29:\tpush   %rbx\n    5b2a:\tsub    $0x138,%rsp\n    5b31:\tcmp    $0xc,%rdx\n    5b35:\tjb     5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5b3b:\tcmpl   $0x314b5352,(%rsi)\n    5b41:\tjne    5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5b47:\tcmpl   $0x5,0x8(%rsi)\n    5b4b:\tjne    5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5b51:\tcmp    $0xc,%rdx\n    5b55:\tje     5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5b5b:\tcmpb   $0x1,0xc(%rsi)\n    5b5f:\tjne    5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5b65:\tmov    %rsi,%rax\n    5b68:\tmov    0x4(%rsi),%ebx\n    5b6b:\tlea    0x7(%rbx),%r12\n    5b6f:\tshr    $0x3,%r12\n    5b73:\tlea    0x0(,%rbx,4),%rbp\n    5b7b:\tlea    0xd(%r12,%rbx,4),%rsi\n    5b80:\tcmp    %rdx,%rsi\n    5b83:\tja     5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5b89:\tjae    5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5b8f:\tcmpb   $0x1,(%rax,%rsi,1)\n    5b93:\tjne    5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5b99:\tlea    0x1(%rsi),%r14\n    5b9d:\tlea    0x1(%rsi,%r12,1),%r15\n    5ba2:\tadd    %rbp,%r15\n    5ba5:\tcmp    %rdx,%r15\n    5ba8:\tja     5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5baa:\tjae    5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5bac:\tcmpb   $0x1,(%rax,%r15,1)\n    5bb1:\tjne    5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5bb3:\tlea    0x1(%r15,%r12,1),%r13\n    5bb8:\tinc    %r15\n    5bbb:\tadd    %rbp,%r13\n    5bbe:\tcmp    %rdx,%r13\n    5bc1:\tja     5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5bc3:\tjae    5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5bc5:\tcmpb   $0x1,(%rax,%r13,1)\n    5bca:\tjne    5c27 <g1_five_col_compound_E_always::run_batch+0x107>\n    5bcc:\tmov    %rax,0x58(%rsp)\n    5bd1:\tmov    %rdi,0x20(%rsp)\n    5bd6:\tlea    0x1(%r13,%r12,1),%rcx\n    5bdb:\tinc    %r13\n    5bde:\tadd    %rbp,%rcx\n    5be1:\tmov    %rcx,0x50(%rsp)\n    5be6:\tcmp    %rdx,%rcx\n    5be9:\tja     5c0f <g1_five_col_compound_E_always::run_batch+0xef>\n    5beb:\tjae    5c0f <g1_five_col_compound_E_always::run_batch+0xef>\n    5bed:\tmov    0x58(%rsp),%rax\n    5bf2:\tmov    0x50(%rsp),%rcx\n    5bf7:\tcmpb   $0x1,(%rax,%rcx,1)\n    5bfb:\tjne    5c0f <g1_five_col_compound_E_always::run_batch+0xef>\n    5bfd:\tmov    0x50(%rsp),%rax\n    5c02:\tlea    0x1(%rax,%r12,1),%rax\n    5c07:\tadd    %rbp,%rax\n    5c0a:\tcmp    %rdx,%rax\n    5c0d:\tjbe    5c4a <g1_five_col_compound_E_always::run_batch+0x12a>\n    5c0f:\tmov    0x20(%rsp),%rax\n    5c14:\tmovb   $0x4,0x8(%rax)\n    5c18:\tmovabs $0x8000000000000000,%rcx\n    5c22:\tmov    %rcx,(%rax)\n    5c25:\tjmp    5c38 <g1_five_col_compound_E_always::run_batch+0x118>\n    5c27:\tmovb   $0x4,0x8(%rdi)\n    5c2b:\tmovabs $0x8000000000000000,%rax\n    5c35:\tmov    %rax,(%rdi)\n    5c38:\tadd    $0x138,%rsp\n    5c3f:\tpop    %rbx\n    5c40:\tpop    %r12\n    5c42:\tpop    %r13\n    5c44:\tpop    %r14\n    5c46:\tpop    %r15\n    5c48:\tpop    %rbp\n    5c49:\tret\n    5c4a:\tincq   0x50(%rsp)\n    5c4f:\tlea    0xe0(%rsp),%rdi\n    5c57:\tcall   59e0 <<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem>\n    5c5c:\tmov    0xe8(%rsp),%rdx\n    5c64:\tmov    %ebx,%eax\n    5c66:\tshr    $0x10,%eax\n    5c69:\tmov    %ebx,%ecx\n    5c6b:\tmovq   $0x314f5352,(%rdx)\n    5c72:\tmov    %bl,0x8(%rdx)\n    5c75:\tmov    %bh,0x9(%rdx)\n    5c78:\tmov    %al,0xa(%rdx)\n    5c7b:\tshr    $0x18,%ecx\n    5c7e:\tmov    %cl,0xb(%rdx)\n    5c81:\tmov    %rdx,0x68(%rsp)\n    5c86:\tmovb   $0x1,0xc(%rdx)\n    5c8a:\tcmp    $0x8,%ebx\n    5c8d:\tjae    5cc5 <g1_five_col_compound_E_always::run_batch+0x1a5>\n    5c8f:\tmov    %ebx,%eax\n    5c91:\tand    $0xfffffff8,%eax\n    5c94:\tmov    %rax,0x18(%rsp)\n    5c99:\tcmp    %rbx,%rax\n    5c9c:\tjne    637f <g1_five_col_compound_E_always::run_batch+0x85f>\n    5ca2:\tmov    0xf0(%rsp),%rax\n    5caa:\tmov    0x20(%rsp),%rcx\n    5caf:\tmov    %rax,0x10(%rcx)\n    5cb3:\tvmovups 0xe0(%rsp),%xmm0\n    5cbc:\tvmovups %xmm0,(%rcx)\n    5cc0:\tjmp    5c38 <g1_five_col_compound_E_always::run_batch+0x118>\n    5cc5:\tmov    %ebx,%eax\n    5cc7:\tshr    $0x3,%eax\n    5cca:\tmov    %rax,0xf8(%rsp)\n    5cd2:\tmov    0x58(%rsp),%rax\n    5cd7:\tmov    0x50(%rsp),%rcx\n    5cdc:\tadd    %rax,%rcx\n    5cdf:\tmov    %rcx,0x118(%rsp)\n    5ce7:\tlea    (%rax,%r13,1),%rcx\n    5ceb:\tmov    %rcx,0x110(%rsp)\n    5cf3:\tlea    (%rax,%r15,1),%rcx\n    5cf7:\tmov    %rcx,0x108(%rsp)\n    5cff:\tadd    %r14,%rax\n    5d02:\tmov    %rax,0x100(%rsp)\n    5d0a:\tmov    %rbx,%rax\n    5d0d:\tshl    $0x4,%rax\n    5d11:\tlea    (%r12,%r12,4),%rcx\n    5d15:\tlea    0x29(%rax,%rcx,1),%rax\n    5d1a:\tmov    %rax,0xd8(%rsp)\n    5d22:\tlea    (%rbx,%rbx,2),%rax\n    5d26:\tlea    0x0(,%r12,4),%ecx\n    5d2e:\tlea    0x28(%rcx,%rax,4),%rax\n    5d33:\tmov    %rax,0xd0(%rsp)\n    5d3b:\tlea    (%r12,%r12,2),%rax\n    5d3f:\tlea    0x2b(%rax,%rbx,8),%rax\n    5d44:\tmov    %",
+        "binary": "/tmp/tmpiy4qcgap/g1_five_col_compound/llvm_proxy_E_prim_always/g1_five_col_compound_E_always"
+      }
+    },
+    "verified_pie": {
+      "A": {
+        "variant": "A",
+        "status": "skipped-no-rattle",
+        "label": "skipped-no-rattle",
+        "proved": false,
+        "compile_seconds": null,
+        "verify_seconds": null,
+        "sha256": null,
+        "binary": null,
+        "note": "This VM has --skip-rattle-on-vm/--verify-mode set. No verified-executable timings are claimed."
+      },
+      "E": {
+        "variant": "E",
+        "status": "skipped-no-rattle",
+        "label": "skipped-no-rattle",
+        "proved": false,
+        "compile_seconds": null,
+        "verify_seconds": null,
+        "sha256": null,
+        "binary": null,
+        "note": "This VM has --skip-rattle-on-vm/--verify-mode set. No verified-executable timings are claimed."
+      }
+    },
+    "optional_engines": {
+      "pyarrow": {
+        "skipped": "No module named 'pyarrow'"
+      },
+      "duckdb": {
+        "skipped": "No module named 'duckdb'"
+      },
+      "pyspark": {
+        "skipped": "No module named 'pyspark'"
+      }
+    }
+  }
+]

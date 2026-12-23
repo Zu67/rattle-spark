@@ -1,0 +1,166 @@
+{
+  "kernels": {
+    "int32_ansi_add": {
+      "ok": true,
+      "seconds": 6.797,
+      "ops": 1,
+      "helpers": []
+    },
+    "milestone_case": {
+      "ok": true,
+      "seconds": 7.333,
+      "ops": 9,
+      "helpers": [
+        4,
+        14
+      ]
+    },
+    "bool_and": {
+      "ok": true,
+      "seconds": 6.113,
+      "ops": 1,
+      "helpers": []
+    },
+    "bool_or": {
+      "ok": true,
+      "seconds": 5.999,
+      "ops": 1,
+      "helpers": []
+    },
+    "int64_ansi_add": {
+      "ok": true,
+      "seconds": 6.13,
+      "ops": 1,
+      "helpers": []
+    },
+    "int64_legacy_add": {
+      "ok": true,
+      "seconds": 6.074,
+      "ops": 1,
+      "helpers": []
+    },
+    "add_chain_12": {
+      "ok": true,
+      "seconds": 9.736,
+      "ops": 12,
+      "helpers": [
+        2,
+        7
+      ]
+    },
+    "add_chain_20": {
+      "ok": true,
+      "seconds": 11.193,
+      "ops": 20,
+      "helpers": [
+        5,
+        10,
+        15
+      ]
+    },
+    "nested_case": {
+      "ok": true,
+      "seconds": 6.685,
+      "ops": 14,
+      "helpers": [
+        12,
+        16
+      ]
+    },
+    "dead_false_overflow_else_12add": {
+      "ok": true,
+      "seconds": 10.181,
+      "ops": 14,
+      "helpers": [
+        2,
+        7
+      ]
+    },
+    "dead_null_overflow_else_12add": {
+      "ok": true,
+      "seconds": 9.788,
+      "ops": 14,
+      "helpers": [
+        2,
+        7
+      ]
+    },
+    "dead_false_overflow_when_12add": {
+      "ok": true,
+      "seconds": 6.946,
+      "ops": 15,
+      "helpers": [
+        7,
+        12
+      ]
+    },
+    "dead_true_12add_else_overflow": {
+      "ok": true,
+      "seconds": 9.892,
+      "ops": 14,
+      "helpers": [
+        2,
+        7
+      ]
+    }
+  },
+  "dead_case": {
+    "dead_false_overflow_else_12add": {
+      "ok": true,
+      "seconds": 10.181,
+      "ops": 14,
+      "helpers": [
+        2,
+        7
+      ]
+    },
+    "dead_null_overflow_else_12add": {
+      "ok": true,
+      "seconds": 9.788,
+      "ops": 14,
+      "helpers": [
+        2,
+        7
+      ]
+    },
+    "dead_false_overflow_when_12add": {
+      "ok": true,
+      "seconds": 6.946,
+      "ops": 15,
+      "helpers": [
+        7,
+        12
+      ]
+    },
+    "dead_true_12add_else_overflow": {
+      "ok": true,
+      "seconds": 9.892,
+      "ops": 14,
+      "helpers": [
+        2,
+        7
+      ]
+    }
+  },
+  "ext01": {
+    "spark_rows": {
+      "reference_ok": true,
+      "kernel_ok": true,
+      "spark_ok": true,
+      "rows": 7
+    },
+    "mutation": {
+      "rejected": true,
+      "seconds": 6.974,
+      "log_tail": "error: list a lemma about the terms that it did not look into, or the instance that you need, `grind (h a)` \u2014 `grind` found no proof.\n   --> .rattle-cache/ext01-mutation/5f05ca59a7b93e0d/proofs/Lib.antt:774:22\n    |\n774 | h_e8-returns known = grind\n    |                      ^^^^^\n      It did not look into `2 ^ this_target.target.are_powers.0`, `2 ^ this_target.target.are_powers.1`, nor every instance of a hypothesis that holds for all values of a variable, so these may not break the goal: the goal fails, where it asks for `0 \u2261 x18 + x17 + x18 + x17 + x18 + x17`, at `known.if-not-t0_null.overflow` = `false`, `known.if-not-t2_null.t3_val` =\n        `pos (x18 + x17 + x18 + x17 + x18)`, `positive_part known.if-not-t2_null.t3_val` = `5`, `known.if-not-t4_null.t5_val` = `pos (x18 + x17 + x18 + x17)`, `positive_part known.if-not-t4_null.t5_val` = `4`, `known.if-not-t6_null.t7_val` = `pos (x18 + x17 + x18)`, `positive_part known.if-not-t6_null.t7_val` = `3`, `known.if-not-t8_null.t9_val` = `pos (x18 + x17)`,\n        `positive_part known.if-not-t8_null.t9_val` = `2`, `known.args.a_val` = `pos x18`, `positive_part known.args.a_val` = `1`, `known.args.b_val` = `pos x18`, and 36 more terms\n      (to paste this, add: from RattleGenerated.Prelude use false, pos; from RattleIntegers.Integer use positive_part)\n\nfound 1 error\n",
+      "preopt_overflow_literal": true
+    }
+  },
+  "mutation": {
+    "rejected": true,
+    "seconds": 6.974,
+    "log_tail": "error: list a lemma about the terms that it did not look into, or the instance that you need, `grind (h a)` \u2014 `grind` found no proof.\n   --> .rattle-cache/ext01-mutation/5f05ca59a7b93e0d/proofs/Lib.antt:774:22\n    |\n774 | h_e8-returns known = grind\n    |                      ^^^^^\n      It did not look into `2 ^ this_target.target.are_powers.0`, `2 ^ this_target.target.are_powers.1`, nor every instance of a hypothesis that holds for all values of a variable, so these may not break the goal: the goal fails, where it asks for `0 \u2261 x18 + x17 + x18 + x17 + x18 + x17`, at `known.if-not-t0_null.overflow` = `false`, `known.if-not-t2_null.t3_val` =\n        `pos (x18 + x17 + x18 + x17 + x18)`, `positive_part known.if-not-t2_null.t3_val` = `5`, `known.if-not-t4_null.t5_val` = `pos (x18 + x17 + x18 + x17)`, `positive_part known.if-not-t4_null.t5_val` = `4`, `known.if-not-t6_null.t7_val` = `pos (x18 + x17 + x18)`, `positive_part known.if-not-t6_null.t7_val` = `3`, `known.if-not-t8_null.t9_val` = `pos (x18 + x17)`,\n        `positive_part known.if-not-t8_null.t9_val` = `2`, `known.args.a_val` = `pos x18`, `positive_part known.args.a_val` = `1`, `known.args.b_val` = `pos x18`, and 36 more terms\n      (to paste this, add: from RattleGenerated.Prelude use false, pos; from RattleIntegers.Integer use positive_part)\n\nfound 1 error\n",
+    "preopt_overflow_literal": true
+  },
+  "elapsed_seconds": 109.905
+}

@@ -1,0 +1,79 @@
+-- Composition proof for eval_spark_case_tile.
+-- ZERO assembly modules imported — proves end-to-end Spark 3VL CASE WHEN
+-- using ONLY rattle_simd_lib's public postconditions!
+
+from RattleGenerated.Prelude use ThisTarget
+
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌<◌, bit_and
+from RattleIntegers.Integer use ℤ, pos
+from Rattle.core.specs.Numbers.Int use wrapped
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, ◌∷◌, []
+from std.Path use ◌≡◌, refl, sym, ◌∙◌
+from native.Bits use bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_not
+from Rattle.rattle_simd_lib.specs use
+    lane_z, eqb_z, fits_i32, kleene_and_val, kleene_and_valid,
+    v_add_i32_checked_post, v_sub_i32_checked_post, v_mul_i32_checked_post,
+    v_cmp_lt_post, v_cmp_eq_post, v_select_post, v_select_overflow_post,
+    v_kleene_and_post
+from Rattle.harness.specs use
+    spark_case_cond_true, eval_spark_case_tile_post
+from Rattle.harness.crate.needs use
+    eval_spark_case_tile-returns-goal
+
+bit_not8_law : (x k : ℕ) → x < 256 → k < 8 → test_bit (255 - x) k ≡ not (test_bit x k)
+bit_not8_law x k hx hk =
+    rw (sym (bit_not_of_lt 8 x hx)) (simp (test_bit-bit_not) grind_qf)
+
+by_lane8 : {P : ℕ → Type 0}
+    → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7
+    → (k : ℕ) → k < 8 → P k
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 zero _ = p0
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc zero) _ = p1
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc zero)) _ = p2
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc zero))) _ = p3
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc zero)))) _ = p4
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc zero))))) _ = p5
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc zero)))))) _ = p6
+by_lane8 p0 p1 p2 p3 p4 p5 p6 p7 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = p7
+by_lane8 _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) hk = grind_qf only (hk)
+
+threes_lane : (k : ℕ) → k < 8 → lane_z (pos 3 ∷ pos 3 ∷ pos 3 ∷ pos 3 ∷ pos 3 ∷ pos 3 ∷ pos 3 ∷ pos 3 ∷ []) k ≡ pos 3
+threes_lane = by_lane8 refl refl refl refl refl refl refl refl
+
+pub eval_spark_case_tile-returns {𝓁} : eval_spark_case_tile-returns-goal {𝓁}
+unfolding v_add_i32_checked_post v_sub_i32_checked_post v_mul_i32_checked_post v_cmp_lt_post v_cmp_eq_post v_select_post v_select_overflow_post v_kleene_and_post eval_spark_case_tile_post
+eval_spark_case_tile-returns = λ way.
+    let h_add = way.v_add_i32_checked-sum_ovf.ensures.value in
+    let h_lt  = way.v_cmp_lt_i32-lt_bits.ensures.value in
+    let h_eq  = way.v_cmp_eq_i32-eq_bits.ensures.value in
+    let h_and = way.v_kleene_and-cond_pair.ensures.value in
+    let h_mul = way.v_mul_i32_checked-then_ovf.ensures.value in
+    let h_sub = way.v_sub_i32_checked-else_ovf.ensures.value in
+    let h_sel = way.v_select_i32.ensures.value in
+    let h_sov = way.v_select_overflow-branch_ovf.ensures.value in
+      (grind default_tactic,
+       grind default_tactic,
+       λ k hk.
+         let h_ct : test_bit way.cond_true.result k
+                    ≡ spark_case_cond_true way.args.a.now way.args.b.now way.args.c.now way.args.d.now way.args.e.now
+                        way.args.ab_valid way.args.c_valid way.args.d_valid way.args.e_valid k =
+             rw (way.cond_true.is, test_bit-bit_and _ _ k, h_and.2 k hk, h_and.3 k hk,
+                 h_lt.1 k hk, h_eq.1 k hk, h_add.0 k hk,
+                 test_bit-bit_and way.args.ab_valid way.args.c_valid k,
+                 test_bit-bit_and way.args.d_valid way.args.e_valid k)
+               refl in
+         (rw (h_sel k hk, h_ct, h_mul.0 k hk, h_sub.0 k hk, threes_lane k hk) refl,
+          rw (way.out_valid.is, way.not_cond_true.is,
+              test_bit-bit_or _ _ k, test_bit-bit_and _ _ k, test_bit-bit_and _ _ k,
+              bit_not8_law _ k (grind default_tactic) hk, h_ct)
+            grind_qf,
+          rw (way.out_ovf.is,
+              test_bit-bit_or _ _ k, h_add.2 k hk, h_sov.1 k hk,
+              h_mul.2 k hk, h_sub.2 k hk, way.not_cond_true.is, threes_lane k hk,
+              test_bit-bit_and _ _ k, test_bit-bit_and _ _ k,
+              bit_not8_law _ k (grind default_tactic) hk, h_ct)
+            grind_qf))

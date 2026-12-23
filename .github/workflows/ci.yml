@@ -1,0 +1,84 @@
+# GitHub-hosted CI for rattle-spark.
+#
+# This workflow runs syntax checks, the sampled-row Catalyst-vs-IR checker,
+# the adversarial gate, and pytest (including PySpark + PyArrow tests).
+#
+# It does NOT prove Rattle theorems and does NOT replace a zero-skip live
+# self-hosted Linux runner (F-085). The following still require the pinned Anthropic
+# Rattle toolchain at commit 3237c1496bb7566637d2bacf51c67d8c984d4e56,
+# typically via RATTLE_BIN / RATTLE_ROOT / RATTLE_HOME on a self-hosted
+# runner or a cached compiler:
+#
+#   * rattle theorem
+#   * rattle verdict -O3 static-PIE proofs
+#   * pytest with zero Rattle-related skips (libraries_ready(),
+#     skipUnless(RATTLE, ...), skipTest("Rattle toolchain is not ready"))
+#
+# On GitHub-hosted runners those tests skip (they do not fail). A green
+# hosted run is not a claim that kernels were compiled or proved.
+# See docs/ci.md.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hosted:
+    name: GitHub-hosted checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Keep Spark off the public hostname in GHA VMs.
+      SPARK_LOCAL_IP: 127.0.0.1
+      SPARK_LOCAL_HOSTNAME: localhost
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+
+      # PySpark 4.3 (ANSI Spark 4.3.0 path in tests) needs a JDK.
+      - name: Set up Temurin JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Python packages
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements-ci.txt
+
+      - name: Syntax compileall
+        run: python -m compileall -q rattle_core rattle_spark tests scripts
+
+      # Full `ruff check` currently reports hundreds of style findings.
+      # Keep CI on genuine syntax/undefined-name bugs only.
+      - name: Ruff syntax and undefined-name rules
+        run: ruff check --select E9,F63,F7,F82 rattle_core rattle_spark tests scripts
+
+      - name: Catalyst-vs-IR checker
+        run: python -m rattle_spark.check
+
+      - name: Adversarial gate
+        run: python -m rattle_spark.gate
+
+      - name: Pytest (hosted; Rattle live proofs skip)
+        env:
+          PYSPARK_PYTHON: python
+          PYSPARK_DRIVER_PYTHON: python
+        run: python -m pytest -v -p no:cacheprovider -rs
