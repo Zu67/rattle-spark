@@ -63,30 +63,74 @@ def optimize(project: Project) -> OptResult:
     )
 
 
-def _optimize_expr(expr: Expr) -> tuple[Expr, list[str]]:
-    notes: list[str] = []
-    children = []
-    for child in expr.children():
-        new_child, child_notes = _optimize_expr(child)
-        children.append(new_child)
-        notes.extend(child_notes)
-    if expr.children():
-        rebuilt = replace_children(expr, children)
-        inherit_origin(rebuilt, expr)
-        expr = rebuilt
-    rewritten, note = _rewrite(expr)
-    inherit_origin(rewritten, expr)
-    if note:
-        notes.append(note)
-        rewritten, more = _optimize_expr(rewritten)
-        notes.extend(more)
-        return rewritten, notes
-    folded, fold_note = _fold(rewritten)
-    inherit_origin(folded, rewritten)
-    if fold_note:
-        notes.append(fold_note)
-        return folded, notes
-    return rewritten, notes
+def _opt_frame(node: Expr) -> dict:
+    return {
+        "node": node,
+        "kids": node.children(),
+        "i": 0,
+        "opt_kids": [],
+        "notes": [],
+        "cont": "children",
+    }
+
+
+def _optimize_expr(root: Expr) -> tuple[Expr, list[str]]:
+    frames: list[dict] = [_opt_frame(root)]
+    ret_expr: Expr | None = None
+    ret_notes: list[str] | None = None
+    while frames:
+        fr = frames[-1]
+        if ret_expr is not None:
+            if fr["cont"] == "after_rewrite":
+                notes = fr["notes"]
+                notes.extend(ret_notes)
+                frames.pop()
+                ret_notes = notes
+                continue
+            fr["opt_kids"].append(ret_expr)
+            fr["notes"].extend(ret_notes)
+            ret_expr = None
+            ret_notes = None
+        if fr["cont"] == "after_rewrite":
+            raise RuntimeError("optimizer stack: rewrite continuation without result")
+        if fr["i"] < len(fr["kids"]):
+            child = fr["kids"][fr["i"]]
+            fr["i"] += 1
+            frames.append(_opt_frame(child))
+            continue
+        node = fr["node"]
+        notes = fr["notes"]
+        if fr["kids"]:
+            rebuilt = replace_children(node, fr["opt_kids"])
+            inherit_origin(rebuilt, node)
+            node = rebuilt
+        rewritten, note = _rewrite(node)
+        inherit_origin(rewritten, node)
+        if note:
+            notes.append(note)
+            frames.pop()
+            frames.append(
+                {
+                    "node": node,
+                    "kids": (),
+                    "i": 0,
+                    "opt_kids": [],
+                    "notes": notes,
+                    "cont": "after_rewrite",
+                }
+            )
+            frames.append(_opt_frame(rewritten))
+            continue
+        folded, fold_note = _fold(rewritten)
+        inherit_origin(folded, rewritten)
+        if fold_note:
+            notes.append(fold_note)
+            ret_expr, ret_notes = folded, notes
+        else:
+            ret_expr, ret_notes = rewritten, notes
+        frames.pop()
+    assert ret_expr is not None and ret_notes is not None
+    return ret_expr, ret_notes
 
 
 def _rewrite(expr: Expr) -> tuple[Expr, str | None]:

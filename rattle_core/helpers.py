@@ -14,6 +14,7 @@ inside `h_e5` rather than in `eval_row` next to several CASE branches.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Sequence
 
 from rattle_core.ir import (
     And,
@@ -60,9 +61,15 @@ def is_leaf(expr: Expr) -> bool:
 
 def op_count(expr: Expr) -> int:
     """Number of non-leaf IR operators in this subtree."""
-    if is_leaf(expr):
-        return 0
-    return 1 + sum(op_count(child) for child in expr.children())
+    total = 0
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        if is_leaf(node):
+            continue
+        total += 1
+        stack.extend(node.children())
+    return total
 
 
 @dataclass(frozen=True)
@@ -106,15 +113,14 @@ class HelperPlan:
     def inlined_indices(self, root_index: int) -> tuple[int, ...]:
         """Nodes whose spec bodies are inlined into the function at `root_index`."""
         found: list[int] = []
-
-        def walk_node(node: TNode, is_root: bool) -> None:
+        stack: list[tuple[TNode, bool]] = [(self.nodes[root_index], True)]
+        while stack:
+            node, is_root = stack.pop()
             if not is_root and node.index in self.helper_indices:
-                return
+                continue
             found.append(node.index)
-            for child in node.children:
-                walk_node(child, False)
-
-        walk_node(self.nodes[root_index], True)
+            for child in reversed(node.children):
+                stack.append((child, False))
         return tuple(found)
 
     def extra_helpers(self) -> tuple[TNode, ...]:
@@ -147,9 +153,13 @@ class HelperPlan:
         seen_shared: set[str] = set()
 
         def contains_helper(expr: Expr) -> bool:
-            if id(expr) in helper_ids:
-                return True
-            return any(contains_helper(child) for child in expr.children())
+            stack = [expr]
+            while stack:
+                node = stack.pop()
+                if id(node) in helper_ids:
+                    return True
+                stack.extend(node.children())
+            return False
 
         count = 1
         for index in self.inlined_indices(root_index):
@@ -182,15 +192,30 @@ def plan_helpers(expr: Expr) -> HelperPlan:
     helper_indices: set[int] = set()
 
     def inlined_ops(node: TNode) -> int:
-        if is_leaf(node.expr) or node.index in helper_indices:
-            return 0
-        return 1 + sum(inlined_ops(child) for child in node.children)
+        total = 0
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if is_leaf(cur.expr) or cur.index in helper_indices:
+                continue
+            total += 1
+            stack.extend(cur.children)
+        return total
 
-    def extract(node: TNode) -> None:
+    post: list[TNode] = []
+    walk_stack: list[tuple[TNode, bool]] = [(root, False)]
+    while walk_stack:
+        node, seen = walk_stack.pop()
         if is_leaf(node.expr):
-            return
-        for child in node.children:
-            extract(child)
+            continue
+        if seen:
+            post.append(node)
+            continue
+        walk_stack.append((node, True))
+        for child in reversed(node.children):
+            walk_stack.append((child, False))
+
+    for node in post:
         # Nested CASE is its own grind cone (branches + inner arith). Leaving
         # it inlined next to sibling helper calls (risk_score `h_e14`) blows
         # the single-goal SMT budget even when inlined_ops stays at 5.
@@ -211,7 +236,6 @@ def plan_helpers(expr: Expr) -> HelperPlan:
                 break
             helper_indices.add(best.index)
 
-    extract(root)
     return HelperPlan(root=root, nodes=tuple(nodes), helper_indices=frozenset(helper_indices))
 
 
@@ -361,15 +385,13 @@ def _spec_descendants(
     """
     blocked = spec_plan.helper_indices if stop_at is None else stop_at
     found: list[int] = []
-
-    def rec(node: TNode) -> None:
-        for child in node.children:
-            if child.index in blocked:
-                continue
-            found.append(child.index)
-            rec(child)
-
-    rec(spec_plan.nodes[spec_id])
+    stack = list(reversed(spec_plan.nodes[spec_id].children))
+    while stack:
+        child = stack.pop()
+        if child.index in blocked:
+            continue
+        found.append(child.index)
+        stack.extend(reversed(child.children))
     return found
 
 
@@ -450,13 +472,11 @@ def _impl_ancestors(parent: dict[int, int], index: int) -> list[int]:
 
 def _spec_subtree_indices(spec_nodes: tuple[TNode, ...], spec_i: int) -> set[int]:
     found: set[int] = set()
-
-    def rec(node: TNode) -> None:
+    stack = [spec_nodes[spec_i]]
+    while stack:
+        node = stack.pop()
         found.add(node.index)
-        for child in node.children:
-            rec(child)
-
-    rec(spec_nodes[spec_i])
+        stack.extend(node.children)
     return found
 
 
@@ -831,49 +851,90 @@ def aligned_plans(impl_expr: Expr, spec_expr: Expr) -> tuple[HelperPlan, HelperP
     return _plans_with_mapping(impl, spec_nodes, mapping)
 
 
+def _number_process_children(node: Expr) -> tuple[Expr, ...]:
+    """Child visit order used while assigning spec indices (pre-order)."""
+    if isinstance(node, CaseWhen):
+        kids: list[Expr] = []
+        if node.otherwise is not None:
+            kids.append(node.otherwise)
+        for cond, value in reversed(node.branches):
+            kids.append(cond)
+            kids.append(value)
+        return tuple(kids)
+    return node.children()
+
+
+def _number_assemble(node: Expr, index: int, processed: Sequence[TNode]) -> TNode:
+    """Rebuild ``TNode.children`` in ``Expr.children()`` order."""
+    if not isinstance(node, CaseWhen):
+        return TNode(node, index, tuple(processed))
+    n_branches = len(node.branches)
+    pos = 0
+    otherwise_t: TNode | None = None
+    if node.otherwise is not None:
+        otherwise_t = processed[pos]
+        pos += 1
+    rev_branches: list[tuple[TNode, TNode]] = []
+    for _ in range(n_branches):
+        rev_branches.append((processed[pos], processed[pos + 1]))
+        pos += 2
+    kids: list[TNode] = []
+    for cond_t, value_t in reversed(rev_branches):
+        kids.append(cond_t)
+        kids.append(value_t)
+    if otherwise_t is not None:
+        kids.append(otherwise_t)
+    return TNode(node, index, tuple(kids))
+
+
 def _number(expr: Expr) -> TNode:
-    counter = [0]
+    counter = 0
+    frames: list[tuple[Expr, int, tuple[Expr, ...], list[TNode], int]] = []
+    node = expr
+    index = counter
+    counter += 1
+    children = _number_process_children(node)
+    processed: list[TNode] = []
+    child_i = 0
+    while True:
+        if child_i < len(children):
+            frames.append((node, index, children, processed, child_i + 1))
+            node = children[child_i]
+            index = counter
+            counter += 1
+            children = _number_process_children(node)
+            processed = []
+            child_i = 0
+            continue
+        tnode = _number_assemble(node, index, processed)
+        if not frames:
+            return tnode
+        node, index, children, processed, child_i = frames.pop()
+        processed.append(tnode)
 
-    def rec(node: Expr) -> TNode:
-        index = counter[0]
-        counter[0] += 1
-        if isinstance(node, CaseWhen):
-            otherwise = rec(node.otherwise) if node.otherwise is not None else None
-            rev: list[tuple[TNode, TNode]] = []
-            for cond, value in reversed(list(node.branches)):
-                rev.append((rec(cond), rec(value)))
-            branches = list(reversed(rev))
-            kids: list[TNode] = []
-            for cond_t, value_t in branches:
-                kids.append(cond_t)
-                kids.append(value_t)
-            if otherwise is not None:
-                kids.append(otherwise)
-            return TNode(node, index, tuple(kids))
-        return TNode(node, index, tuple(rec(child) for child in node.children()))
 
-    return rec(expr)
+def _flatten_spec_children(node: TNode) -> tuple[TNode, ...]:
+    if isinstance(node.expr, CaseWhen):
+        otherwise = node.expr.otherwise
+        n_branches = len(node.expr.branches)
+        ir_kids = node.children
+        # children() order: cond0, val0, ..., otherwise. Spec order is
+        # otherwise, then reversed (cond, val) pairs.
+        kids: list[TNode] = []
+        if otherwise is not None:
+            kids.append(ir_kids[-1])
+        for index in range(n_branches - 1, -1, -1):
+            kids.append(ir_kids[2 * index])
+            kids.append(ir_kids[2 * index + 1])
+        return tuple(kids)
+    return node.children
 
 
 def _flatten(root: TNode) -> list[TNode]:
     nodes: list[TNode] = []
-
-    def walk_spec(node: TNode) -> None:
+    stack = [root]
+    while stack:
+        node = stack.pop()
         nodes.append(node)
-        if isinstance(node.expr, CaseWhen):
-            otherwise = node.expr.otherwise
-            n_branches = len(node.expr.branches)
-            ir_kids = node.children
-            # children() order: cond0, val0, ..., otherwise. Spec order is
-            # otherwise, then reversed (cond, val) pairs.
-            if otherwise is not None:
-                walk_spec(ir_kids[-1])
-            for index in range(n_branches - 1, -1, -1):
-                walk_spec(ir_kids[2 * index])
-                walk_spec(ir_kids[2 * index + 1])
-        else:
-            for child in node.children:
-                walk_spec(child)
-
-    walk_spec(root)
+        stack.extend(reversed(_flatten_spec_children(node)))
     return nodes

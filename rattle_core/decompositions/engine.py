@@ -715,31 +715,73 @@ SOUND_RULES: tuple[RewriteRule, ...] = (
 RULE_BY_NAME = {rule.name: rule for rule in SOUND_RULES}
 
 
-def _apply_rules(expr: Expr, rules: tuple[RewriteRule, ...]) -> tuple[Expr, list[str]]:
-    notes: list[str] = []
-    children = []
-    for child in expr.children():
-        new_child, child_notes = _apply_rules(child, rules)
-        children.append(new_child)
-        notes.extend(child_notes)
-    if expr.children():
-        rebuilt = replace_children(expr, children)
-        inherit_origin(rebuilt, expr)
-        expr = rebuilt
-    changed = True
-    while changed:
-        changed = False
+def _rule_frame(node: Expr) -> dict:
+    return {
+        "node": node,
+        "kids": node.children(),
+        "i": 0,
+        "opt_kids": [],
+        "notes": [],
+        "cont": "children",
+    }
+
+
+def _apply_rules(root: Expr, rules: tuple[RewriteRule, ...]) -> tuple[Expr, list[str]]:
+    frames: list[dict] = [_rule_frame(root)]
+    ret_expr: Expr | None = None
+    ret_notes: list[str] | None = None
+    while frames:
+        fr = frames[-1]
+        if ret_expr is not None:
+            if fr["cont"] == "after_rule":
+                notes = fr["notes"]
+                notes.extend(ret_notes)
+                frames.pop()
+                ret_notes = notes
+                continue
+            fr["opt_kids"].append(ret_expr)
+            fr["notes"].extend(ret_notes)
+            ret_expr = None
+            ret_notes = None
+        if fr["cont"] == "after_rule":
+            raise RuntimeError("rewrite stack: rule continuation without result")
+        if fr["i"] < len(fr["kids"]):
+            child = fr["kids"][fr["i"]]
+            fr["i"] += 1
+            frames.append(_rule_frame(child))
+            continue
+        node = fr["node"]
+        notes = fr["notes"]
+        if fr["kids"]:
+            rebuilt = replace_children(node, fr["opt_kids"])
+            inherit_origin(rebuilt, node)
+            node = rebuilt
+        applied = False
         for rule in rules:
-            rewritten, note = rule.apply(expr)
+            rewritten, note = rule.apply(node)
             if note:
-                inherit_origin(rewritten, expr)
+                inherit_origin(rewritten, node)
                 notes.append(note)
-                expr = rewritten
-                changed = True
-                expr, more = _apply_rules(expr, rules)
-                notes.extend(more)
+                frames.pop()
+                frames.append(
+                    {
+                        "node": node,
+                        "kids": (),
+                        "i": 0,
+                        "opt_kids": [],
+                        "notes": notes,
+                        "cont": "after_rule",
+                    }
+                )
+                frames.append(_rule_frame(rewritten))
+                applied = True
                 break
-    return expr, notes
+        if applied:
+            continue
+        ret_expr, ret_notes = node, notes
+        frames.pop()
+    assert ret_expr is not None and ret_notes is not None
+    return ret_expr, ret_notes
 
 
 def _stamp_project(project: Project) -> Project:

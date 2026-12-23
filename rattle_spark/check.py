@@ -16,6 +16,7 @@ witness for the known extractor escape classes:
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from dataclasses import dataclass
@@ -299,6 +300,181 @@ def _schema_mismatch(snapshot: CatalystSnapshot, project: Project) -> Optional[W
     return None
 
 
+def _product_fits(sizes: Sequence[int], cap: int) -> bool:
+    total = 1
+    for size in sizes:
+        if size == 0:
+            return True
+        if total > cap // size:
+            return False
+        total *= size
+    return True
+
+
+def _axis_product(sizes: Sequence[int]) -> int:
+    total = 1
+    for size in sizes:
+        total *= size
+    return total
+
+
+def _unrank_row(index: int, axes: Sequence[Sequence[SqlValue]]) -> tuple[SqlValue, ...]:
+    coords: list[SqlValue] = []
+    for axis in reversed(axes):
+        n = len(axis)
+        coords.append(axis[index % n])
+        index //= n
+    coords.reverse()
+    return tuple(coords)
+
+
+def _in_axis(axis: Sequence[SqlValue], value: SqlValue) -> bool:
+    """Membership that does not treat ``False`` as ``0`` (or ``True`` as ``1``)."""
+    if value is None:
+        return any(item is None for item in axis)
+    return any(
+        item is not None and item == value and type(item) is type(value) for item in axis
+    )
+
+
+def _axis_base(axis: Sequence[SqlValue]) -> SqlValue:
+    for item in (0, False, 1, -1, True):
+        if _in_axis(axis, item):
+            return item
+    for item in axis:
+        if item is not None:
+            return item
+    return axis[0]
+
+
+def _coprime_stride(n: int) -> int:
+    if n <= 1:
+        return 1
+    stride = 1_000_003
+    while math.gcd(stride, n) != 1:
+        stride += 1
+        if stride > n + 1_000_003:
+            return 1
+    return stride
+
+
+def _int_bounds(axis: Sequence[SqlValue]) -> tuple[Optional[int], Optional[int]]:
+    ints = [value for value in axis if isinstance(value, int)]
+    if not ints:
+        return None, None
+    return min(ints), max(ints)
+
+
+def _corner_values(axis: Sequence[SqlValue]) -> list[SqlValue]:
+    lo, hi = _int_bounds(axis)
+    out: list[SqlValue] = []
+    seen: set[object] = set()
+    for value in (None, lo, -1, 0, 1, hi):
+        if not _in_axis(axis, value) or value in seen:
+            continue
+        seen.add(value)
+        out.append(value)
+    return out
+
+
+def _bounded_rows(
+    axes: Sequence[Sequence[SqlValue]], cap: int
+) -> list[tuple[SqlValue, ...]]:
+    """At most ``cap`` rows. Never materializes the full Cartesian product."""
+    if cap <= 0:
+        return []
+    if not axes:
+        return [()]
+    if any(len(axis) == 0 for axis in axes):
+        return []
+    if _product_fits([len(axis) for axis in axes], cap):
+        return list(product(*axes))
+
+    rows: list[tuple[SqlValue, ...]] = []
+    seen: set[tuple[SqlValue, ...]] = set()
+
+    def add(row: tuple[SqlValue, ...]) -> None:
+        if row in seen or len(rows) >= cap:
+            return
+        seen.add(row)
+        rows.append(row)
+
+    n = len(axes)
+    bases = tuple(_axis_base(axis) for axis in axes)
+
+    add(tuple(None if _in_axis(axis, None) else bases[i] for i, axis in enumerate(axes)))
+    add(bases)
+
+    for i, axis in enumerate(axes):
+        if _in_axis(axis, None):
+            row = list(bases)
+            row[i] = None
+            add(tuple(row))
+
+    lo_row: list[SqlValue] = []
+    hi_row: list[SqlValue] = []
+    for i, axis in enumerate(axes):
+        lo, hi = _int_bounds(axis)
+        lo_row.append(lo if lo is not None else bases[i])
+        hi_row.append(hi if hi is not None else bases[i])
+    add(tuple(lo_row))
+    add(tuple(hi_row))
+
+    def uniform(value: SqlValue) -> None:
+        add(tuple(value if _in_axis(axis, value) else bases[i] for i, axis in enumerate(axes)))
+
+    uniform(-1)
+    uniform(0)
+    uniform(1)
+
+    for i, axis in enumerate(axes):
+        for value in axis:
+            row = list(bases)
+            row[i] = value
+            add(tuple(row))
+
+    minmax: list[list[SqlValue]] = []
+    for i, axis in enumerate(axes):
+        lo, hi = _int_bounds(axis)
+        pair: list[SqlValue] = []
+        if lo is not None:
+            pair.append(lo)
+        if hi is not None and hi != lo:
+            pair.append(hi)
+        if not pair:
+            pair.append(bases[i])
+        minmax.append(pair)
+    remaining = cap - len(rows)
+    if remaining > 0 and _product_fits([len(pair) for pair in minmax], remaining):
+        for row in product(*minmax):
+            add(tuple(row))
+
+    corners = [_corner_values(axis) for axis in axes]
+    for i in range(n):
+        if len(rows) >= cap:
+            break
+        for j in range(i + 1, n):
+            if len(rows) >= cap:
+                break
+            for left in corners[i]:
+                if len(rows) >= cap:
+                    break
+                for right in corners[j]:
+                    row = list(bases)
+                    row[i] = left
+                    row[j] = right
+                    add(tuple(row))
+
+    total = _axis_product([len(axis) for axis in axes])
+    stride = _coprime_stride(total)
+    start = 0x9E3779B9 % total
+    step = 0
+    while len(rows) < cap and step < total:
+        add(_unrank_row((start + step * stride) % total, axes))
+        step += 1
+    return rows
+
+
 def _domain(snapshot: CatalystSnapshot, project: Project) -> Iterable[tuple[SqlValue, ...]]:
     extras: dict[str, set[int]] = {field.name: set() for field in snapshot.inputs}
     for _, expr in snapshot.outputs:
@@ -313,18 +489,14 @@ def _domain(snapshot: CatalystSnapshot, project: Project) -> Iterable[tuple[SqlV
     axes = []
     for field, ir_field in zip(snapshot.inputs, project.inputs):
         axes.append(_interesting(ir_field.dtype, extras[field.name]))
-    sizes = [len(axis) for axis in axes]
-    total = 1
-    for size in sizes:
-        total *= size
-    if total <= DOMAIN_CAP:
+    if _product_fits([len(axis) for axis in axes], DOMAIN_CAP):
         return product(*axes)
-    # Cap: all-boundary product of a reduced per-column set, still includes
-    # NULL, signs, type bounds, and every literal threshold.
     reduced = []
     for field, ir_field in zip(snapshot.inputs, project.inputs):
         reduced.append(_interesting(ir_field.dtype, extras[field.name], compact=True))
-    return product(*reduced)
+    if _product_fits([len(axis) for axis in reduced], DOMAIN_CAP):
+        return product(*reduced)
+    return _bounded_rows(reduced, DOMAIN_CAP)
 
 
 def _interesting(dtype: DataType, extra: set[int], compact: bool = False) -> list[SqlValue]:
@@ -391,10 +563,25 @@ def _unsigned_bias(expr: Expr) -> Expr:
 
 
 def _map_expr(expr: Expr, fn: Callable[[Expr], Expr]) -> Expr:
-    children = tuple(_map_expr(child, fn) for child in expr.children())
-    if children:
-        expr = replace_children(expr, children)
-    return fn(expr)
+    frames: list[tuple[Expr, int, list[Expr]]] = [(expr, 0, [])]
+    result: Expr | None = None
+    while frames:
+        node, index, rebuilt_kids = frames[-1]
+        kids = node.children()
+        if index < len(kids):
+            frames[-1] = (node, index + 1, rebuilt_kids)
+            frames.append((kids[index], 0, []))
+            continue
+        mapped = replace_children(node, rebuilt_kids) if kids else node
+        mapped = fn(mapped)
+        frames.pop()
+        if not frames:
+            result = mapped
+            break
+        _parent, _pindex, pkids = frames[-1]
+        pkids.append(mapped)
+    assert result is not None
+    return result
 
 
 def _map_project(project: Project, fn: Callable[[Expr], Expr]) -> Project:
