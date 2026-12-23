@@ -1135,19 +1135,52 @@ class RewriteRuleTests(unittest.TestCase):
         rewritten, note = rewrite_coalesce_idempotent(same_obj)
         self.assertEqual(note, "control:coalesce-same")
 
-    def test_coalesce_non_null_collapses_and_keeps_nullable(self):
+    def test_coalesce_non_null_skips_column_ref_even_if_schema_non_null(self):
+        """Schema ``nullable=False`` is not a proof: eval_row has free ``in_i_null``."""
         a = _col("a", 0, nullable=False)
         b = _col("b", 1, nullable=True)
         orig = coalesce(a, b)
         rewritten, note = rewrite_coalesce_non_null(orig)
-        self.assertEqual(note, "control:coalesce-non-null")
-        self.assertEqual(eval_expr(rewritten, (4, 9)), 4)
+        self.assertIsNone(note)
+        self.assertEqual(rewritten.canonical(), orig.canonical())
         nullable = coalesce(_col("a", 0, nullable=True), _col("b", 1))
         rewritten, note = rewrite_coalesce_non_null(nullable)
         self.assertIsNone(note)
-        # Orig COALESCE keeps the fallback when a is NULL; the rewrite must not fire.
         self.assertEqual(eval_expr(nullable, (None, 9)), 9)
         self.assertEqual(eval_expr(nullable, (4, 9)), 4)
+
+    def test_coalesce_non_null_collapses_structural_inner_coalesce_and_if(self):
+        a = _col("a", 0, nullable=True)
+        b = _col("b", 1, nullable=True)
+        inner = coalesce(a, int_lit(0, I32))
+        orig = coalesce(inner, b)
+        rewritten, note = rewrite_coalesce_non_null(orig)
+        self.assertEqual(note, "control:coalesce-non-null")
+        self.assertEqual(rewritten.canonical(), inner.canonical())
+        self.assertEqual(eval_expr(rewritten, (None, 9)), 0)
+        self.assertEqual(eval_expr(rewritten, (4, 9)), 4)
+        cond = compare("gt", _col("c", 2), int_lit(0, I32))
+        iff = select(cond, int_lit(1, I32), int_lit(2, I32))
+        orig = coalesce(iff, b)
+        rewritten, note = rewrite_coalesce_non_null(orig)
+        self.assertEqual(note, "control:coalesce-non-null")
+        self.assertEqual(rewritten.canonical(), iff.canonical())
+        self.assertEqual(eval_expr(rewritten, (0, 9, 5)), 1)
+        self.assertEqual(eval_expr(rewritten, (0, 9, -1)), 2)
+
+    def test_decompose_keeps_coalesce_of_schema_non_null_column(self):
+        """Full optimize+algebraic path must not treat Column.nullable as a proof."""
+        a = _col("a", 0, nullable=False)
+        b = _col("b", 1, nullable=False)
+        orig = project(
+            [Field("a", I32, False), Field("b", I32, False)],
+            coalesce(a, b),
+            OverflowMode.ANSI,
+        )
+        result = decompose(orig, name="col_coalesce")
+        body = result.decomp.outputs[0][1]
+        self.assertIn("isnotnull", body.canonical())
+        self.assertNotEqual(body.canonical(), a.canonical())
 
     def test_case_duplicate_guard_drops_unreachable_when(self):
         a = _col("a", 0)
@@ -1404,12 +1437,13 @@ class RealisticWorkloadTests(unittest.TestCase):
         )
         notes = " ".join(decomp.applied)
         self.assertTrue(
-            "coalesce-non-null" in notes
-            or "case-same-branches" in notes
+            "coalesce-non-null" in notes or "isnotnull" in notes,
+            decomp.applied,
+        )
+        self.assertTrue(
+            "case-same-branches" in notes
             or "mul-one" in notes
-            or "sub-zero" in notes
-            or "isnotnull" in notes
-            or "case-true" in notes,
+            or "sub-zero" in notes,
             decomp.applied,
         )
         self.assertGreaterEqual(decomp.helper_count, 1)

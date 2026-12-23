@@ -43,6 +43,7 @@ from rattle_core.ir import (
     inherit_origin,
     is_literal_false,
     is_literal_true,
+    is_structurally_non_null,
     replace_children,
     stamp_origins,
 )
@@ -454,13 +455,15 @@ def rewrite_cmp_literal_left(expr: Expr) -> tuple[Expr, Optional[str]]:
 
 
 def rewrite_coalesce_non_null(expr: Expr) -> tuple[Expr, Optional[str]]:
-    """``COALESCE(x, fallback) → x`` when ``x`` is provably non-null.
+    """``COALESCE(x, fallback) → x`` when ``x`` is structurally non-null.
 
     ``COALESCE(x, f)`` is ``CASE WHEN x IS NOT NULL THEN x ELSE f END``.
-    If ``x.nullable`` is False, the guard is always TRUE, ``f`` is never
-    evaluated, and the result is ``x``. Overflow of ``x`` is still evaluated
-    by ``IS NOT NULL`` and by returning ``x``. Dropping a *nullable* ``x``
-    is unsound (negative control ``null-coalesce-nullable-drop``).
+    ``x`` must be non-null in the IR even when every ``in_i_null : Bool`` is
+    unconstrained (Rattle ``eval_row``). A bare ``Column`` is never eligible
+    — schema ``nullable=False`` is not a proof. Non-null literals,
+    ``COALESCE(a, 0)`` (last fallback structurally non-null), and
+    ``IF(c, 1, 2)`` (every branch structurally non-null) are. Overflow of
+    ``x`` is still evaluated by ``IS NOT NULL`` and by returning ``x``.
     """
     if not isinstance(expr, CaseWhen) or len(expr.branches) != 1 or expr.otherwise is None:
         return expr, None
@@ -470,7 +473,7 @@ def rewrite_coalesce_non_null(expr: Expr) -> tuple[Expr, Optional[str]]:
     x = cond.child
     if x.canonical() != value.canonical():
         return expr, None
-    if x.nullable:
+    if not is_structurally_non_null(x):
         return expr, None
     return x, "control:coalesce-non-null"
 
@@ -682,9 +685,11 @@ SOUND_RULES: tuple[RewriteRule, ...] = (
     ),
     RewriteRule(
         "coalesce-non-null",
-        "COALESCE(x, fallback) → x when x is provably non-null",
-        "Non-null x makes IS NOT NULL always TRUE; fallback is never evaluated. "
-        "Nullable x must keep the fallback (NULL x is not x).",
+        "COALESCE(x, fallback) → x when x is structurally non-null",
+        "x must be non-null even with unconstrained in_i_null (literal / "
+        "COALESCE with a structurally non-null fallback / CASE whose every "
+        "branch is structurally non-null). A ColumnRef is never eligible. "
+        "Fallback is never evaluated.",
         rewrite_coalesce_non_null,
     ),
     RewriteRule(
@@ -701,7 +706,8 @@ SOUND_RULES: tuple[RewriteRule, ...] = (
 # ``None if a == b else a`` / ``t if cond else f`` lower in the frontends to
 # CASE (``ir_build.coalesce`` / ``ir_build.nullif`` / ``ir_build.select``).
 # ``coalesce-same`` rewrites ``COALESCE(x, x) → x``; ``coalesce-non-null``
-# collapses ``COALESCE(x, f) → x`` when x cannot be NULL; ``case-same-branches``
+# collapses ``COALESCE(x, f) → x`` when x is structurally non-null (never a
+# ColumnRef); ``case-same-branches``
 # is ``IF(cond, x, x) → x`` when cond is overflow-free; ``case-duplicate-guard``
 # drops an unreachable second identical WHEN. Literal-on-left comparisons are
 # canonicalized after the frontends.

@@ -109,7 +109,7 @@ successful value, a `NULL`, or an ANSI/CHECKED overflow.
 | and-same / or-same | `x AND x` → `x` | left-to-right of the same cone |
 | cmp-literal-left | `const < x` → `x > const` (and the other five) | non-null INT32/INT64/BOOL literals never overflow; NULL propagation is symmetric. A NULL literal is not flipped (F-046). Two-literal comparisons are not flipped |
 | coalesce-same | `COALESCE(x, x)` → `x` | column / leaf / overflow-free / same IR node. Non-NULL `x` → `x`; NULL `x` → NULL. Overflow of `x` is still evaluated |
-| coalesce-non-null | `COALESCE(x, fallback)` → `x` | **only** when `x` is provably non-null (non-null literal / non-nullable column or expression). Fallback is never evaluated |
+| coalesce-non-null | `COALESCE(x, fallback)` → `x` | **only** when `x` is structurally non-null even with unconstrained `in_i_null` (non-null literal; `COALESCE(a, 0)` whose fallback is structurally non-null; CASE/IF whose every branch is). A `ColumnRef` is **never** eligible — schema `nullable=False` is not a proof. Fallback is never evaluated |
 | optimize() | dead branch, const-fold, boolean, IS NULL of non-null | already Milestone 1 |
 | 5-op helpers | split cones behind `unfoldable pub` | avoids the ~10-op SMT cliff; same IR tree |
 | codegen CSE | `let` for overflow-free repeated nodes | overflowing CSE is **not** applied (would move traps) |
@@ -207,8 +207,9 @@ and `commission_tier` exercise `COALESCE` / `is not None`, constant-CASE,
 `net_margin_guard` exercise `NULLIF` / `None if a == b else a`,
 literal-on-left comparisons (`10 < qty`), idempotent `COALESCE(x, x)`,
 and COALESCE + arithmetic/CASE. `clamp_risk_score` and `fee_cap_floor`
-exercise SQL `IF` / Python ternary, duplicate WHEN guards, provably
-non-null `COALESCE`, and cap/floor bounds. Catalog: 22 named workloads /
+exercise SQL `IF` / Python ternary, duplicate WHEN guards, structurally
+non-null `COALESCE` (`COALESCE(5, cap)`), and cap/floor
+bounds. Catalog: 22 named workloads /
 18 cross-language pairs / 40 `name.python`+`name.sql` refs.
 `sql_null_pred` / `sql_pricing_null` cover SQL
 3VL; Python still refuses `nullable=True` and Optional arithmetic

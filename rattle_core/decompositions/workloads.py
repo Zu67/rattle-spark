@@ -722,10 +722,10 @@ def clamp_risk_score(score: int, lo: int, hi: int) -> int:
     notes="IF / ternary same-branch hi>lo bounds guard, *1/-0/*2; 5-op helpers.",
 )
 
-# COALESCE of a non-null column (provably-non-null collapse). Leaf IF of
-# integer 0s is a tiny same-branch cone (cap/floor bound exists) so it
-# does not duplicate the COALESCE helper.
-_FC_BILLED = "(COALESCE(amount, cap))"
+# Structurally non-null COALESCE of a non-null literal (never a ColumnRef).
+# Nested COALESCE/IF as the primary duplicated CASE into eval_row past 65 names.
+# Leaf IF of integer 0s is a tiny same-branch cone.
+_FC_BILLED = "(COALESCE(5, cap))"
 _FC_ZERO = "(IF(cap > floor, 0, 0))"
 _FC_BASE = f"({_FC_BILLED} * 1)"
 _FC_BUMP = "(floor * 2)"
@@ -738,7 +738,8 @@ FEE_CAP_FLOOR = DecompWorkload(
     python=_py(
         """
 def fee_cap_floor(amount: int, cap: int, floor: int) -> int:
-    billed = amount if amount is not None else cap
+    sentinel = 5
+    billed = sentinel if sentinel is not None else cap
     base = billed * 1
     bump = floor * 2
     adj = base + bump - 0
@@ -759,7 +760,7 @@ def fee_cap_floor(amount: int, cap: int, floor: int) -> int:
         (8, 4, 1),
         (20, 15, 5),
     ),
-    notes="COALESCE non-null amount, IF cap>floor same-branch 0, *1/-0/*2; 5-op helpers.",
+    notes="COALESCE(5, cap) structural non-null, IF cap>floor same-branch 0, *1/-0/*2; 5-op helpers.",
 )
 
 WORKLOADS: tuple[DecompWorkload, ...] = (

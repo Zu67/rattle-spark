@@ -30,6 +30,7 @@ from rattle_core.ir import (
     int_lit,
     is_literal_false,
     is_literal_true,
+    is_structurally_non_null,
     replace_children,
     stamp_origins,
     walk,
@@ -89,10 +90,12 @@ def _optimize_expr(expr: Expr) -> tuple[Expr, list[str]]:
 
 
 def _rewrite(expr: Expr) -> tuple[Expr, str | None]:
-    # Nullability specialization: IS NULL / IS NOT NULL of a non-nullable child.
-    if isinstance(expr, IsNull) and not expr.child.nullable:
+    # IS NULL / IS NOT NULL of a structurally non-null child (never a Column:
+    # eval_row quantifies over unconstrained in_i_null even when the schema
+    # says nullable=False).
+    if isinstance(expr, IsNull) and is_structurally_non_null(expr.child):
         return bool_lit(False), "nullability-specialization:isnull"
-    if isinstance(expr, IsNotNull) and not expr.child.nullable:
+    if isinstance(expr, IsNotNull) and is_structurally_non_null(expr.child):
         return bool_lit(True), "nullability-specialization:isnotnull"
 
     if isinstance(expr, Not) and isinstance(expr.child, Not):

@@ -249,6 +249,46 @@ def recompute_nullable(expr: Expr) -> bool:
     return expr.nullable
 
 
+def is_structurally_non_null(expr: Expr) -> bool:
+    """True iff ``expr`` cannot be NULL even when every ``in_i_null`` is free.
+
+    Rattle ``eval_row`` quantifies over unconstrained ``in_i_null : Bool`` for
+    every input column, including schema ``nullable=False`` columns. A bare
+    ``Column`` is therefore never structurally non-null. Non-null literals,
+    ``IS NULL`` / ``IS NOT NULL`` (always a BOOL), COALESCE whose last
+    fallback is structurally non-null, and CASE/IF whose every branch value
+    is structurally non-null, are.
+    """
+    if isinstance(expr, Literal):
+        return expr.value is not None and not expr.nullable
+    if isinstance(expr, (Column, CastNull)):
+        return False
+    if isinstance(expr, (IsNull, IsNotNull)):
+        return True
+    if isinstance(expr, Cast):
+        return is_structurally_non_null(expr.child)
+    if isinstance(expr, Not):
+        return is_structurally_non_null(expr.child)
+    if isinstance(expr, (And, Or, Compare, Arith)):
+        return is_structurally_non_null(expr.left) and is_structurally_non_null(expr.right)
+    if isinstance(expr, CaseWhen):
+        if (
+            len(expr.branches) == 1
+            and expr.otherwise is not None
+            and isinstance(expr.branches[0][0], IsNotNull)
+        ):
+            primary = expr.branches[0][0].child
+            then = expr.branches[0][1]
+            if primary.canonical() == then.canonical():
+                return is_structurally_non_null(primary) or is_structurally_non_null(
+                    expr.otherwise
+                )
+        if expr.otherwise is None or not is_structurally_non_null(expr.otherwise):
+            return False
+        return all(is_structurally_non_null(value) for _, value in expr.branches)
+    return False
+
+
 def origin_of(expr: Expr) -> int | None:
     """Tree-position id stamped before optimization (F-036). Not in `canonical()`."""
     origin = getattr(expr, "_origin", None)
