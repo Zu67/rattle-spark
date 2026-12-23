@@ -1,0 +1,253 @@
+"""Scalability: bounded domains, memoized canonical keys, iterative IR walks."""
+
+from __future__ import annotations
+
+import time
+import unittest
+from itertools import product
+
+from rattle_spark.catalyst import (
+    CATALYST_BOOL,
+    CATALYST_INT,
+    CatalystField,
+    CatalystNode,
+    CatalystSnapshot,
+)
+from rattle_spark.check import (
+    DOMAIN_CAP,
+    _domain,
+    _interesting,
+    check_extraction,
+)
+from rattle_spark.helpers import op_count, plan_helpers
+from rattle_spark.ir import (
+    And,
+    Arith,
+    Column,
+    Compare,
+    Literal,
+    Project,
+    walk,
+)
+from rattle_spark.optimize import optimize
+from rattle_spark.types import (
+    INT32_MAX,
+    INT32_MIN,
+    DataType,
+    Field,
+    OverflowMode,
+)
+
+from tests.kernels import add_chain
+
+
+def _n_col_pair(n: int) -> tuple[CatalystSnapshot, Project]:
+    names = [f"c{i}" for i in range(n)]
+    ir_fields = tuple(Field(name, DataType.INT32, True) for name in names)
+    cat_fields = tuple(CatalystField(name, CATALYST_INT, True) for name in names)
+    cols = [
+        Column(dtype=DataType.INT32, nullable=True, name=name, index=i)
+        for i, name in enumerate(names)
+    ]
+    lit100 = Literal(dtype=DataType.INT32, nullable=False, value=100)
+    lit50 = Literal(dtype=DataType.INT32, nullable=False, value=50)
+    right_col = cols[1] if n > 1 else cols[0]
+    expr = And(
+        dtype=DataType.BOOL,
+        nullable=True,
+        left=Compare(
+            dtype=DataType.BOOL,
+            nullable=True,
+            op="gt",
+            left=cols[0],
+            right=lit100,
+        ),
+        right=Compare(
+            dtype=DataType.BOOL,
+            nullable=True,
+            op="lt",
+            left=right_col,
+            right=lit50,
+        ),
+    )
+    project = Project(ir_fields, (("result", expr),), OverflowMode.ANSI)
+
+    def attr(name: str) -> CatalystNode:
+        return CatalystNode(
+            "AttributeReference", CATALYST_INT, True, attrs=(("name", name),)
+        )
+
+    def cat_lit(value: int) -> CatalystNode:
+        return CatalystNode("Literal", CATALYST_INT, False, attrs=(("value", value),))
+
+    gt = CatalystNode(
+        "GreaterThan", CATALYST_BOOL, True, children=(attr(names[0]), cat_lit(100))
+    )
+    lt_name = names[1] if n > 1 else names[0]
+    lt = CatalystNode(
+        "LessThan", CATALYST_BOOL, True, children=(attr(lt_name), cat_lit(50))
+    )
+    both = CatalystNode("And", CATALYST_BOOL, True, children=(gt, lt))
+    snapshot = CatalystSnapshot(
+        overflow=OverflowMode.ANSI,
+        inputs=cat_fields,
+        outputs=(("result", both),),
+        source="SELECT c0 > 100 AND c1 < 50",
+    )
+    return snapshot, project
+
+
+def _shared_add_dag(ops: int) -> Arith | Column:
+    leaf = Column(dtype=DataType.INT32, nullable=True, name="a", index=0)
+    one = Literal(dtype=DataType.INT32, nullable=False, value=1)
+    expr: Arith | Column = leaf
+    for _ in range(ops):
+        expr = Arith(
+            dtype=DataType.INT32,
+            nullable=True,
+            op="add",
+            left=expr,
+            right=one,
+            overflow=OverflowMode.ANSI,
+        )
+    return expr
+
+
+class DomainCapTests(unittest.TestCase):
+    def test_small_domain_is_exact_cartesian(self):
+        snapshot, project = _n_col_pair(2)
+        rows = list(_domain(snapshot, project))
+        extras = {100, 50}
+        axes = [_interesting(DataType.INT32, extras) for _ in range(2)]
+        self.assertEqual(rows, list(product(*axes)))
+        self.assertLessEqual(len(rows), DOMAIN_CAP)
+
+    def test_six_and_ten_column_domains_are_capped(self):
+        for n in (6, 10):
+            snapshot, project = _n_col_pair(n)
+            started = time.perf_counter()
+            rows = list(_domain(snapshot, project))
+            elapsed = time.perf_counter() - started
+            self.assertLess(elapsed, 1.0, f"{n}-col domain took {elapsed:.3f}s")
+            self.assertLessEqual(len(rows), DOMAIN_CAP)
+            self.assertGreater(len(rows), n)
+            self.assertIn(tuple(None for _ in range(n)), rows)
+            for i in range(n):
+                col_vals = {row[i] for row in rows}
+                self.assertIn(None, col_vals)
+                for bound in (INT32_MIN, INT32_MAX, -1, 0, 1, 50, 100):
+                    self.assertIn(bound, col_vals, f"{n}-col axis {i} missing {bound}")
+            honest = check_extraction(snapshot, project)
+            self.assertTrue(honest.equivalent, honest.witness)
+            self.assertLessEqual(honest.samples, DOMAIN_CAP)
+
+    def test_ten_bool_columns_keep_boolean_sentinels(self):
+        n = 10
+        names = [f"b{i}" for i in range(n)]
+        ir_fields = tuple(Field(name, DataType.BOOL, True) for name in names)
+        cat_fields = tuple(CatalystField(name, CATALYST_BOOL, True) for name in names)
+        cols = [
+            Column(dtype=DataType.BOOL, nullable=True, name=name, index=i)
+            for i, name in enumerate(names)
+        ]
+        expr = cols[0]
+        for col in cols[1:]:
+            expr = And(dtype=DataType.BOOL, nullable=True, left=expr, right=col)
+        project = Project(ir_fields, (("result", expr),), OverflowMode.ANSI)
+        snapshot = CatalystSnapshot(
+            overflow=OverflowMode.ANSI,
+            inputs=cat_fields,
+            outputs=(
+                (
+                    "result",
+                    CatalystNode(
+                        "And",
+                        CATALYST_BOOL,
+                        True,
+                        children=tuple(
+                            CatalystNode(
+                                "AttributeReference",
+                                CATALYST_BOOL,
+                                True,
+                                attrs=(("name", name),),
+                            )
+                            for name in names[:2]
+                        ),
+                    ),
+                ),
+            ),
+            source="SELECT b0 AND b1 AND ...",
+        )
+        started = time.perf_counter()
+        rows = list(_domain(snapshot, project))
+        elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 1.0)
+        self.assertLessEqual(len(rows), DOMAIN_CAP)
+        self.assertIn(tuple(None for _ in range(n)), rows)
+        for i in range(n):
+            col_vals = {row[i] for row in rows}
+            self.assertTrue(any(item is None for item in col_vals))
+            self.assertTrue(any(item is False for item in col_vals))
+            self.assertTrue(any(item is True for item in col_vals))
+            self.assertFalse(any(type(item) is int for item in col_vals))
+
+
+class CanonicalMemoTests(unittest.TestCase):
+    def test_canonical_format_is_stable(self):
+        expr = _shared_add_dag(2)
+        self.assertEqual(
+            expr.canonical(),
+            "arith:add:ansi(arith:add:ansi(col:0:a:int32:1,lit:int32:1:0),lit:int32:1:0)",
+        )
+        self.assertEqual(getattr(expr, "_canonical"), expr.canonical())
+
+    def test_canonical_is_linear_on_shared_dag(self):
+        nodes: list = []
+        leaf = Column(dtype=DataType.INT32, nullable=True, name="a", index=0)
+        one = Literal(dtype=DataType.INT32, nullable=False, value=1)
+        expr: Arith | Column = leaf
+        nodes.append(leaf)
+        for _ in range(1000):
+            expr = Arith(
+                dtype=DataType.INT32,
+                nullable=True,
+                op="add",
+                left=expr,
+                right=one,
+                overflow=OverflowMode.ANSI,
+            )
+            nodes.append(expr)
+        started = time.perf_counter()
+        keys = [node.canonical() for node in nodes]
+        elapsed = time.perf_counter() - started
+        self.assertEqual(len(keys), 1001)
+        self.assertEqual(len(set(keys)), 1001)
+        self.assertLess(elapsed, 1.0, f"canonical over 1000-op DAG took {elapsed:.3f}s")
+        self.assertTrue(keys[-1].startswith("arith:add:ansi("))
+        self.assertEqual(getattr(expr, "_canonical"), keys[-1])
+        warmed = time.perf_counter()
+        again = [node.canonical() for node in nodes]
+        self.assertEqual(again, keys)
+        self.assertLess(time.perf_counter() - warmed, 0.2)
+
+
+class DeepChainTests(unittest.TestCase):
+    def test_five_thousand_op_chain_is_iterative(self):
+        project = add_chain(5000)
+        expr = project.outputs[0][1]
+        self.assertEqual(op_count(expr), 5000)
+        listed = list(walk(expr))
+        self.assertGreater(len(listed), 5000)
+        canonical = expr.canonical()
+        self.assertTrue(canonical.startswith("arith:add:ansi("))
+        optimized = optimize(project)
+        self.assertEqual(op_count(optimized.project.outputs[0][1]), 5000)
+        plan = plan_helpers(expr)
+        self.assertTrue(plan.helper_indices)
+        for root in (0, *plan.helper_indices):
+            inlined = plan.inlined_indices(root)
+            self.assertTrue(inlined)
+
+
+if __name__ == "__main__":
+    unittest.main()

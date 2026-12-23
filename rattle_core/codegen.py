@@ -439,9 +439,13 @@ def _emit_expr(
 
 def _contains_helper(emitter: _Emit, expr: Expr) -> bool:
     """True when emitting `expr` will `match h_eN` (this node or a descendant)."""
-    if id(expr) in emitter.helper_ids:
-        return True
-    return any(_contains_helper(emitter, child) for child in expr.children())
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        if id(node) in emitter.helper_ids:
+            return True
+        stack.extend(node.children())
+    return False
 
 
 def _return_if_overflow_before_helper_right(emitter: _Emit, right: Expr) -> None:

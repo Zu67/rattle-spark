@@ -23,7 +23,11 @@ class Expr:
         return ()
 
     def canonical(self) -> str:
-        raise NotImplementedError
+        cached = getattr(self, "_canonical", None)
+        if cached is not None:
+            return cached
+        _materialize_canonical(self)
+        return getattr(self, "_canonical")
 
 
 @dataclass(frozen=True)
@@ -31,16 +35,10 @@ class Column(Expr):
     name: str
     index: int
 
-    def canonical(self) -> str:
-        return f"col:{self.index}:{self.name}:{self.dtype.value}:{int(self.nullable)}"
-
 
 @dataclass(frozen=True)
 class Literal(Expr):
     value: Optional[Union[bool, int]]
-
-    def canonical(self) -> str:
-        return f"lit:{self.dtype.value}:{self.value!r}:{int(self.nullable)}"
 
 
 @dataclass(frozen=True)
@@ -50,9 +48,6 @@ class IsNull(Expr):
     def children(self) -> tuple[Expr, ...]:
         return (self.child,)
 
-    def canonical(self) -> str:
-        return f"isnull({self.child.canonical()})"
-
 
 @dataclass(frozen=True)
 class IsNotNull(Expr):
@@ -61,9 +56,6 @@ class IsNotNull(Expr):
     def children(self) -> tuple[Expr, ...]:
         return (self.child,)
 
-    def canonical(self) -> str:
-        return f"isnotnull({self.child.canonical()})"
-
 
 @dataclass(frozen=True)
 class Not(Expr):
@@ -71,9 +63,6 @@ class Not(Expr):
 
     def children(self) -> tuple[Expr, ...]:
         return (self.child,)
-
-    def canonical(self) -> str:
-        return f"not({self.child.canonical()})"
 
 
 @dataclass(frozen=True)
@@ -84,9 +73,6 @@ class And(Expr):
     def children(self) -> tuple[Expr, ...]:
         return (self.left, self.right)
 
-    def canonical(self) -> str:
-        return f"and({self.left.canonical()},{self.right.canonical()})"
-
 
 @dataclass(frozen=True)
 class Or(Expr):
@@ -95,9 +81,6 @@ class Or(Expr):
 
     def children(self) -> tuple[Expr, ...]:
         return (self.left, self.right)
-
-    def canonical(self) -> str:
-        return f"or({self.left.canonical()},{self.right.canonical()})"
 
 
 @dataclass(frozen=True)
@@ -109,9 +92,6 @@ class Compare(Expr):
     def children(self) -> tuple[Expr, ...]:
         return (self.left, self.right)
 
-    def canonical(self) -> str:
-        return f"cmp:{self.op}({self.left.canonical()},{self.right.canonical()})"
-
 
 @dataclass(frozen=True)
 class Arith(Expr):
@@ -122,12 +102,6 @@ class Arith(Expr):
 
     def children(self) -> tuple[Expr, ...]:
         return (self.left, self.right)
-
-    def canonical(self) -> str:
-        return (
-            f"arith:{self.op}:{self.overflow.value}"
-            f"({self.left.canonical()},{self.right.canonical()})"
-        )
 
 
 @dataclass(frozen=True)
@@ -144,15 +118,6 @@ class CaseWhen(Expr):
             kids.append(self.otherwise)
         return tuple(kids)
 
-    def canonical(self) -> str:
-        parts = [
-            f"when({cond.canonical()}=>{value.canonical()})"
-            for cond, value in self.branches
-        ]
-        if self.otherwise is not None:
-            parts.append(f"else({self.otherwise.canonical()})")
-        return "case:" + self.dtype.value + ":" + ",".join(parts)
-
 
 @dataclass(frozen=True)
 class Cast(Expr):
@@ -162,16 +127,72 @@ class Cast(Expr):
     def children(self) -> tuple[Expr, ...]:
         return (self.child,)
 
-    def canonical(self) -> str:
-        return f"cast:{self.dtype.value}:{self.overflow.value}({self.child.canonical()})"
-
 
 @dataclass(frozen=True)
 class CastNull(Expr):
     """Spark's cast(null as T), kept as its own node so extraction stays faithful."""
 
-    def canonical(self) -> str:
-        return f"castnull:{self.dtype.value}"
+
+def _cached_canonical(expr: Expr) -> str:
+    return getattr(expr, "_canonical")
+
+
+def _format_canonical(expr: Expr) -> str:
+    """Build a node's canonical string from already-cached children."""
+    if isinstance(expr, Column):
+        return f"col:{expr.index}:{expr.name}:{expr.dtype.value}:{int(expr.nullable)}"
+    if isinstance(expr, Literal):
+        return f"lit:{expr.dtype.value}:{expr.value!r}:{int(expr.nullable)}"
+    if isinstance(expr, CastNull):
+        return f"castnull:{expr.dtype.value}"
+    if isinstance(expr, IsNull):
+        return f"isnull({_cached_canonical(expr.child)})"
+    if isinstance(expr, IsNotNull):
+        return f"isnotnull({_cached_canonical(expr.child)})"
+    if isinstance(expr, Not):
+        return f"not({_cached_canonical(expr.child)})"
+    if isinstance(expr, And):
+        return f"and({_cached_canonical(expr.left)},{_cached_canonical(expr.right)})"
+    if isinstance(expr, Or):
+        return f"or({_cached_canonical(expr.left)},{_cached_canonical(expr.right)})"
+    if isinstance(expr, Compare):
+        return f"cmp:{expr.op}({_cached_canonical(expr.left)},{_cached_canonical(expr.right)})"
+    if isinstance(expr, Arith):
+        return (
+            f"arith:{expr.op}:{expr.overflow.value}"
+            f"({_cached_canonical(expr.left)},{_cached_canonical(expr.right)})"
+        )
+    if isinstance(expr, CaseWhen):
+        parts = [
+            f"when({_cached_canonical(cond)}=>{_cached_canonical(value)})"
+            for cond, value in expr.branches
+        ]
+        if expr.otherwise is not None:
+            parts.append(f"else({_cached_canonical(expr.otherwise)})")
+        return "case:" + expr.dtype.value + ":" + ",".join(parts)
+    if isinstance(expr, Cast):
+        return (
+            f"cast:{expr.dtype.value}:{expr.overflow.value}"
+            f"({_cached_canonical(expr.child)})"
+        )
+    raise TypeError(type(expr))
+
+
+def _materialize_canonical(root: Expr) -> None:
+    """Fill ``_canonical`` on ``root`` and descendants. Iterative; DAG-linear."""
+    stack: list[tuple[Expr, bool]] = [(root, False)]
+    while stack:
+        node, seen = stack.pop()
+        if getattr(node, "_canonical", None) is not None:
+            continue
+        children = node.children()
+        if seen or not children:
+            object.__setattr__(node, "_canonical", _format_canonical(node))
+            continue
+        stack.append((node, True))
+        for child in reversed(children):
+            if getattr(child, "_canonical", None) is None:
+                stack.append((child, False))
 
 
 @dataclass(frozen=True)
@@ -189,9 +210,13 @@ class Project:
 
 
 def walk(expr: Expr) -> Iterable[Expr]:
-    yield expr
-    for child in expr.children():
-        yield from walk(child)
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        yield node
+        children = node.children()
+        if children:
+            stack.extend(reversed(children))
 
 
 def used_columns(expr: Expr) -> set[int]:
@@ -199,16 +224,20 @@ def used_columns(expr: Expr) -> set[int]:
 
 
 def can_overflow(expr: Expr) -> bool:
-    if isinstance(expr, Arith) and expr.overflow.traps:
-        return True
-    if (
-        isinstance(expr, Cast)
-        and expr.overflow.traps
-        and expr.child.dtype is DataType.INT64
-        and expr.dtype is DataType.INT32
-    ):
-        return True
-    return any(can_overflow(child) for child in expr.children())
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Arith) and node.overflow.traps:
+            return True
+        if (
+            isinstance(node, Cast)
+            and node.overflow.traps
+            and node.child.dtype is DataType.INT64
+            and node.dtype is DataType.INT32
+        ):
+            return True
+        stack.extend(node.children())
+    return False
 
 
 def is_literal_true(expr: Expr) -> bool:
@@ -259,6 +288,25 @@ def is_structurally_non_null(expr: Expr) -> bool:
     fallback is structurally non-null, and CASE/IF whose every branch value
     is structurally non-null, are.
     """
+    memo: dict[int, bool] = {}
+    stack: list[tuple[Expr, bool]] = [(expr, False)]
+    while stack:
+        node, seen = stack.pop()
+        nid = id(node)
+        if nid in memo:
+            continue
+        children = node.children()
+        if seen or not children:
+            memo[nid] = _structurally_non_null_of(node, memo)
+            continue
+        stack.append((node, True))
+        for child in reversed(children):
+            if id(child) not in memo:
+                stack.append((child, False))
+    return memo[id(expr)]
+
+
+def _structurally_non_null_of(expr: Expr, memo: dict[int, bool]) -> bool:
     if isinstance(expr, Literal):
         return expr.value is not None and not expr.nullable
     if isinstance(expr, (Column, CastNull)):
@@ -266,11 +314,11 @@ def is_structurally_non_null(expr: Expr) -> bool:
     if isinstance(expr, (IsNull, IsNotNull)):
         return True
     if isinstance(expr, Cast):
-        return is_structurally_non_null(expr.child)
+        return memo[id(expr.child)]
     if isinstance(expr, Not):
-        return is_structurally_non_null(expr.child)
+        return memo[id(expr.child)]
     if isinstance(expr, (And, Or, Compare, Arith)):
-        return is_structurally_non_null(expr.left) and is_structurally_non_null(expr.right)
+        return memo[id(expr.left)] and memo[id(expr.right)]
     if isinstance(expr, CaseWhen):
         if (
             len(expr.branches) == 1
@@ -280,12 +328,10 @@ def is_structurally_non_null(expr: Expr) -> bool:
             primary = expr.branches[0][0].child
             then = expr.branches[0][1]
             if primary.canonical() == then.canonical():
-                return is_structurally_non_null(primary) or is_structurally_non_null(
-                    expr.otherwise
-                )
-        if expr.otherwise is None or not is_structurally_non_null(expr.otherwise):
+                return memo[id(primary)] or memo[id(expr.otherwise)]
+        if expr.otherwise is None or not memo[id(expr.otherwise)]:
             return False
-        return all(is_structurally_non_null(value) for _, value in expr.branches)
+        return all(memo[id(value)] for _, value in expr.branches)
     return False
 
 
@@ -307,11 +353,20 @@ def inherit_origin(dst: Expr, src: Expr) -> Expr:
 def stamp_origins(expr: Expr, counter: list[int] | None = None) -> Expr:
     """Assign unique origin ids on first visit. Shared leaves keep one id."""
     counter = counter or [0]
-    if origin_of(expr) is None:
-        object.__setattr__(expr, "_origin", counter[0])
-        counter[0] += 1
-    for child in expr.children():
-        stamp_origins(child, counter)
+    stack = [expr]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        nid = id(node)
+        if nid in seen:
+            continue
+        seen.add(nid)
+        if origin_of(node) is None:
+            object.__setattr__(node, "_origin", counter[0])
+            counter[0] += 1
+        children = node.children()
+        if children:
+            stack.extend(reversed(children))
     return expr
 
 
@@ -394,29 +449,40 @@ def _semantic_overflow(mode: OverflowMode) -> OverflowMode:
 
 def _normalize_overflow_expr(expr: Expr) -> Expr:
     """Rewrite overflow-mode fields only; names and literals stay intact."""
-    kids = expr.children()
-    rebuilt = (
-        replace_children(expr, [_normalize_overflow_expr(child) for child in kids])
-        if kids
-        else expr
-    )
-    if isinstance(rebuilt, Arith):
-        return Arith(
-            dtype=rebuilt.dtype,
-            nullable=rebuilt.nullable,
-            op=rebuilt.op,
-            left=rebuilt.left,
-            right=rebuilt.right,
-            overflow=_semantic_overflow(expr.overflow),
-        )
-    if isinstance(rebuilt, Cast):
-        return Cast(
-            dtype=rebuilt.dtype,
-            nullable=rebuilt.nullable,
-            child=rebuilt.child,
-            overflow=_semantic_overflow(expr.overflow),
-        )
-    return rebuilt
+    frames: list[tuple[Expr, int, list[Expr]]] = [(expr, 0, [])]
+    result: Expr | None = None
+    while frames:
+        node, index, rebuilt_kids = frames[-1]
+        kids = node.children()
+        if index < len(kids):
+            frames[-1] = (node, index + 1, rebuilt_kids)
+            frames.append((kids[index], 0, []))
+            continue
+        rebuilt = replace_children(node, rebuilt_kids) if kids else node
+        if isinstance(rebuilt, Arith):
+            rebuilt = Arith(
+                dtype=rebuilt.dtype,
+                nullable=rebuilt.nullable,
+                op=rebuilt.op,
+                left=rebuilt.left,
+                right=rebuilt.right,
+                overflow=_semantic_overflow(node.overflow),
+            )
+        elif isinstance(rebuilt, Cast):
+            rebuilt = Cast(
+                dtype=rebuilt.dtype,
+                nullable=rebuilt.nullable,
+                child=rebuilt.child,
+                overflow=_semantic_overflow(node.overflow),
+            )
+        frames.pop()
+        if not frames:
+            result = rebuilt
+            break
+        _parent, _pindex, pkids = frames[-1]
+        pkids.append(rebuilt)
+    assert result is not None
+    return result
 
 
 def normalize_canonical(text: str) -> str:
