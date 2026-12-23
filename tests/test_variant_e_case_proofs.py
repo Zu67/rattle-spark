@@ -412,12 +412,18 @@ class HypothesisScopeTests(unittest.TestCase):
         )
         self.assertIn("zero_lane k hk", tile)
         self.assertNotIn("grind_qf only (hvalid, zero_lane)", tile)
-        # Prior WHEN spec-taken false before this WHEN's vtkhit, while the
-        # `{ident}_b{j}_taken` name still occurs — val AND valid closers.
+        # Prior WHEN spec-taken false is a local `nv0_sk` let. `lit8`
+        # closers may `rw` it; child `n*_val` / `n*_valid` must not, or
+        # `not (tile_bit in_j_valid k)` rewrites inside opaque child specs.
+        self.assertRegex(tile, r"let nv0_sk :")
         self.assertRegex(tile, r"rw \([^)]*nv0_sk[^)]*vtkhit1")
-        self.assertRegex(
+        self.assertNotRegex(
             tile,
             r"rw \(hcv\d+_\d+(?:, hcv\d+_\d+)*, nv0_sk, vtkhit1\)",
+        )
+        self.assertNotRegex(
+            tile,
+            r"rw \([^)]*\bnv\d+_sk\b[^)]*\) \(n\d+_(?:val|valid)",
         )
         self.assertNotRegex(tile, r"rw \([^)]*vtkhit1, nv0_sk\)")
         # Nested-child closer spells the child's crate; leaf `lit8` rewrites

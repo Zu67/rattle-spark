@@ -1591,19 +1591,42 @@ def _literal_int_node(idx: int | str | None) -> bool:
 
 
 def _spec_val_rw(idx: int | str | None, hit: str) -> str:
-    """Rewrite a spec `eN_val` to the SIMD/literal form named by `hit`.
+    """Rewrite a non-literal spec `eN_val` onto the SIMD form named by `hit`.
 
-    INT-literal `n*_val` is `eN_val ≡ pos n` / `negsuc n`, so `rw hit`
-    replaces the spec with the AnTT integer (the form `fits_i32` /
-    `fits_i64` / `lit8` expect). Every other `n*_val` is
-    `tile_lane … ≡ eN_val`, so `rw (sym hit)` replaces the spec with
-    `tile_lane`. Using `sym` on a literal looks for `pos n` / `negsuc`
-    in a goal that still has `eN_val`, which AnTT reports as a missing
-    rewrite endpoint.
+    INT-literal `eN_val` is an `abbrev` for `pos n` / `negsuc n`. AnTT
+    already reduces `x -ℤ eN_val` to `x +ℤ negsuc …`, so `rw hit` finds
+    no `eN_val` in the computed `fits_i32` / `fits_i64` goal. Leave the
+    literal operand alone; rewrite only the other operand with `sym hit`
+    (`tile_lane … ≡ eN_val`).
     """
     if _literal_int_node(idx):
-        return hit
+        return ""
     return f"sym {hit}"
+
+
+def _rw_apps(rewrites: list[str], inner: str) -> str:
+    """Nest `rw (eq) (…)` around ``inner``, skipping empty equalities."""
+    term = inner
+    for item in reversed(rewrites):
+        if item:
+            term = f"rw ({item}) ({term})"
+    return term
+
+
+def _skip_rws_for_apply(apply: str, skip_names: list[str]) -> list[str]:
+    """Keep `nv*_sk` out of `rw` lists that apply a child `n*_` lemma.
+
+    `nv*_sk` is `{case}_b{j}_taken ≡ false`, which unfolds to
+    `not (tile_bit in_j_valid k) ≡ true/false`. Rewriting the outer goal
+    with that equation also rewrites the same `not (tile_bit …)` inside
+    opaque child `eK_val` / `eK_null` arguments, so the child's `n*_val`
+    no longer matches. Keep `nv*_sk` for the overflow intro coproduct;
+    only put it in `rw` when the closer is `lit8` / grind, not `n*_val`.
+    """
+    head = apply.lstrip()
+    if re.match(r"n\d+_(val|valid)\b", head):
+        return []
+    return list(skip_names)
 
 
 def _case_over_names(step: NodeStep) -> list[str]:
@@ -2370,6 +2393,10 @@ def _gated_right_ovf_tactic(
             )
         lv_rw = _spec_val_rw(lidx, "lv")
         rv_rw = _spec_val_rw(ridx, "rv")
+        yes_close = _rw_apps(
+            [rv_rw, lv_rw],
+            f"grind only ({yes_hyps})",
+        )
         deny_op = (
             f"let hv_op : test_bit {right_valid} k ≡ true =\n"
             f"                          grind_qf only ({r_valid}, op.0) in\n"
@@ -2377,8 +2404,7 @@ def _gated_right_ovf_tactic(
             f"                        {deny_rv}"
             f"{av_on_lets}"
             f"                        let yes : fits_i{bits} {sum_tm} ≡ true =\n"
-            f"                          rw ({rv_rw}) (rw ({lv_rw}) (\n"
-            f"                            grind only ({yes_hyps}))) in\n"
+            f"                          {yes_close} in\n"
             f"                        absurd (op.1 (fits{bits}_of_true {sum_tm} yes))"
         )
         deny_rmiss = (
@@ -2406,6 +2432,11 @@ def _gated_right_ovf_tactic(
                 f"                    grind_qf only (n{lidx}_valid nlefts, nsk) in\n"
             )
         )
+        nfi_close = _rw_apps(
+            [_spec_val_rw(ridx, "rv_hit"), _spec_val_rw(lidx, "lv_hit")],
+            f"grind only (raw_hit, h{raw_hid}.2 k hk, bit_at_eq _ k, "
+            f"tile_lane, lane_z{_lit8_csv(step)}, {r_valid}, hv_r, nright, live_on, {live_is}{av_part})",
+        )
         rmiss_branch = (
             f"elim (bool_dec (test_bit {raw_t} k)) [\n"
             f"            inl raw_hit ↦\n"
@@ -2426,9 +2457,7 @@ def _gated_right_ovf_tactic(
             f"                  let lv_hit = {l_val} in\n"
             f"                  let rv_hit = {r_val} in\n"
             f"                                    let nfi : fits_i{bits} {sum_tm} ≡ false =\n"
-                    f"                    rw ({_spec_val_rw(ridx, 'rv_hit')}) (rw ({_spec_val_rw(lidx, 'lv_hit')}) (\n"
-                    f"                      grind only (raw_hit, h{raw_hid}.2 k hk, bit_at_eq _ k, "
-                    f"tile_lane, lane_z{_lit8_csv(step)}, {r_valid}, hv_r, nright, live_on, {live_is}{av_part}))) in\n"
+            f"                    {nfi_close} in\n"
             f"                  let nfits : ¬ Fits {bits} {sum_tm} =\n"
             f"                    fits{bits}_of_false {sum_tm} nfi in\n"
             f"                  (hrn, nfits))))\n"
@@ -4415,7 +4444,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 sel_rws,
                 bit_bridge,
                 else_true if use_sel else "",
-                *skip_names,
+                *_skip_rws_for_apply(apply, skip_names),
                 ones_rw,
                 else_lane,
                 bridge_rw,
@@ -4493,10 +4522,10 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         # `_bits` lets already orient outer ≡ inner; `sym` inverts that.
         bits_rw = _csv(*reversed(bits_eq))
         use_sel = bool(sel_hyps)
-        # Prior `{ident}_b{j}_taken ≡ false` before this WHEN's vtkhit, so
-        # those names still occur. After vtkhit + nested `eN_val` unfolds,
-        # the parent taken name is often gone and `nv{j}_sk` only matches
-        # the `false` endpoint inside the unfolded child.
+        # Prior `{ident}_b{j}_taken ≡ false` is proved as `nv{j}_sk` and
+        # used in the overflow intro coproduct. Do not `rw` it into a
+        # child `n*_val`: that rewrites `not (tile_bit in_j_valid k)`
+        # inside opaque `eK_val` / `eK_null` arguments.
         then_lane = _child_lane_rw(then_idx)
         bit_bridge = "bit_at_eq _ k" if use_sel else ""
         rw_list = _csv(
@@ -4504,7 +4533,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             sel_rws,
             bit_bridge,
             t_fact if use_sel else "",
-            *skip_names,
+            *_skip_rws_for_apply(then_app, skip_names),
             tk,
             off_hyps if use_sel else "",
             then_bridge_rw,
@@ -4562,21 +4591,29 @@ def _step_lane_z_rw(st: NodeStep | None) -> str:
     The parent's goal is `lane_z`; the child's `n*_val` concludes
     `tile_lane`. Spell the child's crate — a wildcard `_` also matches
     input `lane_z known.args.in_*.now k` inside spec arguments.
+    Input columns live at `known.args.in_N.now`, not `known.in_N.result`.
 
     Do not use this after `sym rv_hit` on a leaf closer: v_select has
     already replaced that crate with the literal list.
     """
     if st is None or st.tile.is_bool:
         return ""
+    name = st.tile.vals or ""
+    if re.fullmatch(r"in_\d+", name):
+        return f"sym (tile_lane_z known.args.{name}.now k)"
     calls = list(_proof_calls())
     _, _, out_news = _call_terms(calls)
+    project = getattr(generate_eval_tile8, "proof_project", None)
     crate = None
-    for i in reversed(st.call_idxs):
-        if i < len(out_news) and out_news[i]:
-            crate = out_news[i]
-            break
-    if crate is None and st.tile.vals:
-        crate = f"known.{st.tile.vals}.result"
+    if project is not None:
+        crate = _step_vals_crate(st, project, calls, out_news)
+    else:
+        for i in reversed(st.call_idxs):
+            if i < len(out_news) and out_news[i]:
+                crate = out_news[i]
+                break
+        if crate is None and name:
+            crate = f"known.{name}.result"
     if crate:
         return f"sym (tile_lane_z {crate} k)"
     return "sym (tile_lane_z _ k)"
@@ -4721,7 +4758,7 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 else_true,
             )
             cv_rw = cv_eq or "bit_at_eq _ k"
-            rw_list = _csv(cv_rw, *skip_names)
+            rw_list = _csv(cv_rw, *_skip_rws_for_apply(child, skip_names))
             return (
                 f"{skip_block}{nelse}{hv_block}"
                 f"          rw ({rw_list}) ({child})"
@@ -4771,8 +4808,9 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         )
         # Prior `{ident}_b{j}_taken ≡ false` before this WHEN's vtkhit, so
         # `eN_null` / `eN_b0_taken` still occur. After vtkhit they reduce
-        # away and `nv{j}_sk` only matches the `false` endpoint.
-        rw_list = _csv(chain, *skip_names, tk)
+        # away and `nv{j}_sk` only matches the `false` endpoint — including
+        # inside opaque child spec arguments. Keep skip facts out of that rw.
+        rw_list = _csv(chain, *_skip_rws_for_apply(child, skip_names), tk)
         return (
             f"elim (bool_dec (test_bit known.{takes[index]}.result k)) [\n"
             f"        inl {t_fact} ↦\n"

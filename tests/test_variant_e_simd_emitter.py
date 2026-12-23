@@ -16,7 +16,13 @@ from rattle_spark.optimize import optimize
 from rattle_spark.simd_lowering import can_lower_project, uses_simd
 from rattle_spark.types import DataType, Field, OverflowMode
 from rattle_spark.variants import SIMD_VARIANT
-from tests.kernels import col, lit, nested_case_arith
+from tests.kernels import (
+    col,
+    ext04_live_condition_overflow,
+    g1_case_gt100,
+    lit,
+    nested_case_arith,
+)
 from tests.test_variant_e_case_proofs import nested_bool_case, nested_int_case, triple_when_case
 
 RATTLE = bool(
@@ -169,6 +175,116 @@ def ansi_add_neg_lit(dtype: DataType = DataType.INT32) -> Project:
     )
 
 
+def ansi_sub_pos_lit(dtype: DataType = DataType.INT32) -> Project:
+    """ANSI `a - 5`; `eN_val` for the literal is an `abbrev` `pos 5`."""
+    a = col("a", 0, dtype)
+    expr = Arith(
+        dtype=dtype,
+        nullable=True,
+        op="sub",
+        left=a,
+        right=lit(5, dtype),
+        overflow=OverflowMode.ANSI,
+    )
+    return Project(
+        (Field("a", dtype, True),),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def ansi_gated_literal_arith(op: str, lit_value: int) -> Project:
+    """Nested CASE whose inner THEN ends in `chain {op} lit`, so `nfi`/`yes` fire."""
+    a, b = col("a", 0), col("b", 1)
+    inner = Arith(
+        dtype=DataType.INT32,
+        nullable=True,
+        op="add",
+        left=a,
+        right=b,
+        overflow=OverflowMode.ANSI,
+    )
+    for _ in range(8):
+        inner = Arith(
+            dtype=DataType.INT32,
+            nullable=True,
+            op="add",
+            left=inner,
+            right=b,
+            overflow=OverflowMode.ANSI,
+        )
+    inner = Arith(
+        dtype=DataType.INT32,
+        nullable=True,
+        op=op,
+        left=inner,
+        right=lit(lit_value),
+        overflow=OverflowMode.ANSI,
+    )
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=(
+            (
+                _gt(a, 0),
+                CaseWhen(
+                    dtype=DataType.INT32,
+                    nullable=True,
+                    branches=((_gt(b, 0), inner),),
+                    otherwise=a,
+                ),
+            ),
+        ),
+        otherwise=a,
+    )
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def case_column_arms() -> Project:
+    """CASE whose THEN and ELSE are input columns (not SIMD lets)."""
+    a, b = col("a", 0), col("b", 1)
+    expr = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=((_gt(a, 0), a),),
+        otherwise=b,
+    )
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def nested_bool_shared_skip_col() -> Project:
+    """Two-WHEN BOOL CASE: skipped WHEN 0 uses `a`, WHEN 1's nested THEN also uses `a`."""
+    a, b = col("a", 0), col("b", 1)
+    inner = CaseWhen(
+        dtype=DataType.BOOL,
+        nullable=True,
+        branches=((_gt(a, 10), lit(True, DataType.BOOL)),),
+        otherwise=lit(False, DataType.BOOL),
+    )
+    expr = CaseWhen(
+        dtype=DataType.BOOL,
+        nullable=True,
+        branches=(
+            (_gt(a, 100), lit(True, DataType.BOOL)),
+            (_gt(b, 0), inner),
+        ),
+        otherwise=lit(False, DataType.BOOL),
+    )
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
 def kleene_or_chain(ops: int) -> Project:
     """Left-associated Kleene-OR of nullable booleans."""
     a = col("a", 0, DataType.BOOL)
@@ -263,6 +379,22 @@ class NestedIntCaseLaneFramingTests(unittest.TestCase):
         self.assertIn("tile_lane_z", body)
         self.assertIn("eval_tile8_part_0_post", specs)
 
+    def test_case_column_arm_uses_args_now_not_in_n_result(self):
+        for pre in (
+            case_column_arms(),
+            g1_case_gt100(),
+            ext04_live_condition_overflow(),
+        ):
+            with self.subTest(canonical=pre.canonical()[:80]):
+                source, _specs, proofs, _inv = _simd_bundle(pre)
+                _assert_variant_e(pre, source, proofs)
+                tile = _tile(proofs)
+                self.assertRegex(tile, r"tile_lane_z known\.args\.in_\d+\.now")
+                self.assertNotRegex(proofs, r"tile_lane_z known\.in_\d+\.result")
+        tile = _tile(_simd_bundle(case_column_arms())[2])
+        self.assertRegex(tile, r"tile_lane_z known\.args\.in_0\.now")
+        self.assertRegex(tile, r"tile_lane_z known\.args\.in_1\.now")
+
 
 class AnsiNegsucLiteralTests(unittest.TestCase):
     """Negative INT literals rewrite as `negsuc`, never `sym rv_hit` against `pos`."""
@@ -299,6 +431,48 @@ class AnsiNegsucLiteralTests(unittest.TestCase):
         self.assertNotRegex(tile, r"sym rv_hit")
         self.assertNotRegex(tile, r"sym lv_hit")
 
+    def test_ansi_sub_and_add_neg_omit_literal_rv_hit_in_fits(self):
+        gated = (
+            ansi_gated_literal_arith("sub", 5),
+            ansi_gated_literal_arith("add", -5),
+        )
+        for pre in (
+            ansi_sub_pos_lit(),
+            ansi_add_neg_lit(),
+            ansi_add_neg_lit(DataType.INT64),
+            *gated,
+        ):
+            with self.subTest(canonical=pre.canonical()[:80]):
+                tile = _tile(_simd_bundle(pre)[2])
+                self.assertNotRegex(
+                    tile,
+                    r"let nfi : fits_i(?:32|64)[\s\S]{0,800}?rw \(rv_hit\)",
+                )
+                self.assertNotRegex(
+                    tile,
+                    r"let nfi : fits_i(?:32|64)[\s\S]{0,800}?rw \(lv_hit\)",
+                )
+                self.assertNotRegex(
+                    tile,
+                    r"let yes : fits_i(?:32|64)[\s\S]{0,800}?rw \(rv_hit\)",
+                )
+                self.assertNotRegex(
+                    tile,
+                    r"let yes : fits_i(?:32|64)[\s\S]{0,800}?rw \(lv_hit\)",
+                )
+        for pre, lit_enc in (
+            (gated[0], "pos 5"),
+            (gated[1], "negsuc 4"),
+        ):
+            with self.subTest(gated=lit_enc):
+                tile = _tile(_simd_bundle(pre)[2])
+                self.assertIn("let nfi : fits_i32", tile)
+                self.assertRegex(
+                    tile,
+                    rf"let nfi : fits_i32[\s\S]{{0,800}}?rw \(sym lv_hit\) \(grind only \([^)]*lit8 \({re.escape(lit_enc)}\)",
+                )
+                self.assertNotIn("rw (rv_hit)", tile)
+
 
 class NestedCaseBranchRewriteTests(unittest.TestCase):
     """CASE branch `rw` lists only name endpoints that still occur in the goal."""
@@ -332,6 +506,22 @@ class NestedCaseBranchRewriteTests(unittest.TestCase):
         tile = _tile(_simd_bundle(triple_when_case())[2])
         self.assertRegex(tile, r"rw \([^)]*nv0_sk")
         self.assertGreaterEqual(tile.count("vtkhit"), 2)
+
+    def test_nested_case_skip_facts_stay_out_of_child_val_rw(self):
+        for pre in (nested_int_case(), nested_bool_case(), nested_bool_shared_skip_col()):
+            with self.subTest(canonical=pre.canonical()[:80]):
+                source, _specs, proofs, _inv = _simd_bundle(pre)
+                _assert_variant_e(pre, source, proofs)
+                tile = _tile(proofs)
+                self.assertRegex(tile, r"let nv0_sk :")
+                self.assertNotRegex(
+                    tile,
+                    r"rw \([^)]*\bnv\d+_sk\b[^)]*\) \(n\d+_val",
+                )
+                self.assertNotRegex(
+                    tile,
+                    r"rw \([^)]*\bnv\d+_sk\b[^)]*\) \(n\d+_valid",
+                )
 
 
 class BoolNestedCaseBitFramingTests(unittest.TestCase):
