@@ -2,7 +2,7 @@
 
 **Parent:** PR #15 head `a21cc84059056584790f240566d1cd77c9283b05`  
 **This VM date:** 2026-12-21  
-**Rattle on this VM:** not installed when this section was written. The `pending-box-rattle` labels below are historical VM placeholders; live `rattle verdict -O3` box results are in "Live box results" below.  
+**Rattle on this VM:** not installed when this section was written. The `skipped-no-rattle` labels below are historical placeholders for that skip path; live `rattle verdict -O3` results are in "Live box results" below.  
 **What was measured here:** generated source, `rustc -C opt-level=3 -C target-cpu=native -C lto=fat` LLVM proxy of that source, and `clang -O3 -march=native` C with the same null/overflow contract.
 
 Never read an unproved `.so` time as verified-executable performance. G1-B’s cached kernel table is the ctypes `.so` path (`unproved-so`). This note cites those numbers only as prior in-process ABI context.
@@ -111,10 +111,10 @@ These include `open`/`read`/`write` of RSK1/RSO1. They are **not** verified-PIE 
 
 | query | C file-I/O ms | rustc proxy A ms | rustc proxy E (`v_*` not inlined) ms | rustc proxy E (`v_*` inlined) ms | verified PIE |
 |---:|---:|---:|---:|---:|---|
-| `a + b` | 1.868 | 2.123 | 2.244 | 2.246 | pending-box-rattle |
-| `a * b + c` | 1.942 | 2.525 | 2.779 | 2.166 | pending-box-rattle |
-| CASE `a>100` | 1.713 | 1.930 | 2.347 | 2.293 | pending-box-rattle |
-| 5-col CASE | 2.437 | 2.986 | 3.296 | 3.105 | pending-box-rattle |
+| `a + b` | 1.868 | 2.123 | 2.244 | 2.246 | skipped-no-rattle |
+| `a * b + c` | 1.942 | 2.525 | 2.779 | 2.166 | skipped-no-rattle |
+| CASE `a>100` | 1.713 | 1.930 | 2.347 | 2.293 | skipped-no-rattle |
+| 5-col CASE | 2.437 | 2.986 | 3.296 | 3.105 | skipped-no-rattle |
 
 At 100 k rows, **I/O + allocation dominate**. The ~0.1–0.4 ms proxy-vs-C gap is smaller than G1-B’s in-process gap because both sides pay `read`/`write` of ~1.2–2.4 MB. That is the Phase 3 execution-boundary problem: a verdict PIE that `fork/exec`s per batch cannot beat in-process C on small batches no matter how good `eval_tile8` is.
 
@@ -157,7 +157,7 @@ PYTHONPATH=. python3 benchmarks/phase3_verified_bench.py
 # default: live verdict PIE required; refuses .so
 
 PYTHONPATH=. python3 benchmarks/phase3_verified_bench.py --skip-rattle-on-vm --out /tmp/p3
-# harness contract + C + llvm proxy only; JSON labels pending-box-rattle
+# harness contract + C + llvm proxy only; JSON labels skipped-no-rattle
 ```
 
 `--verify-mode` is an alias of `--skip-rattle-on-vm`. Default mode raises `UnprovedArtifactError` if Rattle is missing or the artifact is a `.so`.

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from rattle_spark.cache import published_path
 from rattle_spark.codec import encode_input
 from rattle_spark.codegen import generate_program
 from rattle_spark.compile import compile_project, proof_execroot
@@ -412,7 +413,7 @@ def prove_or_refuse(
         source = generate_program(project, spec_project=spec, variant=variant)
         return {
             "status": "skipped-no-rattle",
-            "label": "pending-box-rattle",
+            "label": "skipped-no-rattle",
             "proved": False,
             "source": source,
             "compile_seconds": None,
@@ -450,7 +451,7 @@ def prove_or_refuse(
         "source": compiled.source.read_text(),
         "compile_seconds": compiled.compile_seconds,
         "verify_seconds": compiled.verify_seconds,
-        "binary": str(pie.binary),
+        "binary": published_path(pie.binary),
         "sha256": pie.sha256,
         "verdict": pie.verdict_text,
         "file_type": pie.file_type,
@@ -817,7 +818,7 @@ def analyze_query(
                     "oneshot_samples_s": proxy_times,
                     "runtime_error": proxy_err,
                     "objdump_excerpt": dump[:5000],
-                    "binary": str(compiled.binary),
+                    "binary": published_path(compiled.binary),
                 }
             except Exception as exc:
                 disasm[key] = {"error": str(exc), "label": "llvm-o3-proxy", "not_a_verdict": True}

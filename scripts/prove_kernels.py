@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from rattle_spark.cache import redact_host_paths
 from rattle_spark.codec import decode_output, encode_input
 from rattle_spark.compile import compile_project, contract_bundle, run_theorem
 from rattle_spark.evaluate import eval_project
@@ -241,9 +242,15 @@ def main() -> int:
                     seconds, binary = prove_with_compile_project(name, pre)
             except Exception as exc:
                 ok_all = False
-                report["kernels"][name] = {"ok": False, "error": str(exc)[-4000:]}
+                report["kernels"][name] = {
+                    "ok": False,
+                    "error": redact_host_paths(str(exc)[-4000:]),
+                }
                 if name in DEAD_CASE_KERNELS:
-                    report["dead_case"][name] = {"ok": False, "error": str(exc)[-4000:]}
+                    report["dead_case"][name] = {
+                        "ok": False,
+                        "error": redact_host_paths(str(exc)[-4000:]),
+                    }
                 print(f"   FAIL {exc}")
                 print(str(exc)[-2000:])
                 continue
@@ -269,7 +276,10 @@ def main() -> int:
                 print(f"   kernel agrees with reference (spark_ok={ext['spark_ok']})")
             except Exception as exc:
                 ok_all = False
-                report["ext01"]["spark_rows"] = {"ok": False, "error": str(exc)[-4000:]}
+                report["ext01"]["spark_rows"] = {
+                    "ok": False,
+                    "error": redact_host_paths(str(exc)[-4000:]),
+                }
                 print(f"   FAIL {exc}")
 
             print("== EXT-01 (c) mutate live helper; pre-opt root spec stays fixed")
@@ -288,7 +298,7 @@ def main() -> int:
             report["ext01"]["mutation"] = {
                 "rejected": not ok,
                 "seconds": round(seconds, 3),
-                "log_tail": log[-4000:],
+                "log_tail": redact_host_paths(log[-4000:]),
                 "preopt_overflow_literal": "pos 2147483647" in specs,
             }
             print(
@@ -318,7 +328,7 @@ def main() -> int:
         report["f036_mutation"] = {
             "rejected": not ok,
             "seconds": round(seconds, 3),
-            "log_tail": log[-4000:],
+            "log_tail": redact_host_paths(log[-4000:]),
             "preopt_literals": "pos 1" in specs and "pos 2" in specs,
             "folded_impl": "3i32" in source,
         }

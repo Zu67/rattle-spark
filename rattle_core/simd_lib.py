@@ -1,6 +1,6 @@
 """Frozen `rattle_simd_lib` crate: pin, vendor path, and one-time verification.
 
-The crate is copied from `Zu67/rattle-columnar` at the SHA in
+The crate is copied from https://github.com/Zu67/rattle-columnar at the SHA in
 `vendor/rattle_simd_lib/PINNED_COMMIT`. Callers must not edit its `.rt` /
 `.antt` proofs. Kernel proofs import `Rattle.rattle_simd_lib.specs` and
 must not import `RattleAssembly`.

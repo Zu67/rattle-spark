@@ -128,7 +128,7 @@
       "A": {
         "variant": "A",
         "status": "skipped-no-rattle",
-        "label": "pending-box-rattle",
+        "label": "skipped-no-rattle",
         "proved": false,
         "compile_seconds": null,
         "verify_seconds": null,
@@ -139,7 +139,7 @@
       "E": {
         "variant": "E",
         "status": "skipped-no-rattle",
-        "label": "pending-box-rattle",
+        "label": "skipped-no-rattle",
         "proved": false,
         "compile_seconds": null,
         "verify_seconds": null,
@@ -293,7 +293,7 @@
       "A": {
         "variant": "A",
         "status": "skipped-no-rattle",
-        "label": "pending-box-rattle",
+        "label": "skipped-no-rattle",
         "proved": false,
         "compile_seconds": null,
         "verify_seconds": null,
@@ -304,7 +304,7 @@
       "E": {
         "variant": "E",
         "status": "skipped-no-rattle",
-        "label": "pending-box-rattle",
+        "label": "skipped-no-rattle",
         "proved": false,
         "compile_seconds": null,
         "verify_seconds": null,
@@ -469,7 +469,7 @@
       "A": {
         "variant": "A",
         "status": "skipped-no-rattle",
-        "label": "pending-box-rattle",
+        "label": "skipped-no-rattle",
         "proved": false,
         "compile_seconds": null,
         "verify_seconds": null,
@@ -480,7 +480,7 @@
       "E": {
         "variant": "E",
         "status": "skipped-no-rattle",
-        "label": "pending-box-rattle",
+        "label": "skipped-no-rattle",
         "proved": false,
         "compile_seconds": null,
         "verify_seconds": null,
@@ -649,7 +649,7 @@
       "A": {
         "variant": "A",
         "status": "skipped-no-rattle",
-        "label": "pending-box-rattle",
+        "label": "skipped-no-rattle",
         "proved": false,
         "compile_seconds": null,
         "verify_seconds": null,
@@ -660,7 +660,7 @@
       "E": {
         "variant": "E",
         "status": "skipped-no-rattle",
-        "label": "pending-box-rattle",
+        "label": "skipped-no-rattle",
         "proved": false,
         "compile_seconds": null,
         "verify_seconds": null,

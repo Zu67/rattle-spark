@@ -133,9 +133,9 @@ class HarnessModeTests(unittest.TestCase):
             mode,
         )
         self.assertFalse(info["proved"])
-        self.assertEqual(info["label"], "pending-box-rattle")
+        self.assertEqual(info["label"], "skipped-no-rattle")
+        self.assertEqual(info["status"], "skipped-no-rattle")
         self.assertIsNone(info["binary"])
-        self.assertIn("Do not" if False else "pending-box-rattle", info["label"])
         self.assertIn("No verified-executable timings", info["note"])
 
     def test_verify_mode_alias(self):
@@ -158,7 +158,7 @@ class HarnessModeTests(unittest.TestCase):
 
 
 class SkipRattleAnalyzeTests(unittest.TestCase):
-    def test_analyze_add_skip_rattle_labels_pending(self):
+    def test_analyze_add_skip_rattle_labels_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = analyze_query(
                 PHASE3_QUERIES[0],
@@ -174,7 +174,7 @@ class SkipRattleAnalyzeTests(unittest.TestCase):
         self.assertGreater(report["c_o3_native"]["fileio_median_s"], 0)
         e = report["verified_pie"]["E"]
         self.assertFalse(e["proved"])
-        self.assertEqual(e["label"], "pending-box-rattle")
+        self.assertEqual(e["label"], "skipped-no-rattle")
         self.assertTrue(report["llvm_o3_proxy"].get("skipped"))
 
     def test_query_projects_are_single_output(self):

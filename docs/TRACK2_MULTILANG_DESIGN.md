@@ -132,7 +132,7 @@ Recorded by `rattle_core.frontends.native.tool_status` and the demo:
 | Tool | Present | Executed |
 |---|---|---|
 | `python3` | yes | yes (frontends, IR eval, tests, demo) |
-| `node` | yes (`/exec-daemon/node`) | yes (plain Number CHECKED oracle, wrapping `\|0`, BigInt) |
+| `node` | yes (on `PATH`) | yes (plain Number CHECKED oracle, wrapping `\|0`, BigInt) |
 | `gcc` | yes (`/usr/bin/gcc`) | yes (checked i32 oracle) |
 | `rattle` | **no** | **not executed** |
 | `pyspark` | **no** | **not executed** |

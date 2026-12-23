@@ -23,6 +23,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from rattle_spark.cache import published_path, redact_host_paths
 from rattle_spark.codec import decode_output, encode_input
 from rattle_spark.compile import compile_project, contract_bundle, run_theorem
 from rattle_spark.evaluate import eval_project
@@ -180,7 +181,7 @@ def prove_variant(
             )
         except Exception as exc:
             elapsed = time.perf_counter() - started
-            last_error = str(exc)[-4000:]
+            last_error = redact_host_paths(str(exc)[-4000:])
             result.verdict_seconds = elapsed
             if elapsed > PROOF_BUDGET_SECONDS:
                 result.rejected = True
@@ -206,7 +207,9 @@ def prove_variant(
                     result.verdict_seconds = float(line.split("=", 1)[1])
         result.theorem_seconds = theorem_seconds
         if not compiled.proved or not compiled.binary.is_file():
-            last_error = compiled.log[-4000:] if compiled.log else compiled.verdict
+            last_error = redact_host_paths(
+                compiled.log[-4000:] if compiled.log else compiled.verdict
+            )
             continue
         kind = _elf_kind(compiled.binary)
         if "static-pie" not in kind and "static pie" not in kind.lower():
@@ -214,7 +217,7 @@ def prove_variant(
             result.reason = f"verdict binary is not static-PIE: {kind}"
             return result
         result.proved = True
-        result.binary = str(compiled.binary)
+        result.binary = published_path(compiled.binary) or ""
         result.reason = compiled.verdict
         return result
 
@@ -848,7 +851,9 @@ def search(
                 )
                 rec["variants"][winner_var.value]["mutation_rejected"] = rejected
                 rec["variants"][winner_var.value]["mutation_seconds"] = round(seconds, 3)
-                rec["variants"][winner_var.value]["mutation_log_tail"] = log[-500:]
+                rec["variants"][winner_var.value]["mutation_log_tail"] = redact_host_paths(
+                    log[-500:]
+                )
                 rec["mutation"] = {
                     "variant": winner_var.value,
                     "rejected": rejected,

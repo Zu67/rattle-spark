@@ -64,7 +64,8 @@ Spark `BooleanType` maps to `bool`.
 
 ## Null-intolerant binary ops (F-046 / EXT-05)
 
-Confirmed on live Spark 4.0.1 (`Zu67/rattle-research-hq@f2e4bcb`), whole-stage
+Confirmed on live Spark 4.0.1
+([Zu67/rattle-research](https://github.com/Zu67/rattle-research) @ `f2e4bcb`), whole-stage
 codegen on and off.
 
 Every null-intolerant binary op (`+`, `-`, `*`, `<`, `<=`, `>`, `>=`, `=`,

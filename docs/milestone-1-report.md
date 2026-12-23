@@ -3,8 +3,8 @@
 All numbers below come from runs on this VM. Spark means local Apache Spark
 4.3.0 with `spark.sql.ansi.enabled=true` unless a legacy test says otherwise.
 
-The published repository is the private Origin repo
-`https://origin.cursor.com/git/zubair-dev/rattle-spark.git`.
+The published repository is
+`https://github.com/Zu67/rattle-spark`.
 
 Track B adds a pre-extraction Catalyst-vs-IR checker, pre-optimization
 `.antt` specs, and a ~5 ms adversarial gate (2s budget). Both the checker

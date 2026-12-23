@@ -50,7 +50,7 @@ K = 8
 LANES = tuple(range(K))
 ALL_VALID = "255u8"
 
-# F-046 / EXT-05 (Spark 4.0.1, ReviewBot @ rattle-research-hq@f2e4bcb):
+# F-046 / EXT-05 (Spark 4.0.1, https://github.com/Zu67/rattle-research @ f2e4bcb):
 # right-child ANSI overflow is live iff the left child is valid.
 EXT05_GATE_RIGHT_ON_LEFT_VALID = True
 

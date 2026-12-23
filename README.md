@@ -5,6 +5,14 @@ expressions into Rattle kernels.
 
 This is research software. It is not production ready.
 
+Released under the MIT License. See `LICENSE`.
+
+## Related repositories
+
+- [rattle-research](https://github.com/Zu67/rattle-research) — Spark semantics measurements that this compiler follows
+- [rattle-columnar](https://github.com/Zu67/rattle-columnar) — source of the vendored `rattle_simd_lib` crate
+- [anthropics/rattle](https://github.com/anthropics/rattle) — pinned compiler (`3237c1496`)
+
 ## What this repository contains
 
 - `docs/ci.md` — GitHub-hosted CI vs pinned-Rattle live proofs
@@ -142,3 +150,7 @@ benches vs fused C on `/dev/shm`, seed `12345`):
 ```
 PYTHONPATH=. python3 scripts/run_superopt.py
 ```
+
+## License
+
+MIT. Copyright (c) 2026 Zubair Tahir. See `LICENSE`.

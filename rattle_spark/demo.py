@@ -40,7 +40,7 @@ from rattle_spark.boundary import (
     STATUS_OK,
     VERDICT_UNPROVED_SO,
 )
-from rattle_spark.cache import KernelCache, fingerprint
+from rattle_spark.cache import KernelCache, fingerprint, published_path
 from rattle_spark.codegen import (
     _c_ptr,
     _emit_kernel,
@@ -892,7 +892,7 @@ def parse_verdict_marker(compiled) -> dict:
         "cache_hit": compiled.cache_hit,
         "theorem_seconds": None,
         "verdict_seconds": None,
-        "marker": str(marker) if marker.is_file() else None,
+        "marker": published_path(marker) if marker.is_file() else None,
         "marker_text": marker.read_text() if marker.is_file() else "",
     }
     if marker.is_file():
@@ -1524,12 +1524,12 @@ def collect_hardware() -> dict:
         except Exception:
             info["c_compiler"] = cc
     try:
-        info["rattle_bin"] = str(rattle_bin())
-        info["rattle_root"] = str(rattle_root())
+        info["rattle_bin"] = published_path(rattle_bin())
+        info["rattle_root"] = published_path(rattle_root())
     except Exception as exc:
         info["rattle_bin"] = str(exc)
     info["libraries_ready"] = libraries_ready()
-    info["proof_execroot"] = str(proof_execroot()) if proof_execroot() else None
+    info["proof_execroot"] = published_path(proof_execroot()) if proof_execroot() else None
     info["git_head"] = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=HERE, text=True
     ).strip()

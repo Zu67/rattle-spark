@@ -46,7 +46,7 @@
     "rattle_bin": "/tmp/rattle/rattle/build/rattle",
     "rattle_root": "/tmp/rattle/rattle",
     "libraries_ready": true,
-    "proof_execroot": "/home/ubuntu/.cache/bazel/_bazel_ubuntu/80bcd9995df6cdf82a457a88b442f639/execroot/_main",
+    "proof_execroot": "~/.cache/bazel/_bazel_$USER/80bcd9995df6cdf82a457a88b442f639/execroot/_main",
     "git_head": "38d2eb0aa6e81163238c1ee44065659b1511a7be",
     "rattle_simd_lib_pin": "481730969a399ec31a7795ecdb02866b8e410abc",
     "rattle_commit_pin": "3237c1496bb7566637d2bacf51c67d8c984d4e56"
@@ -74,7 +74,7 @@
           "cache_hit": true,
           "theorem_seconds": 6.122,
           "verdict_seconds": 2.975,
-          "marker": "/agent/repos/rattle-spark/.rattle-cache/0fefc2a3ae0eca8c8861bd46990cc3b46761de886466ebd82e47c9757bb82939/kernel.verdict",
+          "marker": ".rattle-cache/0fefc2a3ae0eca8c8861bd46990cc3b46761de886466ebd82e47c9757bb82939/kernel.verdict",
           "marker_text": "rattle verdict -O3\ntheorem_seconds=6.122\nverdict_seconds=2.975\n"
         },
         "variant_a": {
@@ -85,7 +85,7 @@
           "cache_hit": true,
           "theorem_seconds": 2.446,
           "verdict_seconds": 2.611,
-          "marker": "/agent/repos/rattle-spark/.rattle-cache/0c7b8b54605b51e272b2cc643adcba5fab98d04ed6b7cdb1328706a7145760b4/kernel.verdict",
+          "marker": ".rattle-cache/0c7b8b54605b51e272b2cc643adcba5fab98d04ed6b7cdb1328706a7145760b4/kernel.verdict",
           "marker_text": "rattle verdict -O3\ntheorem_seconds=2.446\nverdict_seconds=2.611\n"
         },
         "variant_e_seconds": 9.097,
@@ -598,7 +598,7 @@
           "cache_hit": true,
           "theorem_seconds": 4.759,
           "verdict_seconds": 3.035,
-          "marker": "/agent/repos/rattle-spark/.rattle-cache/a9f3f5ae24772b8de8094ab16b3a65bdb7b1c6c6399ea87abf718c3cddb1f82d/kernel.verdict",
+          "marker": ".rattle-cache/a9f3f5ae24772b8de8094ab16b3a65bdb7b1c6c6399ea87abf718c3cddb1f82d/kernel.verdict",
           "marker_text": "rattle verdict -O3\ntheorem_seconds=4.759\nverdict_seconds=3.035\n"
         },
         "variant_a": {
@@ -609,7 +609,7 @@
           "cache_hit": true,
           "theorem_seconds": 2.512,
           "verdict_seconds": 2.762,
-          "marker": "/agent/repos/rattle-spark/.rattle-cache/7d87758b152c552e26b9b3c06bd1bf93136d61a07c8ba501724820f240c0aa34/kernel.verdict",
+          "marker": ".rattle-cache/7d87758b152c552e26b9b3c06bd1bf93136d61a07c8ba501724820f240c0aa34/kernel.verdict",
           "marker_text": "rattle verdict -O3\ntheorem_seconds=2.512\nverdict_seconds=2.762\n"
         },
         "variant_e_seconds": 7.7940000000000005,
@@ -1122,7 +1122,7 @@
           "cache_hit": true,
           "theorem_seconds": 5.336,
           "verdict_seconds": 2.976,
-          "marker": "/agent/repos/rattle-spark/.rattle-cache/276281c42e0e150cfa63395e7400b0ca4b0000927a32c06188283382a4d2bef0/kernel.verdict",
+          "marker": ".rattle-cache/276281c42e0e150cfa63395e7400b0ca4b0000927a32c06188283382a4d2bef0/kernel.verdict",
           "marker_text": "rattle verdict -O3\ntheorem_seconds=5.336\nverdict_seconds=2.976\n"
         },
         "variant_a": {
@@ -1133,7 +1133,7 @@
           "cache_hit": true,
           "theorem_seconds": 2.407,
           "verdict_seconds": 2.603,
-          "marker": "/agent/repos/rattle-spark/.rattle-cache/6bb249ad13147c69d79e6047f6451007c484ba0d09db0bc51bb7f976eb8725f0/kernel.verdict",
+          "marker": ".rattle-cache/6bb249ad13147c69d79e6047f6451007c484ba0d09db0bc51bb7f976eb8725f0/kernel.verdict",
           "marker_text": "rattle verdict -O3\ntheorem_seconds=2.407\nverdict_seconds=2.603\n"
         },
         "variant_e_seconds": 8.312000000000001,
@@ -1646,7 +1646,7 @@
           "cache_hit": true,
           "theorem_seconds": 8.707,
           "verdict_seconds": 3.173,
-          "marker": "/agent/repos/rattle-spark/.rattle-cache/a76b7010ca7f0656f4f98263f9ce2c49b567992563e87f78fd9e1e201e915583/kernel.verdict",
+          "marker": ".rattle-cache/a76b7010ca7f0656f4f98263f9ce2c49b567992563e87f78fd9e1e201e915583/kernel.verdict",
           "marker_text": "rattle verdict -O3\ntheorem_seconds=8.707\nverdict_seconds=3.173\n"
         },
         "variant_a": {
@@ -1657,7 +1657,7 @@
           "cache_hit": true,
           "theorem_seconds": 2.841,
           "verdict_seconds": 2.68,
-          "marker": "/agent/repos/rattle-spark/.rattle-cache/ae6c4635ac038aec611837244bd4cf9edd0707a0a21e19af93e0d9b5ab8446f3/kernel.verdict",
+          "marker": ".rattle-cache/ae6c4635ac038aec611837244bd4cf9edd0707a0a21e19af93e0d9b5ab8446f3/kernel.verdict",
           "marker_text": "rattle verdict -O3\ntheorem_seconds=2.841\nverdict_seconds=2.680\n"
         },
         "variant_e_seconds": 11.88,
@@ -2175,7 +2175,7 @@
           "cache_hit": true,
           "theorem_seconds": 2.703,
           "verdict_seconds": 2.736,
-          "marker": "/agent/repos/rattle-spark/.rattle-cache/78c4a137f9c4256e9425947ba646ee8cf0996f8dda65dde73c7715d633a6e646/kernel.verdict",
+          "marker": ".rattle-cache/78c4a137f9c4256e9425947ba646ee8cf0996f8dda65dde73c7715d633a6e646/kernel.verdict",
           "marker_text": "rattle verdict -O3\ntheorem_seconds=2.703\nverdict_seconds=2.736\n"
         },
         "variant_e_seconds": 0.0,

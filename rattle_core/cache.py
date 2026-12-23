@@ -5,13 +5,63 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Host prefixes that should never land in published reports or committed JSON.
+_HOST_PREFIXES = (
+    "/agent/repos/rattle-spark/",
+    "/agent/repos/rattle-spark",
+    "/workspace/",
+    "/workspace",
+)
+_HOME_RE = re.compile(r"/home/[^/\s]+")
+_BAZEL_USER_RE = re.compile(r"_bazel_[A-Za-z0-9._-]+")
 
 
 def default_cache_dir() -> Path:
     root = os.environ.get("RATTLE_SPARK_CACHE", ".rattle-cache")
     return Path(root).expanduser().resolve()
+
+
+def published_path(path: Path | str | None, *, root: Path | None = None) -> str | None:
+    """Return a repo-relative or home-redacted path suitable for reports."""
+    if path is None:
+        return None
+    resolved = Path(path).expanduser()
+    try:
+        resolved = resolved.resolve()
+    except OSError:
+        pass
+    base = (root or REPO_ROOT).resolve()
+    try:
+        return str(resolved.relative_to(base))
+    except ValueError:
+        pass
+    try:
+        rel = "~/" + str(resolved.relative_to(Path.home().resolve()))
+        return _BAZEL_USER_RE.sub("_bazel_$USER", rel)
+    except ValueError:
+        return redact_host_paths(str(resolved), root=base)
+
+
+def redact_host_paths(text: str, *, root: Path | None = None) -> str:
+    """Strip machine-local prefixes from compiler logs and report strings."""
+    if not text:
+        return text
+    base = str((root or REPO_ROOT).resolve())
+    if not base.endswith("/"):
+        text = text.replace(base + "/", "").replace(base, ".")
+    else:
+        text = text.replace(base, "")
+    for prefix in _HOST_PREFIXES:
+        text = text.replace(prefix, "" if prefix.endswith("/") else ".")
+    text = _HOME_RE.sub("~", text)
+    text = _BAZEL_USER_RE.sub("_bazel_$USER", text)
+    return text
 
 
 def fingerprint(parts: dict) -> str:
