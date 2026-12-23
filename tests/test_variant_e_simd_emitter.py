@@ -471,7 +471,7 @@ class KleeneOrDecomposedBitsTests(unittest.TestCase):
             self.assertRegex(
                 proofs,
                 r"rw \(known\.s\d+_ret_ovf\.is, test_bit-bit_or _ _ k, "
-                r"zero-test_bit k\) \(grind_qf only \(\)\)",
+                r"zero-test_bit k\) \(grind_qf only \(hk\)\)",
             )
             self.assertNotRegex(
                 proofs,
