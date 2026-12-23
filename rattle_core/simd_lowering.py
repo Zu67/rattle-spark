@@ -4269,11 +4269,7 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
     sel_rws = _csv(*reversed(sel_hyps))
     sel_unfold = "          unfold v_select_post in\n" if sel_hyps else ""
     all_ones = _has_out_select(step, calls)
-    ones_rw = (
-        "ht255, test_bit-two-pow-sub-one 8 k"
-        if all_ones
-        else ""
-    )
+    ones_rw = "ht255" if all_ones else ""
     cv_lets = ", ".join(
         f"known.{name}.is"
         for name in step.lets

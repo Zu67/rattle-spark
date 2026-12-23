@@ -402,9 +402,9 @@ class EmitterHygieneTests(unittest.TestCase):
         self.assertIn("let ht255 : test_bit 255 k ≡ true =", helper)
         self.assertRegex(
             helper,
-            r"rw \(h\d+ k hk.*ht255, test_bit-two-pow-sub-one 8 k, "
-            r"sym \(tile_lane_z known\.",
+            r"rw \(h\d+ k hk.*ht255, sym \(tile_lane_z known\.",
         )
+        self.assertNotRegex(helper, r"ht255, test_bit-two-pow-sub-one 8 k")
 
     def test_bool_helper_val_matches_returned_bits_step(self):
         pre = deep_compound_20()
