@@ -3940,7 +3940,10 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             if _node_leaf(then_idx) or then_idx is None
             else f"          let {nthen} : ¬ {then_over} = λ th. nover ({intro}) in\n"
         )
-        rw_list = _csv(chain, tk, *skip_names)
+        # Prior `{ident}_b{j}_taken ≡ false` before this WHEN's vtkhit, so
+        # `eN_null` / `eN_b0_taken` still occur. After vtkhit they reduce
+        # away and `nv{j}_sk` only matches the `false` endpoint.
+        rw_list = _csv(chain, *skip_names, tk)
         return (
             f"elim (bool_dec (test_bit known.{takes[index]}.result k)) [\n"
             f"        inl {t_fact} ↦\n"
@@ -4229,6 +4232,9 @@ def generate_tile8_proof(
         # `¬ e0_over`. Convert with `e0_b0_of_over` and keep `n_b0` for
         # `n0_val` / `n0_valid`, which still expect `¬ e0_b0_over`.
         if isinstance(expr, CaseWhen):
+            # `n0_*` are stated on `e0_b0_*`. The postcondition wants
+            # `e0_over` / `e0_null` / `e0_val`. Convert with the CASE
+            # bridges: `e0_b0_of_over`, `e0_null_b0`, `e0_val_b0`.
             nover_lets = (
                 f"        let n_b0 : ¬ (e0_b0_over {args}) =\n"
                 f"          elim lmiss.1 [\n"
@@ -4237,9 +4243,19 @@ def generate_tile8_proof(
                 f"          ] in\n"
                 f"        let nover : ¬ (e0_over {args}) =\n"
                 f"          λ h. n_b0 (e0_b0_of_over {args} h) in\n"
-                f"        let hv = n0_valid n_b0 in\n"
+                f"        let hv_b0 = n0_valid n_b0 in\n"
+                f"        let hv : test_bit {valid_t} k ≡ cond (e0_null {args}) false true =\n"
+                f"          rw (e0_null_b0 {args}) hv_b0 in\n"
             )
-            val_app = "n0_val n_b0 hvt"
+            hvt_lets = (
+                f"            let veq = n0_val n_b0 hvt in\n"
+                f"            let notnull : e0_b0_null {args} ≡ false =\n"
+                f"              grind_qf only (hvt, hv_b0) in\n"
+                f"            let val_eq : e0_val {args} ≡ e0_b0_val {args} =\n"
+                f"              rw (e0_val_b0 {args}, notnull) refl in\n"
+                f"            let masked : tile_bit known.{bits_mask}.result k ≡ (e0_val {args}) =\n"
+                f"              rw (known.{bits_mask}.is, test_bit-bit_and _ _ k, val_eq) (grind_qf only (veq, hvt)) in\n"
+            )
         else:
             nover_lets = (
                 f"        let nover : ¬ (e0_over {args}) =\n"
@@ -4249,7 +4265,11 @@ def generate_tile8_proof(
                 f"          ] in\n"
                 f"        let hv = n0_valid nover in\n"
             )
-            val_app = "n0_val nover hvt"
+            hvt_lets = (
+                f"            let veq = n0_val nover hvt in\n"
+                f"            let masked : tile_bit known.{bits_mask}.result k ≡ (e0_val {args}) =\n"
+                f"              rw (known.{bits_mask}.is, test_bit-bit_and _ _ k) (grind_qf only (veq, hvt)) in\n"
+            )
         bool_miss = (
             f"elim n0_ovf [\n"
             f"        inl lhit ↦ absurd (grind_qf only (lhit.0, miss))\n"
@@ -4257,9 +4277,7 @@ def generate_tile8_proof(
             f"{nover_lets}"
             f"        elim (bool_dec (test_bit {valid_t} k)) [\n"
             f"          inl hvt ↦\n"
-            f"            let veq = {val_app} in\n"
-            f"            let masked : tile_bit known.{bits_mask}.result k ≡ (e0_val {args}) =\n"
-            f"              rw (known.{bits_mask}.is, test_bit-bit_and _ _ k) (grind_qf only (veq, hvt)) in\n"
+            f"{hvt_lets}"
             f"            (miss, nover, hv, masked)\n"
             f"        | inr hvf ↦\n"
             f"            let hn : (e0_null {args}) ≡ true =\n"

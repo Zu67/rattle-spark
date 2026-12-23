@@ -321,12 +321,22 @@ class BoolNestedRwTests(unittest.TestCase):
         )
         self.assertNotRegex(tile, r"rw \(sym hbits")
         self.assertNotRegex(tile, r"rw \(sym ebits")
-        # CASE `n0_ovf` is `e0_b0_over`; the BOOL miss closer converts to
-        # `¬ e0_over` and keeps `n_b0` for `n0_val` / `n0_valid`.
+        # CASE `n0_*` are `e0_b0_*`; the BOOL miss closer converts to
+        # `e0_over` / `e0_null` / `e0_val` with the CASE bridges.
         self.assertRegex(tile, r"let n_b0 : ¬ \(e0_b0_over ")
         self.assertRegex(tile, r"n_b0 \(e0_b0_of_over ")
         self.assertIn("n0_valid n_b0", tile)
         self.assertIn("n0_val n_b0", tile)
+        self.assertRegex(
+            tile,
+            r"let hv : test_bit known\.\w+\.result k ≡ cond \(e0_null ",
+        )
+        self.assertRegex(tile, r"rw \(e0_null_b0 ")
+        self.assertRegex(
+            tile,
+            r"let val_eq : e0_val .* ≡ e0_b0_val ",
+        )
+        self.assertRegex(tile, r"rw \(e0_val_b0 ")
 
     def test_nested_int_case_rw_has_no_leading_comma(self):
         tile = _tile(_simd_bundle(nested_int_case())[2])
@@ -400,8 +410,13 @@ class HypothesisScopeTests(unittest.TestCase):
         self.assertIn("zero_lane k hk", tile)
         self.assertNotIn("grind_qf only (hvalid, zero_lane)", tile)
         # Prior WHEN spec-taken false before this WHEN's vtkhit, while the
-        # `{ident}_b{j}_taken` name still occurs.
+        # `{ident}_b{j}_taken` name still occurs — val AND valid closers.
         self.assertRegex(tile, r"rw \([^)]*nv0_sk[^)]*vtkhit1")
+        self.assertRegex(
+            tile,
+            r"rw \(hcv\d+_\d+(?:, hcv\d+_\d+)*, nv0_sk, vtkhit1\)",
+        )
+        self.assertNotRegex(tile, r"rw \([^)]*vtkhit1, nv0_sk\)")
         # Nested-child closer spells the child's crate; leaf `lit8` uses `_`
         # after `sym rv_hit` once that crate is the literal list.
         self.assertRegex(
