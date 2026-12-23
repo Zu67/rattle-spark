@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rattle_core.simd_lowering import _csv
+from rattle_core.simd_lowering import _cond_fact_rw, _csv
 from rattle_spark.compile import contract_bundle, run_theorem
 from rattle_spark.ir import (
     And,
@@ -184,6 +184,14 @@ class CsvHelperTests(unittest.TestCase):
         self.assertEqual(_csv(*reversed([])), "")
         self.assertEqual(_csv("h1 k hk, ", "bit_at_eq _ k"), "h1 k hk, bit_at_eq _ k")
 
+    def test_cond_fact_rw_uses_wildcard_lemma_apps(self):
+        self.assertEqual(_cond_fact_rw("z", False, "nv0_sk"), "cond_false_z _ _ _ nv0_sk")
+        self.assertEqual(_cond_fact_rw("b", True, "vtkhit1"), "cond_true_b _ _ _ vtkhit1")
+        self.assertEqual(
+            _csv(_cond_fact_rw("b", False, "nv0_sk"), _cond_fact_rw("b", True, "vtkhit1")),
+            "cond_false_b _ _ _ nv0_sk, cond_true_b _ _ _ vtkhit1",
+        )
+
     def test_antt_int_encodes_sign(self):
         self.assertEqual(antt_int(5), "pos 5")
         self.assertEqual(antt_int(-5), "negsuc 4")
@@ -317,7 +325,7 @@ class BoolNestedRwTests(unittest.TestCase):
         self.assertRegex(tile, r"let hbits\d+_\d+ : tile_bit known\.\w+_bits\.result k ≡")
         self.assertRegex(
             tile,
-            r"rw \(hbits\d+_\d+(?:, hbits\d+_\d+)*, vtkhit\d+\)",
+            r"rw \(hbits\d+_\d+(?:, hbits\d+_\d+)*, cond_true_b _ _ _ vtkhit\d+\)",
         )
         self.assertNotRegex(
             tile,
@@ -412,18 +420,20 @@ class HypothesisScopeTests(unittest.TestCase):
         )
         self.assertIn("zero_lane k hk", tile)
         self.assertNotIn("grind_qf only (hvalid, zero_lane)", tile)
-        # Prior WHEN spec-taken false is a local `nv0_sk` let. `lit8`
-        # closers may `rw` it; child `n*_val` / `n*_valid` must not, or
-        # `not (tile_bit in_j_valid k)` rewrites inside opaque child specs.
+        # Prior WHEN spec-taken false is a local `nv0_sk` let. Child
+        # `n*_val` / `n*_valid` rewrite it through `cond_false_*` so the
+        # outer `cond` reduces without rewriting `not (tile_bit …)` inside
+        # opaque child spec arguments. Valid closers are Bool `cond`.
         self.assertRegex(tile, r"let nv0_sk :")
-        self.assertRegex(tile, r"rw \([^)]*nv0_sk[^)]*vtkhit1")
+        self.assertRegex(
+            tile,
+            r"rw \(hcv\d+_\d+(?:, hcv\d+_\d+)*, cond_false_b _ _ _ nv0_sk, cond_true_b _ _ _ vtkhit1\)",
+        )
+        self.assertRegex(tile, r"cond_false_z _ _ _ nv0_sk")
+        self.assertRegex(tile, r"cond_true_z _ _ _ vtkhit1")
         self.assertNotRegex(
             tile,
             r"rw \(hcv\d+_\d+(?:, hcv\d+_\d+)*, nv0_sk, vtkhit1\)",
-        )
-        self.assertNotRegex(
-            tile,
-            r"rw \([^)]*\bnv\d+_sk\b[^)]*\) \(n\d+_(?:val|valid)",
         )
         self.assertNotRegex(tile, r"rw \([^)]*vtkhit1, nv0_sk\)")
         # Nested-child closer spells the child's crate; leaf `lit8` rewrites

@@ -1613,20 +1613,27 @@ def _rw_apps(rewrites: list[str], inner: str) -> str:
     return term
 
 
-def _skip_rws_for_apply(apply: str, skip_names: list[str]) -> list[str]:
-    """Keep `nv*_sk` out of `rw` lists that apply a child `n*_` lemma.
+def _case_cond_kind(step: NodeStep, *, valid: bool) -> str:
+    """Return type of the `cond` this CASE closer reduces: `z` or `b`."""
+    if valid or step.tile.is_bool:
+        return "b"
+    return "z"
 
-    `nv*_sk` is `{case}_b{j}_taken ≡ false`, which unfolds to
-    `not (tile_bit in_j_valid k) ≡ true/false`. Rewriting the outer goal
-    with that equation also rewrites the same `not (tile_bit …)` inside
-    opaque child `eK_val` / `eK_null` arguments, so the child's `n*_val`
-    no longer matches. Keep `nv*_sk` for the overflow intro coproduct;
-    only put it in `rw` when the closer is `lit8` / grind, not `n*_val`.
+
+def _cond_fact_rw(kind: str, want_true: bool, fact: str) -> str:
+    """Reduce `cond b t e` from `fact : b ≡ true/false` without rewriting `b`.
+
+    Bare `rw (nv*_sk)` / `rw (vtkhit*)` also rewrites `b` inside opaque
+    child `eK_val` / `eK_null` arguments (`not (tile_bit in_j_valid k)`).
+    `cond_false_*` / `cond_true_*` only match the outer `cond`.
+    Wildcards follow `bit_at_eq _ k`.
     """
-    head = apply.lstrip()
-    if re.match(r"n\d+_(val|valid)\b", head):
-        return []
-    return list(skip_names)
+    lemma = "cond_true" if want_true else "cond_false"
+    return f"{lemma}_{kind} _ _ _ {fact}"
+
+
+def _cond_skip_rws(kind: str, skip_names: list[str]) -> list[str]:
+    return [_cond_fact_rw(kind, False, name) for name in skip_names]
 
 
 def _case_over_names(step: NodeStep) -> list[str]:
@@ -4439,12 +4446,13 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             # `bit_at_eq` rewrites `bit_at` from `v_select_post`. BOOL CASE
             # has no select; the goal is already `tile_bit` / `test_bit`.
             bit_bridge = "bit_at_eq _ k" if use_sel else ""
+            cond_kind = _case_cond_kind(step, valid=False)
             rw_list = _csv(
                 bits_rw,
                 sel_rws,
                 bit_bridge,
                 else_true if use_sel else "",
-                *_skip_rws_for_apply(apply, skip_names),
+                *_cond_skip_rws(cond_kind, skip_names),
                 ones_rw,
                 else_lane,
                 bridge_rw,
@@ -4522,19 +4530,19 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         # `_bits` lets already orient outer ≡ inner; `sym` inverts that.
         bits_rw = _csv(*reversed(bits_eq))
         use_sel = bool(sel_hyps)
-        # Prior `{ident}_b{j}_taken ≡ false` is proved as `nv{j}_sk` and
-        # used in the overflow intro coproduct. Do not `rw` it into a
-        # child `n*_val`: that rewrites `not (tile_bit in_j_valid k)`
-        # inside opaque `eK_val` / `eK_null` arguments.
+        # Reduce outer `cond (taken) then else` via `cond_false_*` /
+        # `cond_true_*` so `nv*_sk` / `vtkhit*` do not rewrite `b` inside
+        # opaque child `eK_val` arguments.
         then_lane = _child_lane_rw(then_idx)
         bit_bridge = "bit_at_eq _ k" if use_sel else ""
+        cond_kind = _case_cond_kind(step, valid=False)
         rw_list = _csv(
             bits_rw,
             sel_rws,
             bit_bridge,
             t_fact if use_sel else "",
-            *_skip_rws_for_apply(then_app, skip_names),
-            tk,
+            *_cond_skip_rws(cond_kind, skip_names),
+            _cond_fact_rw(cond_kind, True, tk),
             off_hyps if use_sel else "",
             then_bridge_rw,
             ones_rw,
@@ -4758,7 +4766,10 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
                 else_true,
             )
             cv_rw = cv_eq or "bit_at_eq _ k"
-            rw_list = _csv(cv_rw, *_skip_rws_for_apply(child, skip_names))
+            rw_list = _csv(
+                cv_rw,
+                *_cond_skip_rws(_case_cond_kind(step, valid=True), skip_names),
+            )
             return (
                 f"{skip_block}{nelse}{hv_block}"
                 f"          rw ({rw_list}) ({child})"
@@ -4806,11 +4817,15 @@ def _case_valid_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             if _node_leaf(then_idx) or then_idx is None
             else f"          let {nthen} : ¬ {then_over} = λ th. nover ({intro}) in\n"
         )
-        # Prior `{ident}_b{j}_taken ≡ false` before this WHEN's vtkhit, so
-        # `eN_null` / `eN_b0_taken` still occur. After vtkhit they reduce
-        # away and `nv{j}_sk` only matches the `false` endpoint — including
-        # inside opaque child spec arguments. Keep skip facts out of that rw.
-        rw_list = _csv(chain, *_skip_rws_for_apply(child, skip_names), tk)
+        # Reduce `cond (eN_b0_taken) (eN_b0_null) (eN_else_null)` with
+        # `cond_false_b` / `cond_true_b` so skip/taken facts do not rewrite
+        # `not (tile_bit …)` inside opaque child `eK_null` arguments.
+        cond_kind = _case_cond_kind(step, valid=True)
+        rw_list = _csv(
+            chain,
+            *_cond_skip_rws(cond_kind, skip_names),
+            _cond_fact_rw(cond_kind, True, tk),
+        )
         return (
             f"elim (bool_dec (test_bit known.{takes[index]}.result k)) [\n"
             f"        inl {t_fact} ↦\n"
@@ -5426,6 +5441,22 @@ tile_lane_z xs k = refl
 tile_bit_eq : (m k : ℕ) → tile_bit m k ≡ test_bit m k
 unfolding tile_bit
 tile_bit_eq m k = refl
+
+cond_false_z : (b : Bool) (t e : ℤ) → b ≡ false → cond b t e ≡ e
+unfolding cond
+cond_false_z b t e h = rw (h) refl
+
+cond_false_b : (b : Bool) (t e : Bool) → b ≡ false → cond b t e ≡ e
+unfolding cond
+cond_false_b b t e h = rw (h) refl
+
+cond_true_z : (b : Bool) (t e : ℤ) → b ≡ true → cond b t e ≡ t
+unfolding cond
+cond_true_z b t e h = rw (h) refl
+
+cond_true_b : (b : Bool) (t e : Bool) → b ≡ true → cond b t e ≡ t
+unfolding cond
+cond_true_b b t e h = rw (h) refl
 
 taken_clears : (x k : ℕ) → k < 8 → test_bit x k ≡ true → test_bit (255 - x) k ≡ false
 taken_clears x k hk hx =

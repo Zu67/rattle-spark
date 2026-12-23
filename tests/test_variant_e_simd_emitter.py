@@ -507,20 +507,32 @@ class NestedCaseBranchRewriteTests(unittest.TestCase):
         self.assertRegex(tile, r"rw \([^)]*nv0_sk")
         self.assertGreaterEqual(tile.count("vtkhit"), 2)
 
-    def test_nested_case_skip_facts_stay_out_of_child_val_rw(self):
-        for pre in (nested_int_case(), nested_bool_case(), nested_bool_shared_skip_col()):
+    def test_nested_case_skip_facts_use_cond_false_not_bare_rw(self):
+        for pre, val_kind in (
+            (nested_int_case(), "z"),
+            (nested_bool_case(), "b"),
+            (nested_bool_shared_skip_col(), "b"),
+        ):
             with self.subTest(canonical=pre.canonical()[:80]):
                 source, _specs, proofs, _inv = _simd_bundle(pre)
                 _assert_variant_e(pre, source, proofs)
                 tile = _tile(proofs)
+                self.assertRegex(proofs, r"cond_false_z : \(b : Bool\) \(t e : ℤ\)")
+                self.assertRegex(proofs, r"cond_false_b : \(b : Bool\) \(t e : Bool\)")
+                self.assertRegex(proofs, r"cond_true_z : \(b : Bool\) \(t e : ℤ\)")
+                self.assertRegex(proofs, r"cond_true_b : \(b : Bool\) \(t e : Bool\)")
                 self.assertRegex(tile, r"let nv0_sk :")
+                self.assertRegex(tile, rf"cond_false_{val_kind} _ _ _ nv0_sk")
+                self.assertRegex(tile, r"cond_false_b _ _ _ nv0_sk")
+                self.assertRegex(tile, rf"cond_true_{val_kind} _ _ _ vtkhit")
+                self.assertRegex(tile, r"cond_true_b _ _ _ vtkhit")
                 self.assertNotRegex(
                     tile,
-                    r"rw \([^)]*\bnv\d+_sk\b[^)]*\) \(n\d+_val",
+                    r"rw \((?:[^()]|\([^()]*\))*(?<!_ )nv\d+_sk\b",
                 )
                 self.assertNotRegex(
                     tile,
-                    r"rw \([^)]*\bnv\d+_sk\b[^)]*\) \(n\d+_valid",
+                    r"rw \((?:[^()]|\([^()]*\))*(?<!_ )vtkhit\d+\b",
                 )
 
 
