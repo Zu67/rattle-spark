@@ -1448,6 +1448,40 @@ class RealisticWorkloadTests(unittest.TestCase):
         )
         self.assertGreaterEqual(decomp.helper_count, 1)
 
+    def test_eval_row_unfolds_dropped_root_sibling(self):
+        """Root rewrite ``e0 = e1 + e40 → e1`` must still unfold dropped e40_*.
+
+        ``fee_cap_floor`` add-zero / same-branch-IF drops ``IF(cap > floor, 0, 0)``
+        from the impl root while it remains a sibling of spec node 0. grind
+        needs those spec names on ``eval_row-returns``'s unfolding line.
+        """
+        proj = compile_python_workload(FEE_CAP_FLOOR).project
+        decomp = decompose(proj, name="fee_cap_floor", language="python")
+        impl, spec = decomp.plan, decomp.spec_plan
+        self.assertIsNotNone(impl)
+        self.assertIsNotNone(spec)
+        self.assertNotEqual(impl.spec_ident_of(0), 0)
+        names = unfolding_names(impl, 0, spec_plan=spec)
+        inlined_spec = {
+            impl.spec_ident_of(index)
+            for index in impl.inlined_indices(0)
+            if impl.spec_ident_of(index) is not None
+        }
+        dropped = [
+            child
+            for child in spec.nodes[0].children
+            if child.index not in inlined_spec
+        ]
+        self.assertTrue(dropped, "expected a dropped sibling of spec root 0")
+        for child in dropped:
+            ident = spec.ident(child.index)
+            for suffix in ("_null", "_val", "_over"):
+                self.assertIn(f"{ident}{suffix}", names, names)
+            if isinstance(child.expr, CaseWhen):
+                self.assertIn(f"{ident}_else_over", names, names)
+                self.assertIn(f"{ident}_b0_over", names, names)
+        self.assertLessEqual(len(names), 70)
+
     def test_identity_rewrite_binds_helper_to_outer_spec(self):
         """add-zero's outer spec node (eN = child + 0) must be the helper root.
 
@@ -1513,7 +1547,9 @@ class RealisticWorkloadTests(unittest.TestCase):
                 for root in (0, *impl.helper_indices):
                     names = unfolding_names(impl, root, spec_plan=spec)
                     ceiling = (
-                        65
+                        70
+                        if workload is FEE_CAP_FLOOR
+                        else 65
                         if workload
                         in (
                             FEE_SCHEDULE,
@@ -1523,7 +1559,6 @@ class RealisticWorkloadTests(unittest.TestCase):
                             NULLIF_SENTINEL,
                             NET_MARGIN_GUARD,
                             CLAMP_RISK_SCORE,
-                            FEE_CAP_FLOOR,
                         )
                         else MAX_UNFOLD_NAMES
                     )

@@ -289,14 +289,21 @@ def duplicated_callee_spec_ids(
 
 def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | None = None) -> list[str]:
     names: list[str] = []
+    mapped_spec: set[int] = set()
+    inlined_spec: list[int] = []
     if root_index == 0:
         names.append("agrees")
         if spec_plan is not None:
             names.extend(spec_names_for(spec_plan.nodes[0].expr, spec_plan.ident(0)))
+            # Root-level rewrites (``e0 = e1 + e40 → e1`` via add-zero, CASE
+            # same-branch, …) bind impl node 0 to an inner spec_id. Spec node
+            # 0's names are opened above; it must also be a walk start so
+            # dropped siblings (``e40`` of ``IF(cap > floor, 0, 0)``) unfold
+            # into ``eval_row-returns``. Stop at ``walk_stop`` still applies.
+            mapped_spec.add(0)
+            inlined_spec.append(0)
     else:
         names.append(f"{plan.ident(root_index)}_agrees")
-    mapped_spec: set[int] = set()
-    inlined_spec: list[int] = []
     for index in plan.inlined_indices(root_index):
         spec_id = plan.spec_ident_of(index)
         if spec_id is None and plan.spec_index:
@@ -307,6 +314,15 @@ def unfolding_names(plan: HelperPlan, root_index: int, spec_plan: HelperPlan | N
             names.extend(spec_names_for(spec_plan.nodes[spec_id].expr, spec_plan.ident(spec_id)))
         else:
             names.extend(spec_names_for(plan.nodes[index].expr, plan.ident(index)))
+    # Non-root helpers: the helper's own spec root is normally in
+    # ``inlined_indices(root_index)``. If a rewrite rebound it away, still
+    # walk that spec node so dropped siblings of the helper root unfold.
+    if root_index != 0 and spec_plan is not None:
+        own = plan.spec_ident_of(root_index)
+        if own is not None and own not in mapped_spec:
+            mapped_spec.add(own)
+            inlined_spec.append(own)
+            names.extend(spec_names_for(spec_plan.nodes[own].expr, spec_plan.ident(own)))
     # Spec descendants dropped by a semantics-preserving rewrite (F-036
     # constant folding) still have to be opened so grind can see `1+2`.
     # Stop only at helpers this function calls (F-038), except when the
