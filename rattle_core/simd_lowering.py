@@ -357,10 +357,12 @@ def generate_eval_tile8(
     """
     expr = project.outputs[0][1]
     spec_expr = (spec_project or project).outputs[0][1]
-    impl_plan, _spec_plan = aligned_plans(expr, spec_expr)
+    impl_plan, spec_plan = aligned_plans(expr, spec_expr)
     ident_of = {node.index: impl_plan.ident(node.index) for node in impl_plan.nodes}
     cfg = resolve_decomposition(decomp)
-    simd_plan = plan_simd_decomposition(expr, cfg, ident_of=ident_of)
+    simd_plan = filter_simd_spec_reuse(
+        plan_simd_decomposition(expr, cfg, ident_of=ident_of), spec_plan
+    )
     generate_eval_tile8.last_simd_plan = simd_plan  # type: ignore[attr-defined]
     generate_eval_tile8.last_decomp = cfg  # type: ignore[attr-defined]
     if not simd_plan.monolithic:
@@ -832,10 +834,104 @@ def generate_tile8_part_spec(
 """
 
 
+_SPEC_IDENT = re.compile(r"^(e\d+)_")
+_RUST_INT_SUFFIX = re.compile(r"^(\d+)(?:u8|i32|i64|u32|u64)$")
+
+
 def _ident_index(ident: str) -> int | None:
     if ident.startswith("e") and ident[1:].isdigit():
         return int(ident[1:])
     return None
+
+
+def _spec_canonical(spec_plan: HelperPlan | None, ident: str) -> str | None:
+    if spec_plan is None:
+        return None
+    idx = _ident_index(ident)
+    if idx is None or idx >= len(spec_plan.nodes):
+        return None
+    return spec_plan.nodes[idx].expr.canonical()
+
+
+def _same_spec_canonical(
+    spec_plan: HelperPlan | None, site_ident: str, repr_ident: str
+) -> bool:
+    """True when a DAG-bridge `h = h` is definitionally justified."""
+    if spec_plan is None:
+        return True
+    left = _spec_canonical(spec_plan, site_ident)
+    right = _spec_canonical(spec_plan, repr_ident)
+    if left is None or right is None:
+        return False
+    return left == right
+
+
+def filter_simd_spec_reuse(
+    simd_plan: SimdDecompPlan, spec_plan: HelperPlan | None
+) -> SimdDecompPlan:
+    """Inline SIMD helper copies whose spec cones are not the same tree."""
+    if spec_plan is None or simd_plan.monolithic:
+        return simd_plan
+    drop = {
+        chunk.index
+        for chunk in simd_plan.chunks
+        if chunk.reused
+        and not _same_spec_canonical(spec_plan, chunk.site_ident, chunk.ident)
+    }
+    if not drop:
+        return simd_plan
+    chunks = tuple(chunk for chunk in simd_plan.chunks if chunk.index not in drop)
+    return SimdDecompPlan(
+        config=simd_plan.config,
+        nodes=simd_plan.nodes,
+        helper_indices=simd_plan.helper_indices - frozenset(drop),
+        chunks=chunks,
+        reuse_of=tuple(pair for pair in simd_plan.reuse_of if pair[0] not in drop),
+        monolithic=not chunks,
+        ident_of=simd_plan.ident_of,
+    )
+
+
+def _spec_subtree_idents(spec_plan: HelperPlan, ident: str) -> set[str]:
+    """Spec idents in the transitive cone of ``ident`` (the node and descendants)."""
+    idents = {ident}
+    idx = _ident_index(ident)
+    if idx is None or idx >= len(spec_plan.nodes):
+        return idents
+    stack = [spec_plan.nodes[idx]]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if cur.index in seen:
+            continue
+        seen.add(cur.index)
+        idents.add(spec_plan.ident(cur.index))
+        stack.extend(cur.children)
+    return idents
+
+
+def _declared_for_idents(declared: set[str], idents: set[str]) -> list[str]:
+    """Declared `eN_*` names whose ident is in ``idents``, in stable order."""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def sort_key(name: str) -> tuple[int, str]:
+        match = _SPEC_IDENT.match(name)
+        number = int(match.group(1)[1:]) if match else 10**9
+        return (number, name)
+
+    for name in sorted(declared, key=sort_key):
+        match = _SPEC_IDENT.match(name)
+        if (
+            match
+            and match.group(1) in idents
+            and name not in seen
+            and "_of_" not in name
+            and not name.endswith("_agrees")
+        ):
+            seen.add(name)
+            found.append(name)
+    return found
 
 
 def _cone_spec_names(
@@ -845,12 +941,10 @@ def _cone_spec_names(
     declared: set[str] | None = None,
     spec_plan: HelperPlan | None = None,
 ) -> list[str]:
-    """Declared `eN_*` spec names in ``node``'s cone, for DAG-bridge unfolding.
-
-    Case-specific helpers (`_else_*`, `_b0_*`, …) are included only when the
-    matching spec node actually declares them. SIMD numbering can map a
-    CaseWhen onto a spec ident that is not a CASE.
-    """
+    """Declared `eN_*` spec names in ``node``'s cone, for DAG-bridge unfolding."""
+    if declared is not None and spec_plan is not None:
+        ident = simd_plan.node_ident(node.index)
+        return _declared_for_idents(declared, _spec_subtree_idents(spec_plan, ident))
     found: list[str] = []
     seen: set[str] = set()
     stack = [node]
@@ -916,17 +1010,24 @@ def generate_tile8_part_specs(
         key = (site_ident, repr_ident)
         if key in seen or site_ident == repr_ident:
             continue
+        if not _same_spec_canonical(spec_plan, site_ident, repr_ident):
+            continue
         seen.add(key)
         site_node = by_index[chunk.index]
         repr_node = by_index[chunk.repr_index]
-        unfold = " ".join(
-            _cone_spec_names(
-                repr_node, simd_plan, declared=declared, spec_plan=spec_plan
-            )
-            + _cone_spec_names(
-                site_node, simd_plan, declared=declared, spec_plan=spec_plan
-            )
+        unfold_names = _cone_spec_names(
+            repr_node, simd_plan, declared=declared, spec_plan=spec_plan
+        ) + _cone_spec_names(
+            site_node, simd_plan, declared=declared, spec_plan=spec_plan
         )
+        # Dedup while keeping spec-cone order (repr cone first).
+        ordered: list[str] = []
+        seen_names: set[str] = set()
+        for name in unfold_names:
+            if name not in seen_names:
+                seen_names.add(name)
+                ordered.append(name)
+        unfold = " ".join(ordered)
         lines.append(
             f"""pub {site_ident}_over_of_{repr_ident} : {typed} → {repr_ident}_over {names} → {site_ident}_over {names}
 unfolding {unfold}
@@ -1090,10 +1191,17 @@ def _known_lane_args(project: Project) -> str:
     return " ".join(parts)
 
 
+def _antt_nat_lit(term: str) -> str:
+    """Strip Rust integer suffixes (`255u8` → `255`) from an AnTT numeral."""
+    inner = _strip_antt_parens(term.strip())
+    match = _RUST_INT_SUFFIX.fullmatch(inner)
+    return match.group(1) if match else term.strip()
+
+
 def _is_crate_term(term: str) -> bool:
     """True when ``term`` is already a crate projection or a 0/255 literal."""
-    t = _strip_antt_parens(term.strip())
-    if t in ("0", "255", "0u8", "255u8"):
+    t = _strip_antt_parens(_antt_nat_lit(term))
+    if t in ("0", "255"):
         return True
     return t.startswith("known.")
 
@@ -1101,9 +1209,15 @@ def _is_crate_term(term: str) -> bool:
 def _as_crate_result(term: str) -> str:
     """`known.{name}.result` unless ``term`` is already a crate expression."""
     raw = term.strip()
-    if not raw or _is_crate_term(raw):
+    if not raw:
         return raw
-    return f"known.{raw}.result"
+    lit = _antt_nat_lit(raw)
+    inner = _strip_antt_parens(lit)
+    if inner in ("0", "255"):
+        return inner
+    if inner.startswith("known."):
+        return raw
+    return f"known.{inner}.result"
 
 
 def _crate_nat(
@@ -3466,9 +3580,10 @@ def _case_ovf_tactic(
 
 def _case_mask_term(name: str) -> str:
     """Crate term for a tile valid mask (`sN_live` let or input `*_valid`)."""
-    raw = name.strip()
+    raw = _antt_nat_lit(name.strip())
     if _is_crate_term(raw):
-        return raw
+        inner = _strip_antt_parens(raw)
+        return inner if inner in ("0", "255") else raw
     if raw in ("255u8", "255"):
         return "255"
     if raw in ("0u8", "0"):
@@ -4852,7 +4967,23 @@ def generate_tile8_proof(
         else "255"
     )
     if is_helper:
-        body = f"""{h_block}  λ k hk.
+        if expr.dtype is DataType.BOOL and bits_mask is not None:
+            spec_id = f"{root_ident}_b0" if isinstance(expr, CaseWhen) else root_ident
+            masked_val = (
+                f"    let n{root_idx}_val_out : "
+                f"(¬ ({spec_id}_over {args})) → "
+                f"(test_bit {valid_t} k ≡ true) → "
+                f"tile_bit known.{bits_mask}.result k ≡ ({spec_id}_val {args}) =\n"
+                f"      λ nover hvt.\n"
+                f"        let veq = n{root_idx}_val nover hvt in\n"
+                f"        rw (known.{bits_mask}.is, test_bit-bit_and _ _ k) "
+                f"(grind_qf only (veq, hvt)) in"
+            )
+            body = f"""{h_block}  λ k hk.
+{node_block}{masked_val}
+    ({root_facts[0]}, n{root_idx}_val_out, {root_facts[2]})"""
+        else:
+            body = f"""{h_block}  λ k hk.
 {node_block}    ({root_facts[0]}, {root_facts[1]}, {root_facts[2]})"""
     elif ovf_term is None:
         body = f"""{h_block}  λ k hk.

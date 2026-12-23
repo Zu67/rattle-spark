@@ -41,6 +41,7 @@ from rattle_core.planner import current_decomposition, plan_simd_decomposition
 from rattle_core.simd_lowering import (
     dag_bridge_lemma_names,
     effective_variant,
+    filter_simd_spec_reuse,
     generate_tile8_part_specs,
     generate_tile8_proof,
     generate_tile8_spec,
@@ -553,8 +554,11 @@ def generate_specs(project: Project, impl_project: Project | None = None) -> str
     lines.append("")
     lines.append(generate_tile8_spec(project))
     ident_of = {node.index: _impl_plan.ident(node.index) for node in _impl_plan.nodes}
-    simd_plan = plan_simd_decomposition(
-        impl_expr, current_decomposition(), ident_of=ident_of
+    simd_plan = filter_simd_spec_reuse(
+        plan_simd_decomposition(
+            impl_expr, current_decomposition(), ident_of=ident_of
+        ),
+        plan,
     )
     if not simd_plan.monolithic:
         declared: set[str] = set()
@@ -1162,8 +1166,11 @@ row-width bytes row =
     if uses_simd(project, variant):
         helper_goals.append("eval_tile8-returns-goal")
         ident_of = {node.index: plan.ident(node.index) for node in plan.nodes}
-        simd_plan = plan_simd_decomposition(
-            impl_expr, current_decomposition(), ident_of=ident_of
+        simd_plan = filter_simd_spec_reuse(
+            plan_simd_decomposition(
+                impl_expr, current_decomposition(), ident_of=ident_of
+            ),
+            spec_plan,
         )
         for chunk in simd_plan.unique_helpers():
             helper_goals.append(f"{chunk.fn_name}-returns-goal")

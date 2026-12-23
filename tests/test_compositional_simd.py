@@ -9,7 +9,13 @@ from pathlib import Path
 
 from rattle_core.decompositions.engine import decompose
 from rattle_core.decompositions.packages import emit_package
-from rattle_core.decompositions.workloads import CLAMPED_KPI, compile_python_workload
+from rattle_core.decompositions.workloads import (
+    CLAMPED_KPI,
+    NET_MARGIN_GUARD,
+    NULLIF_SENTINEL,
+    compile_python_workload,
+    compile_sql_workload,
+)
 from rattle_core.helpers import op_count, plan_helpers
 from rattle_core.planner import (
     DecompositionStrategy,
@@ -17,6 +23,7 @@ from rattle_core.planner import (
     plan_simd_decomposition,
     using_decomposition,
 )
+from rattle_core.simd_lowering import _declared_for_idents, _spec_subtree_idents
 from rattle_spark.compile import contract_bundle, run_theorem
 from rattle_spark.ir import And, Arith, CaseWhen, Column, Compare, Literal, Or, Project
 from rattle_spark.optimize import optimize
@@ -108,6 +115,7 @@ def _assert_well_formed(self: unittest.TestCase, source: str, proofs: str, specs
     self.assertIsNone(_AXIOM.search(proofs), proofs[:500])
     self.assertNotIn("RattleAssembly", proofs)
     self.assertIn("#[inline(always)]", source)
+    self.assertNotIn("255u8", proofs)
     if "pub eval_tile8_part_0-returns" in proofs:
         self.assertIn("zero_ovf :", proofs)
         self.assertLess(
@@ -278,18 +286,57 @@ def _dag_bridge_unfoldings(specs: str) -> list[str]:
 
 
 class EmitterHygieneTests(unittest.TestCase):
-    def test_strategy_f_unfolding_omits_undeclared_case_helpers(self):
-        proj = compile_python_workload(CLAMPED_KPI).project
-        decomp = decompose(proj, name="clamped_kpi", language="python")
-        with using_decomposition("F"):
-            package = emit_package(decomp, variant=SIMD_VARIANT)
-        specs = package.specs_text
-        declared = _declared_pub_names(specs)
-        unfoldings = _dag_bridge_unfoldings(specs)
-        self.assertTrue(unfoldings, "expected Strategy F DAG-bridge unfolding lines")
-        for line in unfoldings:
-            for name in line.split()[1:]:
-                self.assertIn(name, declared, line)
+    def test_proofs_never_emit_rust_integer_suffixes(self):
+        pre = deep_compound_20()
+        with using_decomposition("F", chunk_size=12):
+            source, specs, proofs, _inv = _simd_bundle(pre)
+        _assert_well_formed(self, source, proofs, specs)
+        self.assertNotIn("255u8", proofs)
+        diamond = _shared_add_diamond(20)
+        with using_decomposition("F", chunk_size=12):
+            src_d, specs_d, proofs_d, _inv = _simd_bundle(diamond)
+        _assert_well_formed(self, src_d, proofs_d, specs_d)
+        self.assertNotIn("255u8", proofs_d)
+
+    def test_strategy_f_unfolding_covers_declared_cone_symbols(self):
+        cases = (
+            ("clamped_kpi", compile_python_workload(CLAMPED_KPI).project, "python"),
+            ("net_margin_guard", compile_sql_workload(NET_MARGIN_GUARD).project, "sql"),
+            ("nullif_sentinel", compile_python_workload(NULLIF_SENTINEL).project, "python"),
+        )
+        lemma_re = re.compile(r"^pub (e\d+)_over_of_(e\d+) :")
+        for name, proj, language in cases:
+            with self.subTest(name=name):
+                decomp = decompose(proj, name=name, language=language)
+                with using_decomposition("F"):
+                    package = emit_package(decomp, variant=SIMD_VARIANT)
+                specs = package.specs_text
+                declared = _declared_pub_names(specs)
+                spec_plan = decomp.spec_plan
+                self.assertIsNotNone(spec_plan)
+                covered = 0
+                for index, line in enumerate(specs.splitlines()):
+                    match = lemma_re.match(line)
+                    if not match:
+                        continue
+                    site, repr_ident = match.group(1), match.group(2)
+                    nxt = specs.splitlines()[index + 1]
+                    self.assertTrue(nxt.startswith("unfolding "), nxt)
+                    unfolded = set(nxt.split()[1:])
+                    for symbol in unfolded:
+                        self.assertIn(symbol, declared, nxt)
+                    want = set(
+                        _declared_for_idents(
+                            declared,
+                            _spec_subtree_idents(spec_plan, site)
+                            | _spec_subtree_idents(spec_plan, repr_ident),
+                        )
+                    )
+                    self.assertTrue(want, (site, repr_ident))
+                    self.assertTrue(want <= unfolded, sorted(want - unfolded))
+                    covered += 1
+                if covered == 0:
+                    self.assertEqual(_dag_bridge_unfoldings(specs), [])
 
     def test_case_helper_boundary_does_not_double_wrap_known(self):
         pre = deep_compound_20()
@@ -306,6 +353,29 @@ class EmitterHygieneTests(unittest.TestCase):
         with using_decomposition("F"):
             package = emit_package(decomp, variant=SIMD_VARIANT)
         self.assertNotIn("known.(", package.proofs_text)
+
+    def test_bool_helper_val_matches_returned_bits_step(self):
+        pre = deep_compound_20()
+        with using_decomposition("F", chunk_size=12):
+            source, specs, proofs, _inv = _simd_bundle(pre)
+        _assert_well_formed(self, source, proofs, specs)
+        self.assertIn("fn eval_tile8_part_0(", source)
+        bits_lets = re.findall(r"let (s\d+_bits) = ", source)
+        self.assertTrue(bits_lets, source)
+        helper_proofs = [
+            chunk
+            for chunk in re.split(r"pub eval_tile8_part_\d+-returns", proofs)
+            if "λ k hk" in chunk
+        ]
+        bool_helpers = [chunk for chunk in helper_proofs if "_val_out" in chunk]
+        self.assertTrue(bool_helpers, proofs[-2500:])
+        for chunk in bool_helpers:
+            self.assertRegex(chunk, r"tile_bit known\.s\d+_bits\.result k")
+            self.assertRegex(chunk, r"\(n\d+_ovf, n\d+_val_out, n\d+_valid\)")
+            self.assertTrue(
+                any(f"known.{name}.result" in chunk for name in bits_lets),
+                chunk[:800],
+            )
 
 
 @unittest.skipUnless(RATTLE, "rattle theorem requires a live Rattle toolchain")
