@@ -157,6 +157,21 @@ class JNode:
     def value(self):
         return self._value
 
+    def predicate(self):
+        if len(self._children) < 1:
+            raise AttributeError("predicate")
+        return self._children[0]
+
+    def trueValue(self):
+        if len(self._children) < 2:
+            raise AttributeError("trueValue")
+        return self._children[1]
+
+    def falseValue(self):
+        if len(self._children) < 3:
+            raise AttributeError("falseValue")
+        return self._children[2]
+
     def exprId(self) -> JExprId:
         return JExprId(self._expr_id)
 

@@ -39,6 +39,8 @@ from rattle_core.decompositions.engine import (
     rewrite_sub_zero,
     rewrite_cmp_literal_left,
     rewrite_coalesce_idempotent,
+    rewrite_coalesce_non_null,
+    rewrite_case_duplicate_guard,
 )
 from rattle_core.decompositions.negative import mutate_gt_in_project
 from rattle_core.decompositions.packages import check_dialect, prove_package
@@ -47,11 +49,13 @@ from rattle_core.decompositions.workloads import (
     ADD0,
     CALCULATE,
     CLAMPED_KPI,
+    CLAMP_RISK_SCORE,
     COALESCE_FALLBACK,
     COMMISSION_TIER,
     CREDIT_LIMIT,
     DEEP_ARITH,
     DEEP_CASE,
+    FEE_CAP_FLOOR,
     FEE_SCHEDULE,
     MUL2,
     NET_MARGIN_GUARD,
@@ -161,6 +165,8 @@ class CatalogTests(unittest.TestCase):
             "mul-one",
             "cmp-literal-left",
             "coalesce-same",
+            "coalesce-non-null",
+            "case-duplicate-guard",
         ):
             self.assertIn(expected, names)
         self.assertTrue(RULE_BY_NAME["mul-two"].changes_operator)
@@ -173,11 +179,11 @@ class CatalogTests(unittest.TestCase):
         self.assertGreaterEqual(len(CROSS_WORKLOADS), 5)
         kinds = {w.kind for w in WORKLOADS}
         self.assertEqual(kinds, {"python", "sql", "cross"})
-        self.assertEqual(len(WORKLOADS), 20)
-        self.assertEqual(len(CROSS_WORKLOADS), 16)
+        self.assertEqual(len(WORKLOADS), 22)
+        self.assertEqual(len(CROSS_WORKLOADS), 18)
         refs = sum((1 if w.python else 0) + (1 if w.sql else 0) for w in WORKLOADS)
-        self.assertEqual(refs, 36)
-        self.assertEqual(len(NEGATIVE_CASES), 22)
+        self.assertEqual(refs, 40)
+        self.assertEqual(len(NEGATIVE_CASES), 25)
 
 
 class PythonDecompositionTests(unittest.TestCase):
@@ -791,6 +797,18 @@ class LiveRattleDecompositionTests(unittest.TestCase):
         package = prove_package(decomp, verdict=False)
         self.assertTrue(package.theorem_ok)
 
+    def test_clamp_risk_score_python_theorem(self):
+        proj = compile_python_workload(CLAMP_RISK_SCORE).project
+        decomp = decompose(proj, name="clamp_risk_score", language="python")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
+    def test_fee_cap_floor_sql_theorem(self):
+        proj = compile_sql_workload(FEE_CAP_FLOOR).project
+        decomp = decompose(proj, name="fee_cap_floor", language="sql")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
 
 class RunnerSmokeTests(unittest.TestCase):
     def test_runner_main_zero(self):
@@ -1117,6 +1135,48 @@ class RewriteRuleTests(unittest.TestCase):
         rewritten, note = rewrite_coalesce_idempotent(same_obj)
         self.assertEqual(note, "control:coalesce-same")
 
+    def test_coalesce_non_null_collapses_and_keeps_nullable(self):
+        a = _col("a", 0, nullable=False)
+        b = _col("b", 1, nullable=True)
+        orig = coalesce(a, b)
+        rewritten, note = rewrite_coalesce_non_null(orig)
+        self.assertEqual(note, "control:coalesce-non-null")
+        self.assertEqual(eval_expr(rewritten, (4, 9)), 4)
+        nullable = coalesce(_col("a", 0, nullable=True), _col("b", 1))
+        rewritten, note = rewrite_coalesce_non_null(nullable)
+        self.assertIsNone(note)
+        # Orig COALESCE keeps the fallback when a is NULL; the rewrite must not fire.
+        self.assertEqual(eval_expr(nullable, (None, 9)), 9)
+        self.assertEqual(eval_expr(nullable, (4, 9)), 4)
+
+    def test_case_duplicate_guard_drops_unreachable_when(self):
+        a = _col("a", 0)
+        b = _col("b", 1)
+        cond = compare("gt", a, int_lit(0, I32))
+        orig = CaseWhen(
+            dtype=I32,
+            nullable=False,
+            branches=((cond, a), (cond, b)),
+            otherwise=int_lit(0, I32),
+        )
+        rewritten, note = rewrite_case_duplicate_guard(orig)
+        self.assertEqual(note, "control:case-duplicate-guard")
+        self.assertEqual(len(rewritten.branches), 1)
+        self.assertEqual(eval_expr(rewritten, (5, 9)), 5)
+        self.assertEqual(eval_expr(rewritten, (-1, 9)), 0)
+        overflow = compare("gt", arith("add", a, int_lit(1, I32), OverflowMode.ANSI), int_lit(0, I32))
+        # Duplicate overflowing cond is still dropped: first WHEN already evaluated it.
+        ovf = CaseWhen(
+            dtype=I32,
+            nullable=False,
+            branches=((overflow, a), (overflow, b)),
+            otherwise=int_lit(0, I32),
+        )
+        rewritten, note = rewrite_case_duplicate_guard(ovf)
+        self.assertEqual(note, "control:case-duplicate-guard")
+        with self.assertRaises(OverflowError_):
+            eval_expr(rewritten, (INT32_MAX, 1))
+
     def test_mul_one_preserves_null_and_both_sides(self):
         a = _col("a", 0, nullable=True)
         left = arith("mul", a, int_lit(1, I32), OverflowMode.ANSI)
@@ -1318,6 +1378,42 @@ class RealisticWorkloadTests(unittest.TestCase):
         )
         self.assertGreaterEqual(decomp.helper_count, 1)
 
+    def test_clamp_risk_score_rewrites_and_domain(self):
+        proj = compile_python_workload(CLAMP_RISK_SCORE).project
+        self.assertGreaterEqual(op_count(proj.outputs[0][1]), 15)
+        decomp = decompose(proj, name="clamp_risk_score", language="python")
+        require_equivalent(
+            decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, CLAMP_RISK_SCORE.rows)
+        )
+        notes = " ".join(decomp.applied)
+        self.assertTrue(
+            "case-same-branches" in notes
+            or "case-duplicate-guard" in notes
+            or "mul-one" in notes
+            or "sub-zero" in notes,
+            decomp.applied,
+        )
+        self.assertGreaterEqual(decomp.helper_count, 1)
+
+    def test_fee_cap_floor_rewrites_and_domain(self):
+        proj = compile_python_workload(FEE_CAP_FLOOR).project
+        self.assertGreaterEqual(op_count(proj.outputs[0][1]), 15)
+        decomp = decompose(proj, name="fee_cap_floor", language="python")
+        require_equivalent(
+            decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, FEE_CAP_FLOOR.rows)
+        )
+        notes = " ".join(decomp.applied)
+        self.assertTrue(
+            "coalesce-non-null" in notes
+            or "case-same-branches" in notes
+            or "mul-one" in notes
+            or "sub-zero" in notes
+            or "isnotnull" in notes
+            or "case-true" in notes,
+            decomp.applied,
+        )
+        self.assertGreaterEqual(decomp.helper_count, 1)
+
     def test_identity_rewrite_binds_helper_to_outer_spec(self):
         """add-zero's outer spec node (eN = child + 0) must be the helper root.
 
@@ -1369,6 +1465,10 @@ class RealisticWorkloadTests(unittest.TestCase):
             (NULLIF_SENTINEL, "sql", compile_sql_workload),
             (NET_MARGIN_GUARD, "python", compile_python_workload),
             (NET_MARGIN_GUARD, "sql", compile_sql_workload),
+            (CLAMP_RISK_SCORE, "python", compile_python_workload),
+            (CLAMP_RISK_SCORE, "sql", compile_sql_workload),
+            (FEE_CAP_FLOOR, "python", compile_python_workload),
+            (FEE_CAP_FLOOR, "sql", compile_sql_workload),
         ):
             with self.subTest(name=workload.name, language=language):
                 proj = compile_fn(workload).project
@@ -1388,6 +1488,8 @@ class RealisticWorkloadTests(unittest.TestCase):
                             COMMISSION_TIER,
                             NULLIF_SENTINEL,
                             NET_MARGIN_GUARD,
+                            CLAMP_RISK_SCORE,
+                            FEE_CAP_FLOOR,
                         )
                         else MAX_UNFOLD_NAMES
                     )
@@ -1517,6 +1619,8 @@ class RealisticWorkloadTests(unittest.TestCase):
             COMMISSION_TIER,
             NULLIF_SENTINEL,
             NET_MARGIN_GUARD,
+            CLAMP_RISK_SCORE,
+            FEE_CAP_FLOOR,
         ):
             with self.subTest(workload.name):
                 self.assertTrue(cross_ir_equivalent(workload), workload.name)

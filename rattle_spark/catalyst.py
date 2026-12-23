@@ -482,6 +482,8 @@ def freeze_expr(expr: Any) -> CatalystNode:
         )
     if cls == "Coalesce":
         return _freeze_coalesce(expr, dtype, nullable)
+    if cls == "If":
+        return _freeze_if(expr, dtype, nullable)
     if cls == "CaseWhen":
         children: list[CatalystNode] = []
         raw = expr.branches()
@@ -588,6 +590,15 @@ def eval_catalyst(node: CatalystNode, env: dict[str, SqlValue], overflow: Overfl
             if value is not None:
                 return value
         return None
+    if cls == "If":
+        if len(node.children) != 3:
+            raise Unsupported("IF needs predicate, trueValue, falseValue")
+        taken = eval_catalyst(node.children[0], env, overflow)
+        # Spark ANSI: only TRUE takes trueValue. NULL/FALSE take falseValue
+        # (NULLIF / IF short-circuit: the unchosen branch is not evaluated).
+        if taken is True:
+            return eval_catalyst(node.children[1], env, overflow)
+        return eval_catalyst(node.children[2], env, overflow)
     raise Unsupported(f"unsupported expression {cls}")
 
 
@@ -633,6 +644,57 @@ def _freeze_coalesce(expr: Any, dtype: str, nullable: bool) -> CatalystNode:
             "COALESCE nullability must be true iff every argument is nullable"
         )
     return CatalystNode(cls="Coalesce", dtype=dtype, nullable=nullable, children=children)
+
+
+def if_children(expr: Any) -> tuple[Any, Any, Any]:
+    """Return ``(predicate, trueValue, falseValue)`` from a Catalyst ``If``.
+
+    Prefers named accessors (live Spark); falls back to ``children()`` so the
+    unit-test ``JNode`` mock and older wrappers still freeze.
+    """
+    pred_fn = getattr(expr, "predicate", None)
+    true_fn = getattr(expr, "trueValue", None)
+    false_fn = getattr(expr, "falseValue", None)
+    if callable(pred_fn) and callable(true_fn) and callable(false_fn):
+        return pred_fn(), true_fn(), false_fn()
+    kids_fn = getattr(expr, "children", None)
+    if not callable(kids_fn):
+        raise Unsupported("IF needs predicate, trueValue, falseValue")
+    kids = kids_fn()
+    if int(kids.size()) != 3:
+        raise Unsupported("IF needs predicate, trueValue, falseValue")
+    return kids.apply(0), kids.apply(1), kids.apply(2)
+
+
+def _freeze_if(expr: Any, dtype: str, nullable: bool) -> CatalystNode:
+    """Freeze Spark ``If`` with ANSI type/nullability checks.
+
+    Spark SQL ``IF(cond, t, f)`` and the ``NULLIF(a, b)`` rewrite
+    ``If(EqualTo(a, b), Literal(null), a)`` share this node. Predicate must
+    be boolean. ``NULL`` predicate takes ``falseValue``. Result nullability
+    is ``trueValue.nullable OR falseValue.nullable`` (a NULL cond does not
+    by itself make the result NULL). Untaken-branch overflow is skipped.
+    """
+    pred_j, true_j, false_j = if_children(expr)
+    pred = freeze_expr(pred_j)
+    true_v = freeze_expr(true_j)
+    false_v = freeze_expr(false_j)
+    if pred.dtype != CATALYST_BOOL:
+        raise Unsupported("IF predicate must be boolean")
+    for branch in (true_v, false_v):
+        if branch.dtype not in {dtype, CATALYST_NULL} and dtype != CATALYST_NULL:
+            raise Unsupported(f"IF dtype mismatch {dtype} vs {branch.dtype}")
+    expected_nullable = true_v.nullable or false_v.nullable or dtype == CATALYST_NULL
+    if bool(nullable) != expected_nullable:
+        raise Unsupported(
+            "IF nullability must be true iff either branch is nullable"
+        )
+    return CatalystNode(
+        cls="If",
+        dtype=dtype,
+        nullable=nullable,
+        children=(pred, true_v, false_v),
+    )
 
 
 def _freeze_inputs(child: Any) -> list[CatalystField]:

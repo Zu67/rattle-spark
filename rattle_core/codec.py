@@ -113,7 +113,9 @@ def encode_input(fields: Sequence[Field], columns: Sequence[Sequence[SqlValue]])
     for field, column in zip(fields, columns):
         out.append(TYPE_CODE[field.dtype])
         if np is not None:
-            validity, values = _encode_column_numpy(np, field.dtype, column, nrows)
+            validity, values = _encode_column_numpy(
+                np, field.dtype, column, nrows, column_name=field.name
+            )
         else:
             validity = _validity(column)
             values = _values(field.dtype, column)
@@ -155,7 +157,11 @@ def encode_input_numpy(
             raise ValueError("nulls length mismatch")
         out.append(TYPE_CODE[field.dtype])
         out.extend(_validity_from_null_mask(np, mask, nrows))
-        out.extend(_values_from_numpy(np, field.dtype, arr, mask, nrows))
+        out.extend(
+            _values_from_numpy(
+                np, field.dtype, arr, mask, nrows, column_name=field.name
+            )
+        )
     return bytes(out)
 
 
@@ -205,7 +211,7 @@ def encode_output(status: int, dtype: DataType | None, values: Sequence[SqlValue
     out.append(TYPE_CODE[dtype])
     np = _numpy()
     if np is not None:
-        validity, packed = _encode_column_numpy(np, dtype, values, nrows)
+        validity, packed = _encode_column_numpy(np, dtype, values, nrows, column_name=None)
     else:
         validity = _validity(values)
         packed = _values(dtype, values)
@@ -325,15 +331,43 @@ def _validity_from_null_mask(np, mask, nrows: int) -> bytes:
     return valid.tobytes().ljust(need, b"\x00")[:need]
 
 
-def _bool_uint8(np, arr, nrows: int):
-    """``True`` iff nonzero, *before* any ``uint8`` cast (so ``256`` stays True)."""
-    if getattr(arr, "dtype", None) == object or getattr(arr.dtype, "kind", "") == "O":
-        out = np.zeros(nrows, dtype=np.uint8)
-        for i, value in enumerate(arr.tolist() if hasattr(arr, "tolist") else arr):
-            if value is not None and value != 0:
-                out[i] = 1
-        return out
-    return np.where(arr != 0, np.uint8(1), np.uint8(0))
+def _column_label(column_name: Optional[str], dtype: DataType) -> str:
+    if column_name:
+        return f"{dtype.value} column {column_name!r}"
+    return f"{dtype.value} column"
+
+
+def _is_object_array(arr) -> bool:
+    return getattr(arr, "dtype", None) == object or getattr(arr.dtype, "kind", "") == "O"
+
+
+def _is_numpy_bool_dtype(np, dtype) -> bool:
+    if dtype == np.bool_ or getattr(dtype, "kind", "") == "b":
+        return True
+    try:
+        return np.issubdtype(dtype, np.bool_)
+    except (TypeError, ValueError):
+        return False
+
+
+def _is_exact_int_value(np, value) -> bool:
+    """True for Python ``int`` / ``np.integer``, not ``bool`` / ``np.bool_``."""
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, np.bool_):
+        return False
+    return isinstance(value, np.integer)
+
+
+def _is_exact_bool_or_int_value(np, value) -> bool:
+    """BOOL payload: Python/NumPy bool, or exact integer (``256`` stays True)."""
+    if value is None:
+        return False
+    if isinstance(value, bool) or isinstance(value, np.bool_):
+        return True
+    return _is_exact_int_value(np, value)
 
 
 def _is_float_value(np, value) -> bool:
@@ -345,74 +379,174 @@ def _is_float_value(np, value) -> bool:
     return dt is not None and np.issubdtype(dt, np.floating)
 
 
-def _reject_floating_array(np, arr, dtype: DataType) -> None:
-    """Refuse float dtypes that would truncate ``1.5 → 1`` on integer encode."""
-    if dtype is DataType.BOOL:
+def _reject_int_array_dtype(np, arr, dtype: DataType, column_name: Optional[str]) -> None:
+    """INT32/INT64 columns accept only NumPy integer dtypes ``i``/``u``.
+
+    Explicitly reject ``bool_``, ``datetime64``, ``timedelta64``, ``complex``,
+    floating, and string/bytes/unicode — including the NumPy gotcha that
+    ``bool_`` is a subtype of integer.
+    """
+    if _is_object_array(arr):
         return
-    if np.issubdtype(arr.dtype, np.floating):
-        raise TypeError("floating-point arrays cannot be encoded as integers")
+    kind = getattr(arr.dtype, "kind", "")
+    if _is_numpy_bool_dtype(np, arr.dtype) or kind == "b":
+        raise TypeError(
+            f"{_column_label(column_name, dtype)} cannot be encoded from bool dtype {arr.dtype}"
+        )
+    if kind not in "iu":
+        if kind == "f" or np.issubdtype(arr.dtype, np.floating):
+            raise TypeError(
+                f"floating-point arrays cannot be encoded as integers "
+                f"({_column_label(column_name, dtype)} got {arr.dtype})"
+            )
+        raise TypeError(
+            f"{_column_label(column_name, dtype)} requires an integer dtype "
+            f"(NumPy kind i/u); got {arr.dtype}"
+        )
 
 
-def _check_int_range_numpy(np, arr, dtype: DataType, mask) -> None:
+def _reject_bool_array_dtype(np, arr, column_name: Optional[str]) -> None:
+    """BOOL columns reject floats and non-bool/non-integer dtypes.
+
+    Integer dtypes stay allowed so ``256`` encodes as True (not ``uint8`` wrap).
+    """
+    if _is_object_array(arr):
+        return
+    kind = getattr(arr.dtype, "kind", "")
+    if kind in "biu" or _is_numpy_bool_dtype(np, arr.dtype):
+        return
+    if kind == "f" or np.issubdtype(arr.dtype, np.floating):
+        raise TypeError(
+            f"floating-point arrays cannot be encoded as booleans "
+            f"({_column_label(column_name, DataType.BOOL)} got {arr.dtype})"
+        )
+    raise TypeError(
+        f"{_column_label(column_name, DataType.BOOL)} cannot be encoded from "
+        f"dtype {arr.dtype} (floats and non-bool/non-integer dtypes are rejected)"
+    )
+
+
+def _live_object_values(arr, mask):
+    values = arr.tolist() if hasattr(arr, "tolist") else list(arr)
+    if mask is None:
+        return values
+    flags = mask.tolist() if hasattr(mask, "tolist") else list(mask)
+    return [value for value, is_null in zip(values, flags) if not is_null]
+
+
+def _check_int_object_values(np, arr, dtype: DataType, mask, column_name: Optional[str]) -> None:
+    """Validate unmasked object-array slots as exact ints; skip NULL-masked slots."""
+    from decimal import Decimal
+
+    lo, hi = bounds(dtype)
+    label = _column_label(column_name, dtype)
+    for value in _live_object_values(arr, mask):
+        if value is None:
+            raise TypeError(f"None in {label} requires a nulls mask")
+        if isinstance(value, bool) or isinstance(value, np.bool_):
+            raise TypeError(f"bool values cannot be encoded as {label}")
+        if _is_float_value(np, value) or isinstance(value, Decimal):
+            raise TypeError(f"floating-point values cannot be encoded as {label}")
+        if isinstance(value, (str, bytes, bytearray)):
+            raise TypeError(f"string/bytes values cannot be encoded as {label}")
+        if isinstance(value, complex) or type(value).__name__ == "complex":
+            raise TypeError(f"complex values cannot be encoded as {label}")
+        if not _is_exact_int_value(np, value):
+            raise TypeError(
+                f"{label} object arrays accept only exact Python int / np.integer; "
+                f"got {type(value).__name__}"
+            )
+        iv = int(value)
+        if iv < lo or iv > hi:
+            raise OverflowError(f"{dtype.value} value {iv} is out of range")
+
+
+def _check_bool_object_values(np, arr, mask, column_name: Optional[str]) -> None:
+    """Validate unmasked object BOOL slots; ``None`` without a mask is not False."""
+    from decimal import Decimal
+
+    label = _column_label(column_name, DataType.BOOL)
+    for value in _live_object_values(arr, mask):
+        if value is None:
+            raise TypeError(f"None in {label} requires a nulls mask")
+        if _is_float_value(np, value) or isinstance(value, Decimal):
+            raise TypeError(f"floating-point values cannot be encoded as {label}")
+        if isinstance(value, (str, bytes, bytearray)):
+            raise TypeError(f"string/bytes values cannot be encoded as {label}")
+        if isinstance(value, complex) or type(value).__name__ == "complex":
+            raise TypeError(f"complex values cannot be encoded as {label}")
+        if not _is_exact_bool_or_int_value(np, value):
+            raise TypeError(
+                f"{label} object arrays accept only bool or exact integers; "
+                f"got {type(value).__name__}"
+            )
+
+
+def _check_int_range_numpy(np, arr, dtype: DataType, mask, column_name: Optional[str] = None) -> None:
     """Raise ``OverflowError`` if a non-null integer is outside the target width."""
     if dtype not in (DataType.INT32, DataType.INT64):
         return
+    if _is_object_array(arr):
+        _check_int_object_values(np, arr, dtype, mask, column_name)
+        return
+    _reject_int_array_dtype(np, arr, dtype, column_name)
     lo, hi = bounds(dtype)
     live = arr if mask is None else arr[~mask]
-    if getattr(live, "size", len(live) if hasattr(live, "__len__") else 0) == 0:
+    if getattr(live, "size", 0) == 0:
         return
-    kind = getattr(live.dtype, "kind", "O")
-    if kind == "O" or kind == "f" or np.issubdtype(live.dtype, np.floating):
-        if kind != "O" and np.issubdtype(live.dtype, np.floating):
-            raise TypeError("floating-point arrays cannot be encoded as integers")
-        for value in live.tolist() if hasattr(live, "tolist") else live:
-            if value is None:
-                continue
-            if _is_float_value(np, value):
-                raise TypeError("floating-point values cannot be encoded as integers")
-            iv = int(value)
-            if iv < lo or iv > hi:
-                raise OverflowError(f"{dtype.value} value {iv} is out of range")
-        return
-    if kind in "iu":
-        mn = int(live.min())
-        mx = int(live.max())
-        if mn < lo or mx > hi:
-            raise OverflowError(
-                f"{dtype.value} value outside [{lo}, {hi}] (min={mn}, max={mx})"
-            )
-        return
-    if np.issubdtype(live.dtype, np.floating):
-        raise TypeError("floating-point arrays cannot be encoded as integers")
+    mn = int(live.min())
+    mx = int(live.max())
+    if mn < lo or mx > hi:
+        raise OverflowError(
+            f"{dtype.value} value outside [{lo}, {hi}] (min={mn}, max={mx})"
+        )
 
 
-def _reject_bool_object_none(np, arr, mask) -> None:
-    """``None`` in an object BOOL array is a NULL, not ``False`` — require a mask."""
-    if mask is not None:
-        return
-    kind = getattr(arr.dtype, "kind", "")
-    if getattr(arr, "dtype", None) != object and kind != "O":
-        return
-    for value in arr.tolist() if hasattr(arr, "tolist") else arr:
-        if value is None:
-            raise TypeError("None in BOOL array requires a nulls mask")
-
-
-def _values_from_numpy(np, dtype: DataType, arr, mask, nrows: int) -> bytes:
-    if dtype is DataType.BOOL:
-        _reject_bool_object_none(np, arr, mask)
+def _bool_uint8(np, arr, nrows: int, mask=None, column_name: Optional[str] = None):
+    """``True`` iff nonzero, *before* any ``uint8`` cast (so ``256`` stays True)."""
+    if _is_object_array(arr):
+        _check_bool_object_values(np, arr, mask, column_name)
         out = np.zeros(nrows, dtype=np.uint8)
-        packed = _bool_uint8(np, arr, nrows)
+        values = arr.tolist() if hasattr(arr, "tolist") else list(arr)
+        flags = None if mask is None else (mask.tolist() if hasattr(mask, "tolist") else list(mask))
+        for i, value in enumerate(values):
+            if flags is not None and flags[i]:
+                continue
+            if value is not None and value != 0:
+                out[i] = 1
+        return out
+    _reject_bool_array_dtype(np, arr, column_name)
+    return np.where(arr != 0, np.uint8(1), np.uint8(0))
+
+
+def _values_from_numpy(
+    np,
+    dtype: DataType,
+    arr,
+    mask,
+    nrows: int,
+    column_name: Optional[str] = None,
+) -> bytes:
+    if dtype is DataType.BOOL:
+        out = np.zeros(nrows, dtype=np.uint8)
+        packed = _bool_uint8(np, arr, nrows, mask=mask, column_name=column_name)
         if mask is None:
             out[:] = packed
         else:
             live = ~mask
             out[live] = packed[live]
         return out.tobytes()
-    _reject_floating_array(np, arr, dtype)
-    _check_int_range_numpy(np, arr, dtype, mask)
+    _reject_int_array_dtype(np, arr, dtype, column_name)
+    _check_int_range_numpy(np, arr, dtype, mask, column_name)
     np_dtype = np.dtype("<i4") if dtype is DataType.INT32 else np.dtype("<i8")
     vals = np.zeros(nrows, dtype=np_dtype)
+    if _is_object_array(arr):
+        live_idx = np.arange(nrows) if mask is None else np.flatnonzero(~mask)
+        if live_idx.size:
+            values = arr.tolist() if hasattr(arr, "tolist") else list(arr)
+            packed = [int(values[int(i)]) for i in live_idx]
+            vals[live_idx] = np.array(packed, dtype=np_dtype)
+        return vals.tobytes()
     src = np.asarray(arr, dtype=np_dtype)
     if mask is None:
         vals[:] = src
@@ -422,27 +556,27 @@ def _values_from_numpy(np, dtype: DataType, arr, mask, nrows: int) -> bytes:
     return vals.tobytes()
 
 
-def _encode_column_numpy(np, dtype: DataType, column: Sequence[SqlValue], nrows: int) -> tuple[bytes, bytes]:
+def _encode_column_numpy(
+    np,
+    dtype: DataType,
+    column: Sequence[SqlValue],
+    nrows: int,
+    column_name: Optional[str] = None,
+) -> tuple[bytes, bytes]:
     if nrows == 0:
         return b"", b""
     raw = np.asarray(column)
     if dtype is DataType.BOOL:
-        if getattr(raw.dtype, "kind", "") == "O":
+        if _is_object_array(raw):
             nulls = np.fromiter((v is None for v in column), dtype=np.bool_, count=nrows)
-            filled = np.zeros(nrows, dtype=np.uint8)
-            live = ~nulls
-            if live.any():
-                filled[live] = np.array(
-                    [1 if v else 0 for v, n in zip(column, nulls) if not n],
-                    dtype=np.uint8,
-                )
+            # List encode treats None as NULL; still reject non-bool/non-int live slots.
+            filled = _bool_uint8(np, raw, nrows, mask=nulls, column_name=column_name)
             return _validity_from_null_mask(np, nulls, nrows), filled.tobytes()
-        arr = _bool_uint8(np, raw, nrows)
+        arr = _bool_uint8(np, raw, nrows, column_name=column_name)
         return _all_valid_bits(nrows), np.ascontiguousarray(arr).tobytes()
-    _reject_floating_array(np, raw, dtype)
-    if getattr(raw.dtype, "kind", "") == "O":
+    if _is_object_array(raw):
         nulls = np.fromiter((v is None for v in column), dtype=np.bool_, count=nrows)
-        _check_int_range_numpy(np, raw, dtype, nulls)
+        _check_int_range_numpy(np, raw, dtype, nulls, column_name)
         np_dtype = np.dtype("<i4") if dtype is DataType.INT32 else np.dtype("<i8")
         filled = np.zeros(nrows, dtype=np_dtype)
         live = ~nulls
@@ -451,7 +585,8 @@ def _encode_column_numpy(np, dtype: DataType, column: Sequence[SqlValue], nrows:
                 [int(v) for v, n in zip(column, nulls) if not n], dtype=np_dtype
             )
         return _validity_from_null_mask(np, nulls, nrows), filled.tobytes()
-    _check_int_range_numpy(np, raw, dtype, None)
+    _reject_int_array_dtype(np, raw, dtype, column_name)
+    _check_int_range_numpy(np, raw, dtype, None, column_name)
     np_dtype = np.dtype("<i4") if dtype is DataType.INT32 else np.dtype("<i8")
     arr = np.asarray(raw, dtype=np_dtype)
     return _all_valid_bits(nrows), np.ascontiguousarray(arr).tobytes()

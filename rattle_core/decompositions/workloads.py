@@ -67,6 +67,16 @@ I32_MARGIN = (
     ("unit", "i32", False),
     ("flag", "i32", False),
 )
+I32_CLAMP = (
+    ("score", "i32", False),
+    ("lo", "i32", False),
+    ("hi", "i32", False),
+)
+I32_FEE_CAP = (
+    ("amount", "i32", False),
+    ("cap", "i32", False),
+    ("floor", "i32", False),
+)
 
 
 @dataclass(frozen=True)
@@ -674,6 +684,84 @@ def net_margin_guard(qty: int, unit: int, flag: int) -> int:
     notes="Literal-on-left 10<qty, NULLIF zero-guard, COALESCE, AND TRUE / OR FALSE / double-NOT.",
 )
 
+# Leaf IF / COALESCE so helper spec cones stay tiny. Arithmetic *1 / -0 / *2
+# sits outside. Nested IF/CASE of a fat adj would dump orig copies into
+# eval_row and blow the 65-name grind budget (same lesson as fee_schedule).
+_CR_PICKED = "(IF(hi > lo, score, score))"
+_CR_BASE = f"({_CR_PICKED} * 1)"
+_CR_BUMP = "(lo * 2)"
+_CR_ADJ = f"(({_CR_BASE} + {_CR_BUMP}) - 0)"
+_CR_EXTRA = f"({_CR_ADJ} + {_CR_ADJ} + hi * 1 + 5)"
+
+CLAMP_RISK_SCORE = DecompWorkload(
+    name="clamp_risk_score",
+    kind="cross",
+    python=_py(
+        """
+def clamp_risk_score(score: int, lo: int, hi: int) -> int:
+    picked = score if hi > lo else score
+    base = picked * 1
+    bump = lo * 2
+    adj = base + bump - 0
+    extra = adj + adj + hi * 1 + 5
+    return extra - 0 + score * 1
+"""
+    ),
+    sql=f"(({_CR_EXTRA} - 0) + score * 1)",
+    sql_schema=I32_CLAMP,
+    rows=(
+        (0, 0, 10),
+        (5, 0, 10),
+        (10, 0, 10),
+        (12, 0, 10),
+        (-3, 0, 5),
+        (3, 1, 8),
+        (0, 0, 0),
+        (20, 5, 15),
+    ),
+    notes="IF / ternary same-branch hi>lo bounds guard, *1/-0/*2; 5-op helpers.",
+)
+
+# COALESCE of a non-null column (provably-non-null collapse). Leaf IF of
+# integer 0s is a tiny same-branch cone (cap/floor bound exists) so it
+# does not duplicate the COALESCE helper.
+_FC_BILLED = "(COALESCE(amount, cap))"
+_FC_ZERO = "(IF(cap > floor, 0, 0))"
+_FC_BASE = f"({_FC_BILLED} * 1)"
+_FC_BUMP = "(floor * 2)"
+_FC_ADJ = f"(({_FC_BASE} + {_FC_BUMP}) - 0)"
+_FC_EXTRA = f"({_FC_ADJ} + {_FC_ADJ} + cap * 1 + 5)"
+
+FEE_CAP_FLOOR = DecompWorkload(
+    name="fee_cap_floor",
+    kind="cross",
+    python=_py(
+        """
+def fee_cap_floor(amount: int, cap: int, floor: int) -> int:
+    billed = amount if amount is not None else cap
+    base = billed * 1
+    bump = floor * 2
+    adj = base + bump - 0
+    extra = adj + adj + cap * 1 + 5
+    zero = 0 if cap > floor else 0
+    return extra - 0 + amount * 1 + zero
+"""
+    ),
+    sql=f"(({_FC_EXTRA} - 0) + amount * 1 + {_FC_ZERO})",
+    sql_schema=I32_FEE_CAP,
+    rows=(
+        (1, 10, 0),
+        (10, 10, 0),
+        (12, 10, 0),
+        (0, 8, 1),
+        (5, 20, 2),
+        (3, 3, 0),
+        (8, 4, 1),
+        (20, 15, 5),
+    ),
+    notes="COALESCE non-null amount, IF cap>floor same-branch 0, *1/-0/*2; 5-op helpers.",
+)
+
 WORKLOADS: tuple[DecompWorkload, ...] = (
     ADD,
     CALCULATE,
@@ -695,6 +783,8 @@ WORKLOADS: tuple[DecompWorkload, ...] = (
     COMMISSION_TIER,
     NULLIF_SENTINEL,
     NET_MARGIN_GUARD,
+    CLAMP_RISK_SCORE,
+    FEE_CAP_FLOOR,
 )
 
 

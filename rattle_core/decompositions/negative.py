@@ -471,6 +471,61 @@ def nullif_drop_check() -> NegativeCase:
     )
 
 
+def if_same_branch_drops_overflow() -> NegativeCase:
+    """``IF(a + 1 > 0, x, x) → x`` drops ANSI overflow of ``a + 1`` at INT32_MAX."""
+    a, b = _a(), _b()
+    pred = compare("gt", arith("add", a, int_lit(1, I32), ANSI), int_lit(0, I32))
+    orig_expr = select(pred, b, b)
+    unsound_expr = b
+    return NegativeCase(
+        name="overflow-if-same-branch-drop",
+        reason="IF(a + 1 > 0, x, x) → x drops ANSI overflow of a + 1 at INT32_MAX",
+        orig=_proj(("a", False), ("b", False), orig_expr),
+        unsound=_proj(("a", False), ("b", False), unsound_expr),
+        witness_row=(INT32_MAX, 7),
+        notes="orig=OVERFLOW, unsound=7",
+    )
+
+
+def coalesce_nullable_drop() -> NegativeCase:
+    """``COALESCE(nullable_a, b) → nullable_a`` is unsound when ``a`` is NULL."""
+    a = _a(nullable=True)
+    b = _b()
+    orig_expr = coalesce(a, b)
+    unsound_expr = a
+    return NegativeCase(
+        name="null-coalesce-nullable-drop",
+        reason="COALESCE(nullable_a, b) → nullable_a drops the fallback when a is NULL",
+        orig=_proj(("a", True), ("b", False), orig_expr),
+        unsound=_proj(("a", True), ("b", False), unsound_expr),
+        witness_row=(None, 4),
+        notes="orig=4, unsound=NULL",
+    )
+
+
+def abs_negation_int_min() -> NegativeCase:
+    """``IF(x < 0, -x, x) → x`` (unchecked abs/identity) overflows at INT32_MIN.
+
+    ``abs(INT32_MIN)`` via ``0 - x`` traps under ANSI; rewriting to ``x``
+    returns ``INT32_MIN`` without a trap.
+    """
+    a = _a()
+    orig_expr = select(
+        compare("lt", a, int_lit(0, I32)),
+        arith("sub", int_lit(0, I32), a, ANSI),
+        a,
+    )
+    unsound_expr = a
+    return NegativeCase(
+        name="overflow-abs-negation",
+        reason="IF(x < 0, 0-x, x) → x drops INT32_MIN overflow of the taken negation",
+        orig=_proj(("a", False), orig_expr),
+        unsound=_proj(("a", False), unsound_expr),
+        witness_row=(INT32_MIN,),
+        notes="orig=OVERFLOW, unsound=INT32_MIN",
+    )
+
+
 def mutate_gt_in_project(project: Project) -> Project:
     """Replace the first ``gt`` compare with ``ge`` (extractor escape class)."""
 
@@ -529,4 +584,7 @@ NEGATIVE_CASES: tuple[NegativeCase, ...] = (
     case_bool_collapse(),
     nullif_swapped(),
     nullif_drop_check(),
+    if_same_branch_drops_overflow(),
+    coalesce_nullable_drop(),
+    abs_negation_int_min(),
 )

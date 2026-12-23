@@ -104,10 +104,12 @@ successful value, a `NULL`, or an ANSI/CHECKED overflow.
 | flatten-nested-case | ELSE CASE → multi-WHEN | NULL/FALSE outer WHEN is not taken. Inner CASE heavier than 5 ops stays nested (helper boundary) |
 | case-false-drop | `WHEN FALSE` / `WHEN NULL` dropped | `CASE WHEN FALSE THEN a ELSE b` → `b`; `CASE WHEN NULL THEN a ELSE b` → `b`. Untaken THEN overflow is skipped |
 | case-true-collapse | leading `WHEN TRUE THEN a` → `a` | `CASE WHEN TRUE THEN a ELSE b` → `a`; later TRUE becomes ELSE so earlier WHENs still run |
-| case-same-branches | `CASE WHEN c THEN v ELSE v END` → `v` | **only** when every `c` is overflow-free (column/literal/compare/`IS NULL` with no checked arith). Dropping an overflowing `c` is unsound |
+| case-same-branches | `CASE WHEN c THEN v ELSE v END` → `v` (and `IF(c, x, x) → x`) | **only** when every `c` is overflow-free (column/literal/compare/`IS NULL` with no checked arith). Dropping an overflowing `c` is unsound |
+| case-duplicate-guard | `CASE WHEN c1 THEN t1 WHEN c1 THEN t2 ELSE f` → first WHEN only | second identical `c1` is unreachable (TRUE already took branch 1; FALSE/NULL `c1` is FALSE/NULL again). `c1` was already evaluated in branch 1 |
 | and-same / or-same | `x AND x` → `x` | left-to-right of the same cone |
 | cmp-literal-left | `const < x` → `x > const` (and the other five) | non-null INT32/INT64/BOOL literals never overflow; NULL propagation is symmetric. A NULL literal is not flipped (F-046). Two-literal comparisons are not flipped |
 | coalesce-same | `COALESCE(x, x)` → `x` | column / leaf / overflow-free / same IR node. Non-NULL `x` → `x`; NULL `x` → NULL. Overflow of `x` is still evaluated |
+| coalesce-non-null | `COALESCE(x, fallback)` → `x` | **only** when `x` is provably non-null (non-null literal / non-nullable column or expression). Fallback is never evaluated |
 | optimize() | dead branch, const-fold, boolean, IS NULL of non-null | already Milestone 1 |
 | 5-op helpers | split cones behind `unfoldable pub` | avoids the ~10-op SMT cliff; same IR tree |
 | codegen CSE | `let` for overflow-free repeated nodes | overflowing CSE is **not** applied (would move traps) |
@@ -141,6 +143,19 @@ nullable iff every argument is nullable) so
 instead of falling back. Extraction still lowers Coalesce to the CASE IR
 above; the checker compares snapshot Coalesce eval to that IR.
 
+Spark `If` is frozen and interpreted the same way (predicate must be
+boolean; `NULL` predicate takes `falseValue`; unchosen-branch overflow is
+skipped; result nullable iff either branch is). Catalyst lowers
+`NULLIF(a, b)` to `If(EqualTo(a, b), Literal(null), a)` and SQL
+`IF(cond, t, f)` to `If`. Extraction lowers `If` to the CASE IR
+(`CASE WHEN cond THEN t ELSE f END`); untyped `NullType` results
+(`NULLIF(NULL, NULL)`, `IF(cond, NULL, NULL)`) fail closed so
+`execute_sql` falls back to Spark instead of `KeyError: DataType.NULL`.
+Typed null branches (`NULLIF(a, b)` on INT columns) become `CastNull`.
+
+The SQL frontend also lowers `IF(cond, t, f)` to the same canonical CASE
+as Python `t if cond else f` (NULL cond → `f`, matching Spark).
+
 `x AND FALSE → FALSE` is **not** a NULL bug: `NULL AND FALSE` is FALSE in
 SQL 3VL. It is unsound because `x` is evaluated first and ANSI overflow of
 `x` must still trap. `FALSE AND x → FALSE` *is* sound (left FALSE
@@ -171,6 +186,9 @@ short-circuits). See `docs/semantics.md`.
 | `CASE WHEN nullable_cond THEN TRUE ELSE FALSE END → cond` | NULL cond yields FALSE, not NULL | `a=NULL` |
 | `NULLIF(a, b) → NULLIF(b, a)` | not symmetric when `a` is NULL | `a=NULL, b=7` |
 | `NULLIF(a, b) → a` | drops equal-to-sentinel → NULL | `a=b=5` |
+| `IF(a + 1 > 0, x, x) → x` | drops ANSI overflow of `a + 1` | `a=INT32_MAX` |
+| `COALESCE(nullable_a, b) → nullable_a` | drops the fallback when `a` is NULL | `a=NULL` |
+| `IF(x < 0, 0-x, x) → x` | drops `INT32_MIN` overflow of the taken negation | `x=INT32_MIN` |
 | mutated `h_eN` body | helper no longer matches orig spec | `rattle theorem` fails |
 
 ## Workloads
@@ -188,8 +206,10 @@ and `commission_tier` exercise `COALESCE` / `is not None`, constant-CASE,
 `AND TRUE` / `OR FALSE`, and double-NOT. `nullif_sentinel` and
 `net_margin_guard` exercise `NULLIF` / `None if a == b else a`,
 literal-on-left comparisons (`10 < qty`), idempotent `COALESCE(x, x)`,
-and COALESCE + arithmetic/CASE. Catalog: 20 named workloads /
-16 cross-language pairs / 36 `name.python`+`name.sql` refs.
+and COALESCE + arithmetic/CASE. `clamp_risk_score` and `fee_cap_floor`
+exercise SQL `IF` / Python ternary, duplicate WHEN guards, provably
+non-null `COALESCE`, and cap/floor bounds. Catalog: 22 named workloads /
+18 cross-language pairs / 40 `name.python`+`name.sql` refs.
 `sql_null_pred` / `sql_pricing_null` cover SQL
 3VL; Python still refuses `nullable=True` and Optional arithmetic
 (F-097), but allows `Optional[T]` parameters for COALESCE / NULLIF.

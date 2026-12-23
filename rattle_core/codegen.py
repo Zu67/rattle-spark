@@ -56,6 +56,22 @@ RATTLE_TYPES = {
 }
 
 
+def _rattle_type(dtype: DataType) -> str:
+    """Map an IR dtype to a Rattle type name.
+
+    ``DataType.NULL`` is not a kernel payload type (untyped SQL NULL). Callers
+    must lower a typed null (``CastNull`` / INT/BOOL) or fail closed — never
+    ``KeyError: DataType.NULL``.
+    """
+    try:
+        return RATTLE_TYPES[dtype]
+    except KeyError:
+        raise ValueError(
+            f"cannot generate Rattle code for {dtype!r}; untyped NULL must be "
+            "lowered to a typed CastNull or fall back to Spark"
+        ) from None
+
+
 @dataclass
 class _Emit:
     lines: list[str] = field(default_factory=list)
@@ -279,7 +295,7 @@ def _emit_fn(
         f"    Ok(({null_name}, if {null_name} {{ {zero} }} else {{ {val_name} }}))"
     )
     body = "\n".join(body_lines)
-    ret = RATTLE_TYPES[expr.dtype]
+    ret = _rattle_type(expr.dtype)
     header = f"fn {name}({param_list}) -> Result<(bool, {ret}), u8>"
     if contracts:
         header += f"\n    ensures {{ {ensures} }}"
@@ -320,7 +336,7 @@ def _emit_expr(
 
     null_name = emitter.temp() + "_null"
     val_name = emitter.temp() + "_val"
-    ty = RATTLE_TYPES.get(expr.dtype, "bool")
+    ty = _rattle_type(expr.dtype)
 
     if isinstance(expr, Column):
         field = project.inputs[expr.index]
@@ -440,7 +456,7 @@ def _emit_helper_call(emitter: _Emit, expr: Expr, project: Project) -> tuple[str
     fn = f"h_{ident}"
     null_name = emitter.temp() + "_null"
     val_name = emitter.temp() + "_val"
-    ty = RATTLE_TYPES[expr.dtype]
+    ty = _rattle_type(expr.dtype)
     args = ", ".join(
         part
         for index in range(len(project.inputs))
@@ -561,7 +577,7 @@ def _emit_or(emitter, expr, project, shareable, null_name, val_name) -> None:
 
 def _emit_arith(emitter, expr: Arith, project, shareable, null_name, val_name) -> None:
     l_null, l_val = _emit_expr(emitter, expr.left, project, shareable)
-    ty = RATTLE_TYPES[expr.dtype]
+    ty = _rattle_type(expr.dtype)
     method = {"add": "add", "sub": "sub", "mul": "mul"}[expr.op]
     gate_right = (
         not emitter.branchless
@@ -755,7 +771,12 @@ def _zero(dtype: DataType) -> str:
         return "false"
     if dtype is DataType.INT64:
         return "0i64"
-    return "0i32"
+    if dtype is DataType.INT32:
+        return "0i32"
+    raise ValueError(
+        f"cannot generate a zero placeholder for {dtype!r}; untyped NULL "
+        "must be lowered to a typed CastNull or fall back to Spark"
+    )
 
 
 def _int_lit(value: int, dtype: DataType) -> str:

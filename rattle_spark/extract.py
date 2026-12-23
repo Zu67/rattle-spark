@@ -10,6 +10,7 @@ from rattle_spark.catalyst import (
     Unsupported,
     analyzed_plan,
     freeze_plan,
+    if_children,
     optimized_plan,
     require_leaf_relation,
     require_source_binding,
@@ -105,7 +106,10 @@ def extract_plan(plan: Any, overflow: OverflowMode) -> Project:
     for i in range(project_list.size()):
         expr = project_list.apply(i)
         name, body = _alias(expr)
-        outputs.append((name, translate(body, inputs, overflow)))
+        body_expr = translate(body, inputs, overflow)
+        if body_expr.dtype is DataType.NULL:
+            raise Unsupported("untyped NULL result")
+        outputs.append((name, body_expr))
     if not outputs:
         raise Unsupported("projection is empty")
     return Project(inputs=tuple(inputs), outputs=tuple(outputs), overflow=overflow)
@@ -241,6 +245,28 @@ def translate(expr: Any, inputs: list[Field], overflow: OverflowMode) -> Expr:
         from rattle_core.frontends.ir_build import coalesce
 
         return coalesce(*args)
+    if cls == "If":
+        pred_j, true_j, false_j = if_children(expr)
+        pred = translate(pred_j, inputs, overflow)
+        true_v = translate(true_j, inputs, overflow)
+        false_v = translate(false_j, inputs, overflow)
+        if pred.dtype is not DataType.BOOL:
+            raise Unsupported("IF predicate must be boolean")
+        if dtype not in (DataType.BOOL, DataType.INT32, DataType.INT64):
+            # Untyped NULL result (NULLIF(NULL, NULL), IF(cond, NULL, NULL)):
+            # fail closed so execute_sql falls back to Spark instead of
+            # codegen KeyError: DataType.NULL.
+            raise Unsupported(f"IF result type {dtype}")
+        true_v = _typed_null(true_v, dtype)
+        false_v = _typed_null(false_v, dtype)
+        if true_v.dtype is not dtype or false_v.dtype is not dtype:
+            raise Unsupported("IF branch dtype mismatch")
+        return CaseWhen(
+            dtype=dtype,
+            nullable=nullable,
+            branches=((pred, true_v),),
+            otherwise=false_v,
+        )
     if cls == "CaseWhen":
         branches = []
         raw = expr.branches()
@@ -255,6 +281,9 @@ def translate(expr: Any, inputs: list[Field], overflow: OverflowMode) -> Expr:
             otherwise = translate(else_value.get(), inputs, overflow)
         if dtype not in (DataType.BOOL, DataType.INT32, DataType.INT64):
             raise Unsupported(f"CASE result type {dtype}")
+        branches = [(cond, _typed_null(value, dtype)) for cond, value in branches]
+        if otherwise is not None:
+            otherwise = _typed_null(otherwise, dtype)
         return CaseWhen(
             dtype=dtype,
             nullable=nullable,
@@ -262,6 +291,20 @@ def translate(expr: Any, inputs: list[Field], overflow: OverflowMode) -> Expr:
             otherwise=otherwise,
         )
     raise Unsupported(f"unsupported expression {cls}")
+
+
+def _typed_null(expr: Expr, dtype: DataType) -> Expr:
+    """Lower a ``NullType`` child of a typed ``If``/``NULLIF`` to ``CastNull``.
+
+    Spark keeps some null literals as ``NullType`` even when the parent ``If``
+    has merged to INT/BOOL. Codegen has no ``DataType.NULL`` Rattle type, so
+    untyped nulls must become typed ``CastNull`` or fail closed.
+    """
+    if expr.dtype is not DataType.NULL:
+        return expr
+    if dtype not in (DataType.BOOL, DataType.INT32, DataType.INT64):
+        raise Unsupported(f"untyped NULL cannot be lowered to {dtype}")
+    return CastNull(dtype=dtype, nullable=True)
 
 
 def _literal(expr: Any, dtype: DataType, nullable: bool) -> Literal:

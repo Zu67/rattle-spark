@@ -360,7 +360,7 @@ class _SQLParser:
 
     def _call(self, name: str) -> Expr:
         fname = name.upper()
-        if fname not in {"COALESCE", "NULLIF"}:
+        if fname not in {"COALESCE", "NULLIF", "IF"}:
             raise self._err("call", f"unsupported function {name}")
         self._eat_op("(")
         args: list[Expr] = [self._or()]
@@ -368,6 +368,14 @@ class _SQLParser:
             self._bump()
             args.append(self._or())
         self._eat_op(")")
+        if fname == "IF":
+            if len(args) != 3:
+                raise self._err("if", "IF needs exactly three arguments")
+            # Spark ANSI: NULL predicate takes falseValue (same as CASE WHEN).
+            try:
+                return select(args[0], args[1], args[2])
+            except TypeError as exc:
+                raise SemanticsError(LANG, "if", str(exc)) from exc
         if fname == "NULLIF":
             if len(args) != 2:
                 raise self._err("nullif", "NULLIF needs exactly two arguments")
