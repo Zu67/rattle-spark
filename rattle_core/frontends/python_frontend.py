@@ -6,13 +6,15 @@ configured i32/i64 width with CHECKED overflow (trap, never wrap).
 Supported:
   typed ``def`` with ``int``/``bool`` (and optional explicit ``i32``/``i64``
   annotations), ``if``/``else`` return blocks, ternary ``x if c else y``,
-  ``a if a is not None else b`` (COALESCE), ``is None`` / ``is not None``,
+  ``a if a is not None else b`` (COALESCE), ``None if a == b else a`` (NULLIF),
+  ``is None`` / ``is not None``,
   pure local assignments, ``+ - *`` unary ``-``, comparisons, ``and``/``or``/``not``.
 
 Default width is i64. Overflow is always CHECKED. SQL LEGACY wrapping and
 SQL 3-valued NULL are refused. ``Optional[T]`` parameters are allowed only
-as COALESCE / ``is not None`` inputs; equality and arithmetic on Optional
-values are still F-097.
+as COALESCE / NULLIF / ``is not None`` inputs; arithmetic on Optional
+values is still F-097. Optional equality is allowed only in the NULLIF
+pattern ``None if a == b else a``.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from rattle_core.frontends.ir_build import (
     land,
     lnot,
     lor,
+    nullif,
     project,
     select,
 )
@@ -67,7 +70,8 @@ def compile_python(
     ``overflow`` must be ``CHECKED``; ``LEGACY``/``WRAPPING`` are rejected.
     ``nullable=True`` and Optional *returns* are rejected (F-097). Optional
     parameters are allowed when the body uses ``is None`` / ``is not None``
-    (COALESCE); equality and arithmetic on Optional values are still F-097.
+    (COALESCE / NULLIF); arithmetic on Optional values is still F-097.
+    Optional equality is allowed only as ``None if a == b else a``.
     """
     if nullable:
         raise refuse_sql_three_valued_null(LANG, "nullable=True")
@@ -343,6 +347,13 @@ class _PythonLower:
         if isinstance(node, ast.Compare):
             return self._compare(node, env)
         if isinstance(node, ast.IfExp):
+            if _is_nullif_ifexp(node):
+                primary = self._expr(node.orelse, env)
+                other = self._expr(node.test.comparators[0], env)
+                try:
+                    return nullif(primary, other)
+                except TypeError as exc:
+                    raise SemanticsError(LANG, "nullif", str(exc)) from exc
             if _is_coalesce_ifexp(node):
                 primary = self._expr(node.body, env)
                 fallback = self._expr(node.orelse, env)
@@ -492,6 +503,22 @@ class _PythonLower:
             return compare(op, left, right)
         except TypeError as exc:
             raise SemanticsError(LANG, "compare", str(exc)) from exc
+
+
+def _is_nullif_ifexp(node: ast.IfExp) -> bool:
+    """True for ``None if a == b else a`` (ELSE matches the comparison left).
+
+    Only ``a == b`` (not ``b == a``) so F-046 left-then-right overflow of
+    ``NULLIF(a, b)`` is preserved. Optional equality is allowed solely here.
+    """
+    if not (isinstance(node.body, ast.Constant) and node.body.value is None):
+        return False
+    test = node.test
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or len(test.comparators) != 1:
+        return False
+    if not isinstance(test.ops[0], ast.Eq):
+        return False
+    return ast.dump(test.left) == ast.dump(node.orelse)
 
 
 def _is_coalesce_ifexp(node: ast.IfExp) -> bool:

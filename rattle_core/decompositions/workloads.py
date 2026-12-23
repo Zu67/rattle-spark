@@ -57,6 +57,16 @@ I32_COMMISSION = (
     ("tier", "i32", False),
     ("vip", "i32", False),
 )
+I32_NULLIF = (
+    ("amount", "i32", True),
+    ("sentinel", "i32", False),
+    ("extra", "i32", False),
+)
+I32_MARGIN = (
+    ("qty", "i32", False),
+    ("unit", "i32", False),
+    ("flag", "i32", False),
+)
 
 
 @dataclass(frozen=True)
@@ -576,6 +586,94 @@ def commission_tier(amount: int, tier: int, vip: int) -> int:
     notes="Commission pipeline with CASE TRUE, AND TRUE, OR FALSE, double-NOT, *1/-0.",
 )
 
+# NULLIF is a leaf CASE (eq of a column vs column/literal) so the helper
+# spec cone stays tiny. COALESCE of that CASE is a second helper root.
+# Arithmetic *1 / -0 / *2 sits outside. COALESCE(extra, extra) is idempotent.
+_NS_CLEAN = "(COALESCE(NULLIF(amount, sentinel), extra))"
+_NS_BILLED = f"({_NS_CLEAN} * 1)"
+_NS_BUMP = "(extra * 2)"
+_NS_ADJ = f"(({_NS_BILLED} + {_NS_BUMP}) - 0)"
+_NS_EXTRA = f"({_NS_ADJ} + {_NS_ADJ} + COALESCE(extra, extra) * 1 + 5)"
+
+NULLIF_SENTINEL = DecompWorkload(
+    name="nullif_sentinel",
+    kind="cross",
+    python=_py(
+        """
+from typing import Optional
+
+def nullif_sentinel(amount: Optional[int], sentinel: int, extra: int) -> int:
+    cleaned = None if amount == sentinel else amount
+    value = cleaned if cleaned is not None else extra
+    billed = value * 1
+    bump = extra * 2
+    adj = billed + bump - 0
+    same = extra if extra is not None else extra
+    extra_term = adj + adj + same * 1 + 5
+    return extra_term - 0 + value * 1
+"""
+    ),
+    sql=f"(({_NS_EXTRA} - 0) + {_NS_CLEAN} * 1)",
+    sql_schema=I32_NULLIF,
+    rows=(
+        (None, 4, 1),
+        (4, 4, 1),
+        (1, 4, 1),
+        (10, 2, 0),
+        (None, 0, 2),
+        (8, 8, 3),
+        (0, 5, 1),
+        (20, 1, 2),
+    ),
+    notes="NULLIF / None-if-eq sentinel, COALESCE fallback, COALESCE(x,x), *1/-0/*2.",
+)
+
+# Literal-on-left ``10 < qty`` canonicalizes to ``qty > 10``. NULLIF of a
+# non-null column plus COALESCE with 1 is a tiny CASE helper pair.
+_NM_SENT = "(COALESCE(NULLIF(qty, 0), 1))"
+_NM_BASE = f"({_NM_SENT} * 1)"
+_NM_BUMP = "(unit * 2)"
+_NM_ADJ = f"(({_NM_BASE} + {_NM_BUMP}) - 0)"
+_NM_LIVE = "((10 < qty) AND TRUE)"
+_NM_GATED = f"({_NM_LIVE} OR FALSE)"
+
+NET_MARGIN_GUARD = DecompWorkload(
+    name="net_margin_guard",
+    kind="cross",
+    python=_py(
+        """
+def net_margin_guard(qty: int, unit: int, flag: int) -> int:
+    cleaned = None if qty == 0 else qty
+    sent = cleaned if cleaned is not None else 1
+    base = sent * 1
+    bump = unit * 2
+    adj = base + bump - 0
+    live = (10 < qty) and True
+    gated = live or False
+    if not (not gated):
+        return adj + adj + flag * 1 + 5
+    else:
+        return adj - 0 + qty * 1
+"""
+    ),
+    sql=(
+        f"CASE WHEN NOT (NOT {_NM_GATED}) THEN {_NM_ADJ} + {_NM_ADJ} + flag * 1 + 5 "
+        f"ELSE {_NM_ADJ} - 0 + qty * 1 END"
+    ),
+    sql_schema=I32_MARGIN,
+    rows=(
+        (0, 10, 1),
+        (1, 10, 0),
+        (11, 10, 1),
+        (10, 5, 0),
+        (20, 2, 1),
+        (5, 3, -1),
+        (0, 0, 0),
+        (15, 4, 1),
+    ),
+    notes="Literal-on-left 10<qty, NULLIF zero-guard, COALESCE, AND TRUE / OR FALSE / double-NOT.",
+)
+
 WORKLOADS: tuple[DecompWorkload, ...] = (
     ADD,
     CALCULATE,
@@ -595,6 +693,8 @@ WORKLOADS: tuple[DecompWorkload, ...] = (
     CREDIT_LIMIT,
     COALESCE_FALLBACK,
     COMMISSION_TIER,
+    NULLIF_SENTINEL,
+    NET_MARGIN_GUARD,
 )
 
 

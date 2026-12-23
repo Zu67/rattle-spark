@@ -185,6 +185,29 @@ class DifferentialTests(unittest.TestCase):
         self.assertIsNotNone(result.fallback_reason)
         self.assertEqual(result.rows, self._spark_rows(sql))
 
+    def test_coalesce_matches_spark_including_nulls(self):
+        self.spark.conf.set("spark.sql.ansi.enabled", "true")
+        _view(
+            self.spark,
+            "coal_input",
+            [
+                (None, 1),
+                (101, None),
+                (101, 10),
+                (None, None),
+                (0, 0),
+                (2147483647, 0),
+            ],
+            [("a", IntegerType()), ("b", IntegerType())],
+        )
+        for sql in (
+            "SELECT COALESCE(a, b) AS result FROM coal_input",
+            "SELECT COALESCE(a, b, 0) AS result FROM coal_input",
+        ):
+            result = execute_sql(self.spark, sql, cache=self.cache)
+            self.assertEqual(result.backend, "rattle", result.fallback_reason)
+            self.assertEqual(result.rows, self._spark_rows(sql))
+
     def test_boolean_and_or_three_valued_logic(self):
         self.spark.conf.set("spark.sql.ansi.enabled", "true")
         _view(

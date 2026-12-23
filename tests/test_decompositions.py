@@ -37,6 +37,8 @@ from rattle_core.decompositions.engine import (
     rewrite_or_false,
     rewrite_sub_self,
     rewrite_sub_zero,
+    rewrite_cmp_literal_left,
+    rewrite_coalesce_idempotent,
 )
 from rattle_core.decompositions.negative import mutate_gt_in_project
 from rattle_core.decompositions.packages import check_dialect, prove_package
@@ -52,6 +54,8 @@ from rattle_core.decompositions.workloads import (
     DEEP_CASE,
     FEE_SCHEDULE,
     MUL2,
+    NET_MARGIN_GUARD,
+    NULLIF_SENTINEL,
     PRICING,
     RISK_SCORE,
     TAX_BRACKET,
@@ -69,6 +73,7 @@ from rattle_core.frontends.ir_build import (
     column,
     compare,
     int_lit,
+    nullif,
     land,
     lnot,
     lor,
@@ -154,6 +159,8 @@ class CatalogTests(unittest.TestCase):
             "case-same-branches",
             "sub-zero",
             "mul-one",
+            "cmp-literal-left",
+            "coalesce-same",
         ):
             self.assertIn(expected, names)
         self.assertTrue(RULE_BY_NAME["mul-two"].changes_operator)
@@ -166,11 +173,11 @@ class CatalogTests(unittest.TestCase):
         self.assertGreaterEqual(len(CROSS_WORKLOADS), 5)
         kinds = {w.kind for w in WORKLOADS}
         self.assertEqual(kinds, {"python", "sql", "cross"})
-        self.assertEqual(len(WORKLOADS), 18)
-        self.assertEqual(len(CROSS_WORKLOADS), 14)
+        self.assertEqual(len(WORKLOADS), 20)
+        self.assertEqual(len(CROSS_WORKLOADS), 16)
         refs = sum((1 if w.python else 0) + (1 if w.sql else 0) for w in WORKLOADS)
-        self.assertEqual(refs, 32)
-        self.assertEqual(len(NEGATIVE_CASES), 19)
+        self.assertEqual(refs, 36)
+        self.assertEqual(len(NEGATIVE_CASES), 22)
 
 
 class PythonDecompositionTests(unittest.TestCase):
@@ -373,6 +380,20 @@ class SQLDecompositionTests(unittest.TestCase):
         # IS NULL WHEN: a NULL, b=10 → 0
         self.assertEqual(eval_project(decomp.decomp, [(None, 10)])[0][0], 0)
         self.assertEqual(eval_project(decomp.decomp, [(101, 10)])[0][0], 101 * 3 + 10)
+
+    def test_sql_nullif_sentinel_null(self):
+        proj = compile_sql_workload(NULLIF_SENTINEL).project
+        decomp = decompose(proj, name="nullif_sentinel", language="sql")
+        require_equivalent(decomp.orig, decomp.decomp, rows=NULLIF_SENTINEL.rows)
+        # amount == sentinel → COALESCE(NULL, extra) = extra
+        self.assertEqual(
+            eval_project(decomp.decomp, [(4, 4, 1)])[0][0],
+            eval_project(decomp.orig, [(4, 4, 1)])[0][0],
+        )
+        self.assertEqual(
+            eval_project(decomp.decomp, [(None, 4, 1)])[0][0],
+            eval_project(decomp.orig, [(None, 4, 1)])[0][0],
+        )
 
     def test_sql_coalesce_fallback_null(self):
         proj = compile_sql_workload(COALESCE_FALLBACK).project
@@ -598,6 +619,30 @@ class NegativeControlTests(unittest.TestCase):
         self.assertEqual(orig.value, 9)
         self.assertEqual(bad.kind, "null")
 
+    def test_case_bool_collapse_null_is_false(self):
+        case = next(c for c in NEGATIVE_CASES if c.name == "null-case-bool-collapse")
+        orig = capture(case.orig, case.witness_row)
+        bad = capture(case.unsound, case.witness_row)
+        self.assertEqual(orig.kind, "value")
+        self.assertIs(orig.value, False)
+        self.assertEqual(bad.kind, "null")
+
+    def test_nullif_swapped_null_a(self):
+        case = next(c for c in NEGATIVE_CASES if c.name == "null-nullif-swapped")
+        orig = capture(case.orig, case.witness_row)
+        bad = capture(case.unsound, case.witness_row)
+        self.assertEqual(orig.kind, "null")
+        self.assertEqual(bad.kind, "value")
+        self.assertEqual(bad.value, 7)
+
+    def test_nullif_drop_check_equal(self):
+        case = next(c for c in NEGATIVE_CASES if c.name == "null-nullif-drop-check")
+        orig = capture(case.orig, case.witness_row)
+        bad = capture(case.unsound, case.witness_row)
+        self.assertEqual(orig.kind, "null")
+        self.assertEqual(bad.kind, "value")
+        self.assertEqual(bad.value, 5)
+
     def test_gt_mutation_of_calculate_is_rejected(self):
         proj = compile_python_workload(CALCULATE).project
         mutated = mutate_gt_in_project(proj)
@@ -731,6 +776,18 @@ class LiveRattleDecompositionTests(unittest.TestCase):
     def test_commission_tier_sql_theorem(self):
         proj = compile_sql_workload(COMMISSION_TIER).project
         decomp = decompose(proj, name="commission_tier", language="sql")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
+    def test_nullif_sentinel_python_theorem(self):
+        proj = compile_python_workload(NULLIF_SENTINEL).project
+        decomp = decompose(proj, name="nullif_sentinel", language="python")
+        package = prove_package(decomp, verdict=False)
+        self.assertTrue(package.theorem_ok)
+
+    def test_net_margin_guard_sql_theorem(self):
+        proj = compile_sql_workload(NET_MARGIN_GUARD).project
+        decomp = decompose(proj, name="net_margin_guard", language="sql")
         package = prove_package(decomp, verdict=False)
         self.assertTrue(package.theorem_ok)
 
@@ -1012,6 +1069,54 @@ class RewriteRuleTests(unittest.TestCase):
         with self.assertRaises(OverflowError_):
             eval_expr(bad, (INT32_MAX,))
 
+    def test_cmp_literal_left_all_ops(self):
+        a = _col("a", 0, nullable=True)
+        rows = ((None,), (0,), (1,), (-1,), (INT32_MAX,), (INT32_MIN,))
+        for op, flipped in (
+            ("lt", "gt"),
+            ("le", "ge"),
+            ("gt", "lt"),
+            ("ge", "le"),
+            ("eq", "eq"),
+            ("neq", "neq"),
+        ):
+            orig = compare(op, int_lit(0, I32), a)
+            rewritten, note = rewrite_cmp_literal_left(orig)
+            self.assertEqual(note, f"compare:literal-left-{op}", op)
+            self.assertEqual(rewritten.op, flipped)
+            self._check_rows(orig, rewritten, [Field("a", I32, True)], rows)
+        # Two-literal: do not ping-pong.
+        two = compare("lt", int_lit(1, I32), int_lit(2, I32))
+        rewritten, note = rewrite_cmp_literal_left(two)
+        self.assertIsNone(note)
+        # NULL literal is not flipped (F-046 would start evaluating overflowing x).
+        null_lit = Literal(dtype=I32, nullable=True, value=None)
+        overflow = arith("add", _col(), int_lit(1, I32), OverflowMode.ANSI)
+        orig = compare("lt", null_lit, overflow)
+        rewritten, note = rewrite_cmp_literal_left(orig)
+        self.assertIsNone(note)
+
+    def test_coalesce_same_column_and_guard(self):
+        a = _col("a", 0, nullable=True)
+        orig = coalesce(a, a)
+        rewritten, note = rewrite_coalesce_idempotent(orig)
+        self.assertEqual(note, "control:coalesce-same")
+        self.assertIsNone(eval_expr(rewritten, (None,)))
+        self.assertEqual(eval_expr(rewritten, (4,)), 4)
+        extra = _col("extra", 1)
+        same = coalesce(extra, extra)
+        rewritten, note = rewrite_coalesce_idempotent(same)
+        self.assertEqual(note, "control:coalesce-same")
+        overflow = arith("add", _col(), int_lit(1, I32), OverflowMode.ANSI)
+        left = overflow
+        right = arith("add", _col(), int_lit(1, I32), OverflowMode.ANSI)
+        bad = coalesce(left, right)
+        rewritten, note = rewrite_coalesce_idempotent(bad)
+        self.assertIsNone(note)
+        same_obj = coalesce(overflow, overflow)
+        rewritten, note = rewrite_coalesce_idempotent(same_obj)
+        self.assertEqual(note, "control:coalesce-same")
+
     def test_mul_one_preserves_null_and_both_sides(self):
         a = _col("a", 0, nullable=True)
         left = arith("mul", a, int_lit(1, I32), OverflowMode.ANSI)
@@ -1173,6 +1278,46 @@ class RealisticWorkloadTests(unittest.TestCase):
         )
         self.assertGreaterEqual(decomp.helper_count, 1)
 
+    def test_nullif_sentinel_rewrites_and_domain(self):
+        proj = compile_python_workload(NULLIF_SENTINEL).project
+        self.assertGreaterEqual(op_count(proj.outputs[0][1]), 15)
+        decomp = decompose(proj, name="nullif_sentinel", language="python")
+        require_equivalent(
+            decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, NULLIF_SENTINEL.rows)
+        )
+        self.assertEqual(
+            eval_project(decomp.decomp, [(None, 4, 1)])[0][0],
+            eval_project(decomp.orig, [(None, 4, 1)])[0][0],
+        )
+        self.assertEqual(
+            eval_project(decomp.decomp, [(4, 4, 1)])[0][0],
+            eval_project(decomp.orig, [(4, 4, 1)])[0][0],
+        )
+        self.assertGreaterEqual(decomp.helper_count, 1)
+        notes = " ".join(decomp.applied)
+        self.assertTrue(
+            "coalesce-same" in notes or "mul-one" in notes or "sub-zero" in notes,
+            decomp.applied,
+        )
+
+    def test_net_margin_guard_literal_left_and_domain(self):
+        proj = compile_python_workload(NET_MARGIN_GUARD).project
+        self.assertGreaterEqual(op_count(proj.outputs[0][1]), 15)
+        decomp = decompose(proj, name="net_margin_guard", language="python")
+        require_equivalent(
+            decomp.orig, decomp.decomp, rows=union_rows(decomp.orig, NET_MARGIN_GUARD.rows)
+        )
+        notes = " ".join(decomp.applied)
+        self.assertTrue(
+            "literal-left" in notes
+            or "double-not" in notes
+            or "and-true" in notes
+            or "or-false" in notes
+            or "mul-one" in notes,
+            decomp.applied,
+        )
+        self.assertGreaterEqual(decomp.helper_count, 1)
+
     def test_identity_rewrite_binds_helper_to_outer_spec(self):
         """add-zero's outer spec node (eN = child + 0) must be the helper root.
 
@@ -1220,6 +1365,10 @@ class RealisticWorkloadTests(unittest.TestCase):
             (COALESCE_FALLBACK, "sql", compile_sql_workload),
             (COMMISSION_TIER, "python", compile_python_workload),
             (COMMISSION_TIER, "sql", compile_sql_workload),
+            (NULLIF_SENTINEL, "python", compile_python_workload),
+            (NULLIF_SENTINEL, "sql", compile_sql_workload),
+            (NET_MARGIN_GUARD, "python", compile_python_workload),
+            (NET_MARGIN_GUARD, "sql", compile_sql_workload),
         ):
             with self.subTest(name=workload.name, language=language):
                 proj = compile_fn(workload).project
@@ -1232,7 +1381,14 @@ class RealisticWorkloadTests(unittest.TestCase):
                     ceiling = (
                         65
                         if workload
-                        in (FEE_SCHEDULE, CREDIT_LIMIT, COALESCE_FALLBACK, COMMISSION_TIER)
+                        in (
+                            FEE_SCHEDULE,
+                            CREDIT_LIMIT,
+                            COALESCE_FALLBACK,
+                            COMMISSION_TIER,
+                            NULLIF_SENTINEL,
+                            NET_MARGIN_GUARD,
+                        )
                         else MAX_UNFOLD_NAMES
                     )
                     self.assertLessEqual(
@@ -1359,6 +1515,8 @@ class RealisticWorkloadTests(unittest.TestCase):
             CREDIT_LIMIT,
             COALESCE_FALLBACK,
             COMMISSION_TIER,
+            NULLIF_SENTINEL,
+            NET_MARGIN_GUARD,
         ):
             with self.subTest(workload.name):
                 self.assertTrue(cross_ir_equivalent(workload), workload.name)
@@ -1468,6 +1626,9 @@ class BenchHarnessTests(unittest.TestCase):
         self.assertIn("encode_input=", buf.getvalue())
         self.assertIn("columnar_encode=", buf.getvalue())
         self.assertIn("columnar_total=", buf.getvalue())
+        self.assertIn("rows_to_numpy=", buf.getvalue())
+        self.assertIn("numpy_vectorized=", buf.getvalue())
+        self.assertIn("columnar NumPy/Arrow", buf.getvalue())
 
     def test_default_workload_refs_parse(self):
         from rattle_core.decompositions.bench import DEFAULT_BENCH_WORKLOADS
@@ -1497,3 +1658,35 @@ class BenchHarnessTests(unittest.TestCase):
         self.assertEqual(list(rows), rebuilt)
         expected = reference_column(proj, rows)
         self.assertTrue(any(v is None for v in expected) or True)
+
+    def test_numpy_vectorized_sha256_matches_reference(self):
+        from rattle_core.decompositions.bench import (
+            eval_project_numpy,
+            generate_bench_rows,
+            numpy_column_to_list,
+            reference_column,
+            rows_to_numpy,
+            time_numpy_vectorized,
+            values_fingerprint,
+        )
+
+        if not __import__("rattle_core.codec", fromlist=["numpy_available"]).numpy_available():
+            self.skipTest("numpy is not installed")
+        for workload, compile_fn in (
+            (PRICING, compile_python_workload),
+            (TAX_BRACKET, compile_python_workload),
+            (COALESCE_FALLBACK, compile_sql_workload),
+            (NULLIF_SENTINEL, compile_python_workload),
+        ):
+            with self.subTest(workload.name):
+                proj = compile_fn(workload).project
+                rows = generate_bench_rows(proj, 64)
+                expected = reference_column(proj, rows)
+                arrays, masks = rows_to_numpy(proj, rows)
+                values, nulls = eval_project_numpy(proj, arrays, masks)
+                got = numpy_column_to_list(proj.outputs[0][1].dtype, values, nulls)
+                self.assertEqual(got, expected)
+                timed = time_numpy_vectorized(proj, arrays, masks, expected, repeats=1)
+                self.assertTrue(timed["not_a_verdict"])
+                self.assertEqual(timed["sha256"], values_fingerprint(expected))
+                self.assertIn("numpy_vectorized_s", timed)

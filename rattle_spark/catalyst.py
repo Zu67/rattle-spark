@@ -480,6 +480,8 @@ def freeze_expr(expr: Any) -> CatalystNode:
             nullable=nullable,
             children=(freeze_expr(expr.left()), freeze_expr(expr.right())),
         )
+    if cls == "Coalesce":
+        return _freeze_coalesce(expr, dtype, nullable)
     if cls == "CaseWhen":
         children: list[CatalystNode] = []
         raw = expr.branches()
@@ -578,6 +580,14 @@ def eval_catalyst(node: CatalystNode, env: dict[str, SqlValue], overflow: Overfl
         if bool(node.get("has_else", False)):
             return eval_catalyst(node.children[n_branches * 2], env, overflow)
         return None
+    if cls == "Coalesce":
+        if len(node.children) < 2:
+            raise Unsupported("COALESCE needs at least two arguments")
+        for child in node.children:
+            value = eval_catalyst(child, env, overflow)
+            if value is not None:
+                return value
+        return None
     raise Unsupported(f"unsupported expression {cls}")
 
 
@@ -600,6 +610,29 @@ def dtype_from_catalyst(name: str) -> DataType:
     if name == CATALYST_NULL:
         return DataType.NULL
     raise Unsupported(f"unsupported type {name}")
+
+
+def _freeze_coalesce(expr: Any, dtype: str, nullable: bool) -> CatalystNode:
+    """Freeze Spark ``Coalesce`` with ANSI type/nullability checks.
+
+    Spark and ``extract.py`` / ``ir_build.coalesce`` agree: at least two
+    arguments, a single result type, and the result is nullable iff every
+    argument is nullable. Later children are not evaluated once a non-NULL
+    value is found (overflow of a fallback is skipped).
+    """
+    kids = expr.children()
+    children = tuple(freeze_expr(kids.apply(i)) for i in range(int(kids.size())))
+    if len(children) < 2:
+        raise Unsupported("COALESCE needs at least two arguments")
+    for child in children:
+        if child.dtype != dtype:
+            raise Unsupported(f"COALESCE dtype mismatch {dtype} vs {child.dtype}")
+    expected_nullable = all(child.nullable for child in children)
+    if bool(nullable) != expected_nullable:
+        raise Unsupported(
+            "COALESCE nullability must be true iff every argument is nullable"
+        )
+    return CatalystNode(cls="Coalesce", dtype=dtype, nullable=nullable, children=children)
 
 
 def _freeze_inputs(child: Any) -> list[CatalystField]:

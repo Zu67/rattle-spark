@@ -13,7 +13,7 @@ import array
 import struct
 from typing import Any, Optional, Sequence
 
-from rattle_core.types import DataType, Field, SqlValue
+from rattle_core.types import DataType, Field, SqlValue, bounds
 
 TYPE_CODE = {DataType.INT32: 1, DataType.INT64: 2, DataType.BOOL: 3}
 CODE_TYPE = {code: dtype for dtype, code in TYPE_CODE.items()}
@@ -148,7 +148,9 @@ def encode_input_numpy(
         arr = np.asarray(columns[i])
         if arr.shape != (nrows,):
             raise ValueError("column length mismatch")
-        mask = None if nulls is None else np.asarray(nulls[i], dtype=np.bool_)
+        raw_null = None if nulls is None else nulls[i]
+        # ``nulls=[mask, None, None]``: a None entry means that column is all-non-null.
+        mask = None if raw_null is None else np.asarray(raw_null, dtype=np.bool_)
         if mask is not None and mask.shape != (nrows,):
             raise ValueError("nulls length mismatch")
         out.append(TYPE_CODE[field.dtype])
@@ -334,8 +336,71 @@ def _bool_uint8(np, arr, nrows: int):
     return np.where(arr != 0, np.uint8(1), np.uint8(0))
 
 
+def _is_float_value(np, value) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, float):
+        return True
+    dt = getattr(value, "dtype", None)
+    return dt is not None and np.issubdtype(dt, np.floating)
+
+
+def _reject_floating_array(np, arr, dtype: DataType) -> None:
+    """Refuse float dtypes that would truncate ``1.5 → 1`` on integer encode."""
+    if dtype is DataType.BOOL:
+        return
+    if np.issubdtype(arr.dtype, np.floating):
+        raise TypeError("floating-point arrays cannot be encoded as integers")
+
+
+def _check_int_range_numpy(np, arr, dtype: DataType, mask) -> None:
+    """Raise ``OverflowError`` if a non-null integer is outside the target width."""
+    if dtype not in (DataType.INT32, DataType.INT64):
+        return
+    lo, hi = bounds(dtype)
+    live = arr if mask is None else arr[~mask]
+    if getattr(live, "size", len(live) if hasattr(live, "__len__") else 0) == 0:
+        return
+    kind = getattr(live.dtype, "kind", "O")
+    if kind == "O" or kind == "f" or np.issubdtype(live.dtype, np.floating):
+        if kind != "O" and np.issubdtype(live.dtype, np.floating):
+            raise TypeError("floating-point arrays cannot be encoded as integers")
+        for value in live.tolist() if hasattr(live, "tolist") else live:
+            if value is None:
+                continue
+            if _is_float_value(np, value):
+                raise TypeError("floating-point values cannot be encoded as integers")
+            iv = int(value)
+            if iv < lo or iv > hi:
+                raise OverflowError(f"{dtype.value} value {iv} is out of range")
+        return
+    if kind in "iu":
+        mn = int(live.min())
+        mx = int(live.max())
+        if mn < lo or mx > hi:
+            raise OverflowError(
+                f"{dtype.value} value outside [{lo}, {hi}] (min={mn}, max={mx})"
+            )
+        return
+    if np.issubdtype(live.dtype, np.floating):
+        raise TypeError("floating-point arrays cannot be encoded as integers")
+
+
+def _reject_bool_object_none(np, arr, mask) -> None:
+    """``None`` in an object BOOL array is a NULL, not ``False`` — require a mask."""
+    if mask is not None:
+        return
+    kind = getattr(arr.dtype, "kind", "")
+    if getattr(arr, "dtype", None) != object and kind != "O":
+        return
+    for value in arr.tolist() if hasattr(arr, "tolist") else arr:
+        if value is None:
+            raise TypeError("None in BOOL array requires a nulls mask")
+
+
 def _values_from_numpy(np, dtype: DataType, arr, mask, nrows: int) -> bytes:
     if dtype is DataType.BOOL:
+        _reject_bool_object_none(np, arr, mask)
         out = np.zeros(nrows, dtype=np.uint8)
         packed = _bool_uint8(np, arr, nrows)
         if mask is None:
@@ -344,6 +409,8 @@ def _values_from_numpy(np, dtype: DataType, arr, mask, nrows: int) -> bytes:
             live = ~mask
             out[live] = packed[live]
         return out.tobytes()
+    _reject_floating_array(np, arr, dtype)
+    _check_int_range_numpy(np, arr, dtype, mask)
     np_dtype = np.dtype("<i4") if dtype is DataType.INT32 else np.dtype("<i8")
     vals = np.zeros(nrows, dtype=np_dtype)
     src = np.asarray(arr, dtype=np_dtype)
@@ -358,19 +425,10 @@ def _values_from_numpy(np, dtype: DataType, arr, mask, nrows: int) -> bytes:
 def _encode_column_numpy(np, dtype: DataType, column: Sequence[SqlValue], nrows: int) -> tuple[bytes, bytes]:
     if nrows == 0:
         return b"", b""
-    try:
-        if dtype is DataType.BOOL:
-            raw = np.asarray(column)
-            if getattr(raw.dtype, "kind", "") == "O":
-                raise TypeError("object bool column")
-            arr = _bool_uint8(np, raw, nrows)
-        elif dtype is DataType.INT32:
-            arr = np.asarray(column, dtype=np.dtype("<i4"))
-        else:
-            arr = np.asarray(column, dtype=np.dtype("<i8"))
-    except (TypeError, ValueError, OverflowError):
-        nulls = np.fromiter((v is None for v in column), dtype=np.bool_, count=nrows)
-        if dtype is DataType.BOOL:
+    raw = np.asarray(column)
+    if dtype is DataType.BOOL:
+        if getattr(raw.dtype, "kind", "") == "O":
+            nulls = np.fromiter((v is None for v in column), dtype=np.bool_, count=nrows)
             filled = np.zeros(nrows, dtype=np.uint8)
             live = ~nulls
             if live.any():
@@ -379,6 +437,12 @@ def _encode_column_numpy(np, dtype: DataType, column: Sequence[SqlValue], nrows:
                     dtype=np.uint8,
                 )
             return _validity_from_null_mask(np, nulls, nrows), filled.tobytes()
+        arr = _bool_uint8(np, raw, nrows)
+        return _all_valid_bits(nrows), np.ascontiguousarray(arr).tobytes()
+    _reject_floating_array(np, raw, dtype)
+    if getattr(raw.dtype, "kind", "") == "O":
+        nulls = np.fromiter((v is None for v in column), dtype=np.bool_, count=nrows)
+        _check_int_range_numpy(np, raw, dtype, nulls)
         np_dtype = np.dtype("<i4") if dtype is DataType.INT32 else np.dtype("<i8")
         filled = np.zeros(nrows, dtype=np_dtype)
         live = ~nulls
@@ -387,6 +451,9 @@ def _encode_column_numpy(np, dtype: DataType, column: Sequence[SqlValue], nrows:
                 [int(v) for v, n in zip(column, nulls) if not n], dtype=np_dtype
             )
         return _validity_from_null_mask(np, nulls, nrows), filled.tobytes()
+    _check_int_range_numpy(np, raw, dtype, None)
+    np_dtype = np.dtype("<i4") if dtype is DataType.INT32 else np.dtype("<i8")
+    arr = np.asarray(raw, dtype=np_dtype)
     return _all_valid_bits(nrows), np.ascontiguousarray(arr).tobytes()
 
 
