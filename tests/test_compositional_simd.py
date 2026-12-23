@@ -354,6 +354,58 @@ class EmitterHygieneTests(unittest.TestCase):
             package = emit_package(decomp, variant=SIMD_VARIANT)
         self.assertNotIn("known.(", package.proofs_text)
 
+    def test_clamped_kpi_helper_post_symbols_are_declared(self):
+        decomp = decompose(
+            compile_python_workload(CLAMPED_KPI).project,
+            name="clamped_kpi",
+            language="python",
+        )
+        with using_decomposition("F"):
+            package = emit_package(decomp, variant=SIMD_VARIANT)
+        specs = package.specs_text
+        declared = _declared_pub_names(specs)
+        ident_re = re.compile(r"\b(e\d+_[a-z0-9_]+)\b")
+        posts: list[tuple[str, str]] = []
+        lines = specs.splitlines()
+        index = 0
+        while index < len(lines):
+            start = re.match(r"abbrev pub (eval_tile8_part_\d+_post) :", lines[index])
+            if start is None:
+                index += 1
+                continue
+            name = start.group(1)
+            body = [lines[index]]
+            index += 1
+            while index < len(lines) and not (
+                lines[index].startswith(("abbrev pub ", "unfoldable pub "))
+                or (lines[index].startswith("pub ") and " :" in lines[index])
+            ):
+                body.append(lines[index])
+                index += 1
+            posts.append((name, "\n".join(body)))
+        self.assertTrue(posts, specs)
+        for name, body in posts:
+            for symbol in ident_re.findall(body):
+                self.assertIn(symbol, declared, f"{name} names undeclared {symbol}")
+            self.assertNotIn("e3_b0_over", body)
+            self.assertNotIn("e3_b0_val", body)
+            self.assertNotIn("e3_b0_null", body)
+
+    def test_case_v_select_all_ones_rw_reduces_cond_255(self):
+        pre = deep_compound_20()
+        with using_decomposition("F", chunk_size=12):
+            source, specs, proofs, _inv = _simd_bundle(pre)
+        _assert_well_formed(self, source, proofs, specs)
+        self.assertIn("fn eval_tile8_part_0(", source)
+        helper = proofs.split("pub eval_tile8_part_0-returns", 1)[1]
+        helper = helper.split("pub eval_tile8-returns", 1)[0]
+        self.assertIn("let ht255 : test_bit 255 k ≡ true =", helper)
+        self.assertRegex(
+            helper,
+            r"rw \(h\d+ k hk.*ht255, test_bit-two-pow-sub-one 8 k, "
+            r"sym \(tile_lane_z known\.",
+        )
+
     def test_bool_helper_val_matches_returned_bits_step(self):
         pre = deep_compound_20()
         with using_decomposition("F", chunk_size=12):

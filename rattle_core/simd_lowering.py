@@ -365,6 +365,7 @@ def generate_eval_tile8(
     )
     generate_eval_tile8.last_simd_plan = simd_plan  # type: ignore[attr-defined]
     generate_eval_tile8.last_decomp = cfg  # type: ignore[attr-defined]
+    generate_eval_tile8.last_spec_plan = spec_plan  # type: ignore[attr-defined]
     if not simd_plan.monolithic:
         return _generate_eval_tile8_composed(project, impl_plan, simd_plan)
     lowering = Lowering(project, plan=impl_plan)
@@ -783,15 +784,75 @@ eval_tile8_post {names} =
 """
 
 
-def _part_val_eq(expr: Expr, ident: str, lane_args: str) -> str:
-    spec_id = f"{ident}_b0" if isinstance(expr, CaseWhen) else ident
+def _spec_expr_for(
+    ident: str,
+    fallback: Expr,
+    spec_plan: HelperPlan | None = None,
+) -> Expr:
+    """Spec-plan expression for ``ident``, else the SIMD/impl fallback."""
+    plan = (
+        spec_plan
+        if spec_plan is not None
+        else getattr(generate_eval_tile8, "last_spec_plan", None)
+    )
+    if plan is not None:
+        idx = _ident_index(ident)
+        if idx is not None and idx < len(plan.nodes):
+            return plan.nodes[idx].expr
+    return fallback
+
+
+def _helper_spec_id(
+    ident: str,
+    expr: Expr,
+    *,
+    spec_plan: HelperPlan | None = None,
+    declared: set[str] | None = None,
+) -> str:
+    """Stem used in helper posts / ``n*_`` facts: ``eN_b0`` only when declared.
+
+    SIMD lowering may keep a CASE at an ident whose spec node is arith
+    (identity rewrite, orig≠decomp). ``eval_tile8_part_i_post`` must name
+    the spec functions that ``specs/Lib.antt`` actually declared.
+    """
+    spec_expr = _spec_expr_for(ident, expr, spec_plan)
+    b0 = f"{ident}_b0"
+    if declared is not None:
+        if f"{b0}_over" in declared or f"{b0}_val" in declared:
+            return b0
+        return ident
+    return b0 if isinstance(spec_expr, CaseWhen) else ident
+
+
+def _ident_is_spec_case(ident: str, expr: Expr) -> bool:
+    """True when the spec (not the SIMD impl) for ``ident`` is a CASE."""
+    return isinstance(_spec_expr_for(ident, expr), CaseWhen)
+
+
+def _part_val_eq(
+    expr: Expr,
+    ident: str,
+    lane_args: str,
+    *,
+    spec_plan: HelperPlan | None = None,
+    declared: set[str] | None = None,
+) -> str:
+    spec_id = _helper_spec_id(
+        ident, expr, spec_plan=spec_plan, declared=declared
+    )
     if expr.dtype is DataType.BOOL:
         return f"tile_bit out_bits k ≡ ({spec_id}_val {lane_args})"
     return f"tile_lane out k ≡ ({spec_id}_val {lane_args})"
 
 
 def generate_tile8_part_spec(
-    project: Project, ident: str, fn_name: str, expr: Expr
+    project: Project,
+    ident: str,
+    fn_name: str,
+    expr: Expr,
+    *,
+    spec_plan: HelperPlan | None = None,
+    declared: set[str] | None = None,
 ) -> str:
     """Verified pre/post for one coarse ``eval_tile8_part_i`` helper.
 
@@ -801,10 +862,14 @@ def generate_tile8_part_spec(
     """
     binders, tys = _spec_binders(project)
     lane_args = _lane_e0_args(project)
-    spec_id = f"{ident}_b0" if isinstance(expr, CaseWhen) else ident
+    spec_id = _helper_spec_id(
+        ident, expr, spec_plan=spec_plan, declared=declared
+    )
     over_tm = f"{spec_id}_over {lane_args}"
     null_tm = f"{spec_id}_null {lane_args}"
-    val_eq = _part_val_eq(expr, ident, lane_args)
+    val_eq = _part_val_eq(
+        expr, ident, lane_args, spec_plan=spec_plan, declared=declared
+    )
     if expr.dtype is DataType.BOOL:
         params = f"{tys} → ℕ → ℕ → ℕ → ℕ → Type 0"
         names = f"{binders} active out_valid out_bits out_ovf"
@@ -998,7 +1063,14 @@ def generate_tile8_part_specs(
     for chunk in simd_plan.unique_helpers():
         node = by_index[chunk.index]
         lines.append(
-            generate_tile8_part_spec(project, chunk.ident, chunk.fn_name, node.expr)
+            generate_tile8_part_spec(
+                project,
+                chunk.ident,
+                chunk.fn_name,
+                node.expr,
+                spec_plan=spec_plan,
+                declared=declared,
+            )
         )
     typed, names = _e0_row_binders(project)
     seen: set[tuple[str, str]] = set()
@@ -1407,7 +1479,7 @@ def _over_tm(idx: int | str | None, args: str) -> str:
     st = _step_by_idx(idx)
     if st is None:
         return "⊥"
-    spec_id = f"{st.ident}_b0" if isinstance(st.expr, CaseWhen) else st.ident
+    spec_id = _helper_spec_id(st.ident, st.expr)
     return f"{spec_id}_over {args}"
 
 
@@ -4170,6 +4242,22 @@ def _case_hv_else(
     return pre, else_true or "hk", cv_eq, bits_eq_facts
 
 
+def _has_out_select(step: NodeStep, calls: list[SimdCall]) -> bool:
+    """True when this CASE also copies into ``out`` with a 255-mask ``v_select``.
+
+    Helper INT tiles end with ``v_select(out, 255, vals, vals)``. Unfolding
+    that post yields ``cond (test_bit 255 k) (lane_z x) (lane_z x)``, which
+    must rewrite to ``tile_lane x`` via ``test_bit-two-pow-sub-one`` and
+    ``tile_lane_z``.
+    """
+    return any(
+        i < len(calls)
+        and calls[i].post == "v_select_post"
+        and calls[i].dest == "out"
+        for i in step.call_idxs
+    )
+
+
 def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
     """Split on WHEN take-bits; rewrite `v_select_post`; close with child `n*_val`."""
     takes, then_idxs, cond_idxs, else_idx = _case_branch_idxs(step)
@@ -4180,6 +4268,12 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
     ]
     sel_rws = _csv(*reversed(sel_hyps))
     sel_unfold = "          unfold v_select_post in\n" if sel_hyps else ""
+    all_ones = _has_out_select(step, calls)
+    ones_rw = (
+        "ht255, test_bit-two-pow-sub-one 8 k"
+        if all_ones
+        else ""
+    )
     cv_lets = ", ".join(
         f"known.{name}.is"
         for name in step.lets
@@ -4255,13 +4349,19 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             # `_bits` lets already orient outer ≡ inner; `sym` inverts that.
             bits_rw = _csv(*reversed(bits_eq))
             use_sel = bool(sel_hyps)
+            else_lane = (
+                _step_lane_z_rw(_step_by_idx(else_idx))
+                if all_ones
+                else _nested_child_lane(else_idx)
+            )
             rw_list = _csv(
                 bits_rw,
                 sel_rws,
                 "bit_at_eq _ k",
                 else_true if use_sel else "",
                 *skip_names,
-                _nested_child_lane(else_idx),
+                ones_rw,
+                else_lane,
                 bridge_rw,
                 extra_rw,
             )
@@ -4342,6 +4442,11 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
         # those names still occur. After vtkhit + nested `eN_val` unfolds,
         # the parent taken name is often gone and `nv{j}_sk` only matches
         # the `false` endpoint inside the unfolded child.
+        then_lane = (
+            _step_lane_z_rw(_step_by_idx(then_idx))
+            if all_ones
+            else _nested_child_lane(then_idx)
+        )
         rw_list = _csv(
             bits_rw,
             sel_rws,
@@ -4351,7 +4456,8 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             tk,
             off_hyps if use_sel else "",
             then_bridge_rw,
-            _nested_child_lane(then_idx),
+            ones_rw,
+            then_lane,
             extra_rw,
         )
         return (
@@ -4370,15 +4476,22 @@ def _case_val_tactic(step: NodeStep, calls: list[SimdCall], args: str) -> str:
             f"      ]"
         )
 
+    ones_let = (
+        "      let ht255 : test_bit 255 k ≡ true =\n"
+        "        grind_qf only (hk, test_bit-two-pow-sub-one 8 k) in\n"
+        if all_ones
+        else ""
+    )
     if not takes:
-        rw_list = _csv(sel_rws)
+        rw_list = _csv(sel_rws, ones_rw)
         if rw_list:
             return (
-                f"λ nover hvalid. rw ({rw_list}) "
+                f"λ nover hvalid.\n{ones_let}"
+                f"      rw ({rw_list}) "
                 f"(grind_qf only (hk, hvalid, bit_at_eq _ k))"
             )
         return "λ nover hvalid. grind_qf only (hk, hvalid, bit_at_eq _ k)"
-    return f"λ nover hvalid.\n      {nest(0)}"
+    return f"λ nover hvalid.\n{ones_let}      {nest(0)}"
 
 
 def _nested_case(step: NodeStep) -> bool:
@@ -4710,15 +4823,23 @@ def generate_tile8_proof(
     # Unfold SIMD posts + eval_tile8_post. Per-node `e{i}_*` stay `abbrev`
     # (they compute in that node's goal). Root `e0_*` are unfoldable: unfold
     # them only for non-CASE kernels (small cone). CASE n0 uses abbrev `e0_b0_*`.
+    # Use the spec node's shape, not the SIMD impl: a helper may be a CASE
+    # whose spec ident is arith (`e3` vs `e3_b0`).
+    root_spec_case = _ident_is_spec_case(root_ident, expr)
     unfold_root = (
         {f"{root_ident}_null", f"{root_ident}_val", f"{root_ident}_over"}
-        if not isinstance(expr, CaseWhen)
+        if not root_spec_case
         else {
             f"{e.ident}_{suffix}_over"
             for e in steps
-            if isinstance(e.expr, CaseWhen)
+            if _ident_is_spec_case(e.ident, e.expr)
             for suffix in (
-                *(f"b{j}" for j in range(len(e.expr.branches))),
+                *(
+                    f"b{j}"
+                    for j in range(
+                        len(_spec_expr_for(e.ident, e.expr).branches)  # type: ignore[union-attr]
+                    )
+                ),
                 "else",
             )
         }
@@ -4728,7 +4849,7 @@ def generate_tile8_proof(
             # `eN_over`, so open it where the two meet.
             f"{e.ident}_{suffix}"
             for e in steps
-            if _nested_case(e)
+            if _nested_case(e) and _ident_is_spec_case(e.ident, e.expr)
             for suffix in ("null", "val", "over")
         }
     )
@@ -4769,7 +4890,8 @@ def generate_tile8_proof(
         ovf_hyps = _node_hyps(step, calls, "ovf")
         val_hyps = _node_hyps(step, calls, "val")
         valid_hyps = _node_hyps(step, calls, "valid")
-        spec_id = f"{step.ident}_b0" if isinstance(step.expr, CaseWhen) else step.ident
+        spec_id = _helper_spec_id(step.ident, step.expr)
+        spec_case = _ident_is_spec_case(step.ident, step.expr)
         if isinstance(step.expr, Literal) and step.expr.dtype is not DataType.BOOL:
             lit_v = int(step.expr.value) if step.expr.value is not None else 0
             z_lit = antt_int(lit_v)
@@ -4837,8 +4959,13 @@ def generate_tile8_proof(
             ovf_tactic = f"zero_ovf {active_t} k hk"
         elif arith_ovf is not None:
             ovf_tactic = arith_ovf
-        elif isinstance(step.expr, CaseWhen):
+        elif spec_case:
             ovf_tactic = _case_ovf_tactic(step, calls, ovf_t, active_t, args)
+        elif isinstance(step.expr, CaseWhen):
+            # SIMD CASE at a non-CASE spec ident: do not name undeclared
+            # `eN_b0_*`. Close against the declared `eN_*` with local grind.
+            unfold_ovf = _unfold_local(ovf_posts + spec_over)
+            ovf_tactic = f"{unfold_ovf}grind only ({ovf_hyps})"
         elif ovf_t == "0" and isinstance(step.expr, Arith):
             # LEGACY arith: the spec overflow is ⊥, refuted by the zero mask.
             ovf_tactic = _quiet_ovf_tactic(step, args)
@@ -4853,13 +4980,18 @@ def generate_tile8_proof(
         else:
             unfold_ovf = _unfold_local(ovf_posts + spec_over)
             ovf_tactic = f"{unfold_ovf}grind only ({ovf_hyps})"
-        if isinstance(step.expr, CaseWhen):
+        if spec_case:
             # Do not unfold `v_select_post` into the whole n0_* body: each
             # closer already `rw`s the 1–2 local `h{i} k hk` projections.
             unfold_val = ""
             unfold_valid = ""
             val_tactic = _case_val_tactic(step, calls, args)
             valid_tactic = _case_valid_tactic(step, calls, args)
+        elif isinstance(step.expr, CaseWhen):
+            unfold_val = _unfold_local(val_posts + spec_val)
+            unfold_valid = _unfold_local(valid_posts + spec_val)
+            val_tactic = f"grind only ({val_hyps})"
+            valid_tactic = f"grind only ({valid_hyps})"
         elif isinstance(step.expr, (And, Or)):
             unfold_val = ""
             unfold_valid = ""
@@ -4968,7 +5100,7 @@ def generate_tile8_proof(
     )
     if is_helper:
         if expr.dtype is DataType.BOOL and bits_mask is not None:
-            spec_id = f"{root_ident}_b0" if isinstance(expr, CaseWhen) else root_ident
+            spec_id = _helper_spec_id(root_ident, expr)
             masked_val = (
                 f"    let n{root_idx}_val_out : "
                 f"(¬ ({spec_id}_over {args})) → "
