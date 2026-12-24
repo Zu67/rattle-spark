@@ -4709,7 +4709,20 @@ def _hact_from_hv(idx: str, hv: str) -> tuple[str, str | None]:
         f"known.{n}.is"
         for n in st.lets
         if n.endswith(
-            ("_cv", "_live", "_and_live", "_or_live", "_take", "_lc", "_nl")
+            (
+                "_cv",
+                "_live",
+                "_and_live",
+                "_or_live",
+                "_right_active",
+                "_take",
+                "_lc",
+                "_nl",
+                "_else",
+                "_miss",
+                "_taken",
+                "_bits",
+            )
         )
     )
     extra_part = f", {extra}" if extra else ""
@@ -4718,7 +4731,7 @@ def _hact_from_hv(idx: str, hv: str) -> tuple[str, str | None]:
         f"          elim (bool_dec (test_bit {active} k)) [\n"
         f"            inl ok ↦ ok\n"
         f"          | inr nact ↦ absurd (grind_qf only ({hv}, nact, tile_bit_eq _ k, "
-        f"test_bit-bit_and _ _ k{extra_part}))\n"
+        f"test_bit-bit_and _ _ k, test_bit-bit_or _ _ k{extra_part}))\n"
         f"          ] in\n"
     )
     return lets, name

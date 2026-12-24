@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Iterator, Sequence
 
-from rattle_core.helpers import TNode, is_leaf, number_nodes, op_count
+from rattle_core.helpers import TNode, is_leaf, number_nodes
 from rattle_core.ir import (
     And,
     Arith,
@@ -687,9 +687,7 @@ def _dag_reuse_indices(
     for node in nodes:
         if is_leaf(node.expr) or node.index == 0:
             continue
-        n_ops = ops.get(node.index)
-        if n_ops is None:
-            n_ops = op_count(node.expr)
+        n_ops = ops.get(node.index, 0)
         if n_ops < config.min_reuse_ops:
             continue
         key = keys[node.index]
@@ -740,7 +738,7 @@ def plan_simd_decomposition(
         return SimdDecompPlan(cfg, (), frozenset(), (), (), True, ())
     root = nodes[0]
     subtree_ops, _subtree_cost = _subtree_metrics(root)
-    total_ops = subtree_ops.get(root.index, op_count(expr))
+    total_ops = subtree_ops.get(root.index, 0)
     if cfg.strategy is DecompositionStrategy.A_MONOLITHIC:
         return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
     if not cfg.apply_to_simd:
@@ -803,7 +801,7 @@ def plan_simd_decomposition(
                 ident=ident(repr_index if index in reuse else index),
                 site_ident=ident(index),
                 fn_name=fn_by_repr[repr_index],
-                ops=subtree_ops.get(node.index, op_count(node.expr)),
+                ops=subtree_ops.get(node.index, 0),
                 canonical="",
                 repr_index=repr_index,
                 reused=index in reuse,

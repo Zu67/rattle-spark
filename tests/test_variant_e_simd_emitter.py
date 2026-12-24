@@ -653,6 +653,10 @@ class BoolNestedCaseBitFramingTests(unittest.TestCase):
             proofs,
             r"grind_qf only \(n\d+_valid nlefts hactive",
         )
+        self.assertRegex(
+            proofs,
+            r"absurd \(grind_qf only \([^)]*known\.s\d+_else\.is",
+        )
         self.assertNotIn("axiom", proofs)
 
     def test_theorem_does_not_unfold_tile_bit_globally(self):
