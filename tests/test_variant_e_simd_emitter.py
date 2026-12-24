@@ -655,7 +655,11 @@ class BoolNestedCaseBitFramingTests(unittest.TestCase):
         )
         self.assertRegex(
             proofs,
-            r"absurd \(grind_qf only \([^)]*known\.s\d+_else\.is",
+            r"absurd \(grind only \([^)]*zero-test_bit k",
+        )
+        self.assertRegex(
+            proofs,
+            r"absurd \(grind only \([^)]*known\.s\d+_else\.is",
         )
         self.assertNotIn("axiom", proofs)
 

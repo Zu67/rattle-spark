@@ -4730,8 +4730,9 @@ def _hact_from_hv(idx: str, hv: str) -> tuple[str, str | None]:
         f"        let {name} : test_bit {active} k ≡ true =\n"
         f"          elim (bool_dec (test_bit {active} k)) [\n"
         f"            inl ok ↦ ok\n"
-        f"          | inr nact ↦ absurd (grind_qf only ({hv}, nact, tile_bit_eq _ k, "
-        f"test_bit-bit_and _ _ k, test_bit-bit_or _ _ k{extra_part}))\n"
+        f"          | inr nact ↦ absurd (grind only (hk, {hv}, nact, tile_bit_eq _ k, "
+        f"test_bit-bit_and _ _ k, test_bit-bit_or _ _ k, test_bit-two-pow-sub-one 8 k, "
+        f"zero-test_bit k{extra_part}))\n"
         f"          ] in\n"
     )
     return lets, name
