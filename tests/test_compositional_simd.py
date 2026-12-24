@@ -253,6 +253,8 @@ class NestedCaseStrategyTests(unittest.TestCase):
                 self.assertIn("CaseWhen", type(pre.outputs[0][1]).__name__)
                 self.assertIn("_take", source)
                 self.assertIn("known.args.out.new", proofs)
+                self.assertNotRegex(proofs, r"tile_lane_z known\.in_\d+\.result")
+                self.assertRegex(proofs, r"tile_lane_z known\.args\.in_\d+\.now")
 
     def test_nested_case_arith_splits_under_spec_aware(self):
         pre = nested_case_arith(extra_adds=24)
@@ -423,7 +425,7 @@ class EmitterHygieneTests(unittest.TestCase):
         self.assertTrue(bool_helpers, proofs[-2500:])
         for chunk in bool_helpers:
             self.assertRegex(chunk, r"tile_bit known\.s\d+_bits\.result k")
-            self.assertRegex(chunk, r"\(n\d+_ovf, n\d+_val_out, n\d+_valid\)")
+            self.assertRegex(chunk, r"\(n\d+_ovf(?:_out)?, n\d+_val_out, n\d+_valid\)")
             self.assertTrue(
                 any(f"known.{name}.result" in chunk for name in bits_lets),
                 chunk[:800],
