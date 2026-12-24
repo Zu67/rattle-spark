@@ -305,6 +305,29 @@ def kleene_or_chain(ops: int) -> Project:
     )
 
 
+def gated_case_inside_compare() -> Project:
+    """AND-gated INT CASE used as the left child of Compare."""
+    a, b = col("a", 0), col("b", 1)
+    inner = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=((_gt(b, 0), a),),
+        otherwise=b,
+    )
+    cmp = Compare(DataType.BOOL, True, "gt", inner, lit(0))
+    expr = And(
+        DataType.BOOL,
+        True,
+        _gt(a, 0),
+        cmp,
+    )
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
 def bool_case_inside_kleene_or() -> Project:
     """BOOL CASE used as an operand of Kleene-OR."""
     a, b = col("a", 0), col("b", 1)
@@ -608,8 +631,28 @@ class BoolNestedCaseBitFramingTests(unittest.TestCase):
             proofs,
             r"grind_qf only \(n\d+_valid [^)]*tile_bit_eq _ k\)",
         )
+        self.assertRegex(
+            proofs,
+            r"grind_qf only \(n\d+_val nlefts hvbit, hvbit, hbit, n\d+_valid nlefts, hvskip, tile_bit_eq _ k\)",
+        )
         self.assertIn("kleene_or_val", proofs)
         self.assertIn("kleene_or_valid", proofs)
+        self.assertNotIn("axiom", proofs)
+
+    def test_gated_case_inside_compare_passes_hactive(self):
+        pre = gated_case_inside_compare()
+        source, specs, proofs, _inv = _simd_bundle(pre)
+        _assert_variant_e(pre, source, proofs)
+        self.assertIn("v_kleene_and_post", proofs)
+        self.assertRegex(
+            proofs,
+            r"let n\d+_valid :\s*\(¬ e\d+_b0_over[\s\S]*?\) → "
+            r"\(test_bit known\.s\d+_and_live\.result k ≡ true\) →",
+        )
+        self.assertRegex(
+            proofs,
+            r"grind_qf only \(n\d+_valid nlefts hactive",
+        )
         self.assertNotIn("axiom", proofs)
 
     def test_theorem_does_not_unfold_tile_bit_globally(self):
@@ -814,6 +857,9 @@ class VariantESimdEmitterTheoremTests(unittest.TestCase):
 
     def test_bool_case_inside_kleene_or(self):
         self._theorem(bool_case_inside_kleene_or())
+
+    def test_gated_case_inside_compare(self):
+        self._theorem(gated_case_inside_compare())
 
     def test_nullable_ansi_chain_monolithic(self):
         self._theorem(add_chain(10), strategy="A")

@@ -45,8 +45,8 @@ from rattle_core.ir import (
     IsNull,
     Not,
     Or,
-    can_overflow,
 )
+from rattle_core.types import DataType
 
 # Coarse floor: tiny 1–2 op helpers add ``-O3`` call-boundary cost without
 # helping the checker. Keep SIMD chunks in this band.
@@ -315,8 +315,25 @@ class SimdDecompPlan:
         return len(self.unique_helpers())
 
 
-def proof_cost(expr: Expr) -> int:
-    """Relative AnTT cost: CASE / overflow / nullable predicates outweigh arith."""
+def _node_can_overflow(expr: Expr) -> bool:
+    """Overflow of this node alone (no subtree walk)."""
+    if isinstance(expr, Arith) and expr.overflow.traps:
+        return True
+    return (
+        isinstance(expr, Cast)
+        and expr.overflow.traps
+        and expr.child.dtype is DataType.INT64
+        and expr.dtype is DataType.INT32
+    )
+
+
+def proof_cost(expr: Expr, *, overflows: bool | None = None) -> int:
+    """Relative AnTT cost: CASE / overflow / nullable predicates outweigh arith.
+
+    Pass ``overflows`` from a bottom-up ``can_ovf_map`` so linear-chain
+    planning stays O(N). The default uses only this node's overflow, not
+    ``ir.can_overflow``'s quadratic subtree walk.
+    """
     if is_leaf(expr):
         return 0
     if isinstance(expr, CaseWhen):
@@ -326,7 +343,8 @@ def proof_cost(expr: Expr) -> int:
     if isinstance(expr, Compare):
         return 3
     if isinstance(expr, Arith):
-        return 3 if can_overflow(expr) else 1
+        ovf = _node_can_overflow(expr) if overflows is None else overflows
+        return 3 if ovf else 1
     return 2
 
 
@@ -427,25 +445,39 @@ def _key_counts(nodes: Sequence[TNode], keys: dict[int, int]) -> dict[int, int]:
 
 
 def _subtree_metrics(root: TNode) -> tuple[dict[int, int], dict[int, int]]:
-    """Ops and proof-cost of every subtree in one post-order pass."""
+    """Ops and proof-cost of every subtree in one post-order pass.
+
+    ``can_overflow`` is accumulated bottom-up (``can_ovf_map``) so each
+    ``proof_cost`` is O(1) instead of walking the subtree again.
+    """
     ops: dict[int, int] = {}
     cost: dict[int, int] = {}
+    can_ovf_map: dict[int, bool] = {}
     for node in _post_order(root):
+        ovf = _node_can_overflow(node.expr)
         n_ops = 1
-        n_cost = proof_cost(node.expr)
+        n_cost = 0
         for child in node.children:
+            child_ovf = can_ovf_map.get(child.index)
+            if child_ovf is None:
+                child_ovf = _node_can_overflow(child.expr)
+                can_ovf_map[child.index] = child_ovf
+            ovf = ovf or child_ovf
             if is_leaf(child.expr):
                 continue
             n_ops += ops.get(child.index, 1)
-            n_cost += cost.get(child.index, proof_cost(child.expr))
+            n_cost += cost.get(child.index, 0)
+        can_ovf_map[node.index] = ovf
+        n_cost += proof_cost(node.expr, overflows=ovf)
         ops[node.index] = n_ops
         cost[node.index] = n_cost
     if is_leaf(root.expr):
         ops[root.index] = 0
         cost[root.index] = 0
     elif root.index not in ops:
+        ovf = _node_can_overflow(root.expr)
         ops[root.index] = 1
-        cost[root.index] = proof_cost(root.expr)
+        cost[root.index] = proof_cost(root.expr, overflows=ovf)
     return ops, cost
 
 
@@ -563,14 +595,23 @@ def _split_helpers(
     use_cost = strategy is DecompositionStrategy.E_COST_BASED
     inlined_ops: dict[int, int] = {}
     inlined_cost: dict[int, int] = {}
+    can_ovf_map: dict[int, bool] = {}
     for node in _post_order(root):
+        ovf = _node_can_overflow(node.expr)
         n_ops = 1
-        n_cost = proof_cost(node.expr)
+        n_cost = 0
         for child in node.children:
+            child_ovf = can_ovf_map.get(child.index)
+            if child_ovf is None:
+                child_ovf = _node_can_overflow(child.expr)
+                can_ovf_map[child.index] = child_ovf
+            ovf = ovf or child_ovf
             if is_leaf(child.expr) or child.index in helper_indices:
                 continue
             n_ops += inlined_ops.get(child.index, 1)
-            n_cost += inlined_cost.get(child.index, proof_cost(child.expr))
+            n_cost += inlined_cost.get(child.index, 0)
+        can_ovf_map[node.index] = ovf
+        n_cost += proof_cost(node.expr, overflows=ovf)
         inlined_ops[node.index] = n_ops
         inlined_cost[node.index] = n_cost
         if _under_reused_copy(node.index, parent, skip):

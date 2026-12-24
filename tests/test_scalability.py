@@ -389,7 +389,7 @@ class DeepChainTests(unittest.TestCase):
                     self.assertGreaterEqual(chunk.ops, 8, chunk)
             self.assertLess(
                 elapsed[-1],
-                3.0,
+                0.5,
                 f"5000-op {strategy} plan took {elapsed[-1]:.3f}s",
             )
             self.assertLess(
