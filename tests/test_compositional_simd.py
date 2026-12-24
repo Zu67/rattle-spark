@@ -79,6 +79,34 @@ def _shared_add_diamond(inner_ops: int = 12) -> Project:
     )
 
 
+def _wide_add_tree(ops: int) -> Project:
+    """Balanced binary tree of ANSI adds with ``ops`` internal nodes."""
+    a = col("a", 0)
+    b = col("b", 1)
+    nodes: list = [a if i % 2 == 0 else b for i in range(ops + 1)]
+    while len(nodes) > 1:
+        nxt: list = []
+        for index in range(0, len(nodes) - 1, 2):
+            nxt.append(
+                Arith(
+                    dtype=DataType.INT32,
+                    nullable=True,
+                    op="add",
+                    left=nodes[index],
+                    right=nodes[index + 1],
+                    overflow=OverflowMode.ANSI,
+                )
+            )
+        if len(nodes) % 2:
+            nxt.append(nodes[-1])
+        nodes = nxt
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", nodes[0]),),
+        OverflowMode.ANSI,
+    )
+
+
 def _nullable_case_over_chain(chain_ops: int = 20) -> Project:
     """CASE / nullable predicate whose THEN is a long ANSI chain (helper split)."""
     a = col("a", 0)
@@ -430,6 +458,51 @@ class EmitterHygieneTests(unittest.TestCase):
                 any(f"known.{name}.result" in chunk for name in bits_lets),
                 chunk[:800],
             )
+
+
+class ChainedIntHelperTests(unittest.TestCase):
+    def test_linear_chain_helpers_bind_overflow_tuple(self):
+        pre = add_chain(25)
+        self.assertGreaterEqual(op_count(pre.outputs[0][1]), 25)
+        for strategy in ("B", "F"):
+            with self.subTest(strategy=strategy), using_decomposition(strategy, chunk_size=12):
+                plan = plan_simd_decomposition(pre.outputs[0][1], strategy)
+                source, specs, proofs, _inv = _simd_bundle(pre)
+                _assert_well_formed(self, source, proofs, specs)
+                self.assertFalse(plan.monolithic)
+                self.assertGreaterEqual(len(plan.unique_helpers()), 2)
+                self.assertIn("fn eval_tile8_part_0(", source)
+                helpers = proofs.split("pub eval_tile8-returns", 1)[0]
+                self.assertRegex(
+                    helpers,
+                    r"\(n\d+_ovf(?:_out)?, n\d+_val, n\d+_valid\)",
+                )
+                self.assertRegex(helpers, r"let n\d+_part = h\d+ k hk")
+                if re.search(r"let s\d+_ret_ovf = ", source):
+                    self.assertRegex(helpers, r"let n\d+_ovf_out :")
+                    self.assertRegex(
+                        helpers,
+                        r"\(n\d+_ovf_out, n\d+_val, n\d+_valid\)",
+                    )
+
+
+class WideTreeFanInTests(unittest.TestCase):
+    def test_wide_tree_splits_and_emits_helper_boundary_facts(self):
+        pre = _wide_add_tree(31)
+        self.assertGreaterEqual(op_count(pre.outputs[0][1]), 31)
+        with using_decomposition("B", chunk_size=12):
+            plan = plan_simd_decomposition(pre.outputs[0][1], "B")
+            source, specs, proofs, _inv = _simd_bundle(pre)
+        _assert_well_formed(self, source, proofs, specs)
+        self.assertFalse(plan.monolithic)
+        self.assertGreaterEqual(len(plan.unique_helpers()), 2)
+        for chunk in plan.unique_helpers():
+            self.assertGreaterEqual(chunk.ops, 8, chunk)
+        self.assertIn("fn eval_tile8_part_0(", source)
+        self.assertIn("eval_tile8_part_0_post", specs)
+        self.assertRegex(proofs, r"let n\d+_part = h\d+ k hk")
+        self.assertRegex(proofs, r"grind_qf only \(n\d+_part\.0")
+        self.assertIn("known.args.out.new", proofs)
 
 
 @unittest.skipUnless(RATTLE, "rattle theorem requires a live Rattle toolchain")

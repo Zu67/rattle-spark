@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 import unittest
 from itertools import product
@@ -22,6 +23,8 @@ from rattle_spark.check import (
     _interesting,
     check_extraction,
 )
+from rattle_core.planner import plan_simd_decomposition, using_decomposition
+from rattle_spark.compile import contract_bundle
 from rattle_spark.helpers import op_count, plan_helpers
 from rattle_spark.ir import (
     And,
@@ -33,6 +36,7 @@ from rattle_spark.ir import (
     walk,
 )
 from rattle_spark.optimize import optimize
+from rattle_spark.variants import SIMD_VARIANT
 from rattle_spark.types import (
     INT32_MAX,
     INT32_MIN,
@@ -350,6 +354,44 @@ class DeepChainTests(unittest.TestCase):
         for root in (0, *plan.helper_indices):
             inlined = plan.inlined_indices(root)
             self.assertTrue(inlined)
+
+    def test_thousand_op_variant_e_bundle_at_default_recursion_limit(self):
+        sys.setrecursionlimit(1000)
+        project = add_chain(1000)
+        expr = project.outputs[0][1]
+        self.assertGreaterEqual(op_count(expr), 1000)
+        with using_decomposition("F", chunk_size=12):
+            source, specs, proofs, _inv = contract_bundle(
+                optimize(project).project,
+                spec_project=project,
+                variant=SIMD_VARIANT,
+            )
+        self.assertIn("fn eval_tile8(", source)
+        self.assertIn("e0_val", specs)
+        self.assertIn("pub eval_tile8-returns", proofs)
+        self.assertNotIn("axiom", proofs)
+        self.assertNotIn("admit", proofs)
+        self.assertNotIn("sorry", proofs)
+
+    def test_plan_simd_decomposition_scales_on_linear_chains(self):
+        elapsed: list[float] = []
+        for n in (500, 2000, 5000):
+            expr = add_chain(n).outputs[0][1]
+            started = time.perf_counter()
+            with using_decomposition("B", chunk_size=12):
+                plan = plan_simd_decomposition(expr, "B")
+            took = time.perf_counter() - started
+            elapsed.append(took)
+            self.assertFalse(plan.monolithic, n)
+            self.assertGreaterEqual(plan.helper_count, n // 16)
+            for chunk in plan.unique_helpers():
+                self.assertGreaterEqual(chunk.ops, 8, chunk)
+        self.assertLess(elapsed[-1], 1.0, f"5000-op plan took {elapsed[-1]:.3f}s")
+        self.assertLess(
+            elapsed[-1],
+            max(0.05, elapsed[0]) * 30,
+            f"plan times {elapsed} look quadratic",
+        )
 
 
 if __name__ == "__main__":
