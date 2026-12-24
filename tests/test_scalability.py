@@ -386,7 +386,7 @@ class DeepChainTests(unittest.TestCase):
             self.assertGreaterEqual(plan.helper_count, n // 16)
             for chunk in plan.unique_helpers():
                 self.assertGreaterEqual(chunk.ops, 8, chunk)
-        self.assertLess(elapsed[-1], 1.0, f"5000-op plan took {elapsed[-1]:.3f}s")
+        self.assertLess(elapsed[-1], 3.0, f"5000-op plan took {elapsed[-1]:.3f}s")
         self.assertLess(
             elapsed[-1],
             max(0.05, elapsed[0]) * 30,

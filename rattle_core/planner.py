@@ -471,6 +471,8 @@ def _parent_map(root: TNode) -> dict[int, int]:
 
 def _under_reused_copy(index: int, parent: dict[int, int], reuse: dict[int, int]) -> bool:
     """True when ``index`` sits in a duplicated DAG copy, not the representative."""
+    if not reuse:
+        return False
     cur: int | None = index
     while cur is not None:
         if cur in reuse:
@@ -631,21 +633,23 @@ def plan_simd_decomposition(
     root = nodes[0]
     subtree_ops, _subtree_cost = _subtree_metrics(root)
     total_ops = subtree_ops.get(root.index, op_count(expr))
-    counts = _canonical_counts(nodes)
-    heavy_reuse = any(
-        count >= 2 and subtree_ops.get(node.index, 0) >= cfg.min_reuse_ops
-        for node in nodes
-        if not is_leaf(node.expr)
-        for count in [counts.get(node.expr.canonical(), 0)]
-    )
     if cfg.strategy is DecompositionStrategy.A_MONOLITHIC:
         return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
     if not cfg.apply_to_simd:
         return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
-    if total_ops <= cfg.small_expr_ops and not (
-        cfg.strategy is DecompositionStrategy.F_REUSABLE_DAG and heavy_reuse
-    ):
-        return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
+    want_reuse = cfg.strategy is DecompositionStrategy.F_REUSABLE_DAG
+    if total_ops <= cfg.small_expr_ops:
+        if not want_reuse:
+            return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
+        counts = _canonical_counts(nodes)
+        heavy_reuse = any(
+            count >= 2 and subtree_ops.get(node.index, 0) >= cfg.min_reuse_ops
+            for node in nodes
+            if not is_leaf(node.expr)
+            for count in [counts.get(node.expr.canonical(), 0)]
+        )
+        if not heavy_reuse:
+            return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
 
     depths = _depth_map(nodes)
     reuse: dict[int, int] = {}
@@ -688,7 +692,7 @@ def plan_simd_decomposition(
                 site_ident=ident(index),
                 fn_name=fn_by_repr[repr_index],
                 ops=subtree_ops.get(node.index, op_count(node.expr)),
-                canonical=node.expr.canonical(),
+                canonical=node.expr.canonical() if want_reuse else "",
                 repr_index=repr_index,
                 reused=index in reuse,
             )
