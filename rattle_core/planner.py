@@ -33,8 +33,20 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Iterator, Sequence
 
-from rattle_core.helpers import TNode, is_leaf, number_nodes, op_count
-from rattle_core.ir import And, Arith, CaseWhen, Compare, Expr, Or, can_overflow
+from rattle_core.helpers import TNode, is_leaf, number_nodes
+from rattle_core.ir import (
+    And,
+    Arith,
+    CaseWhen,
+    Cast,
+    Compare,
+    Expr,
+    IsNotNull,
+    IsNull,
+    Not,
+    Or,
+)
+from rattle_core.types import DataType
 
 # Coarse floor: tiny 1–2 op helpers add ``-O3`` call-boundary cost without
 # helping the checker. Keep SIMD chunks in this band.
@@ -303,8 +315,25 @@ class SimdDecompPlan:
         return len(self.unique_helpers())
 
 
-def proof_cost(expr: Expr) -> int:
-    """Relative AnTT cost: CASE / overflow / nullable predicates outweigh arith."""
+def _node_can_overflow(expr: Expr) -> bool:
+    """Overflow of this node alone (no subtree walk)."""
+    if isinstance(expr, Arith) and expr.overflow.traps:
+        return True
+    return (
+        isinstance(expr, Cast)
+        and expr.overflow.traps
+        and expr.child.dtype is DataType.INT64
+        and expr.dtype is DataType.INT32
+    )
+
+
+def proof_cost(expr: Expr, *, overflows: bool | None = None) -> int:
+    """Relative AnTT cost: CASE / overflow / nullable predicates outweigh arith.
+
+    Pass ``overflows`` from a bottom-up ``can_ovf_map`` so linear-chain
+    planning stays O(N). The default uses only this node's overflow, not
+    ``ir.can_overflow``'s quadratic subtree walk.
+    """
     if is_leaf(expr):
         return 0
     if isinstance(expr, CaseWhen):
@@ -314,7 +343,8 @@ def proof_cost(expr: Expr) -> int:
     if isinstance(expr, Compare):
         return 3
     if isinstance(expr, Arith):
-        return 3 if can_overflow(expr) else 1
+        ovf = _node_can_overflow(expr) if overflows is None else overflows
+        return 3 if ovf else 1
     return 2
 
 
@@ -350,33 +380,105 @@ def _depth_map(nodes: Sequence[TNode]) -> dict[int, int]:
     return depth
 
 
-def _canonical_counts(nodes: Sequence[TNode]) -> dict[str, int]:
-    counts: dict[str, int] = {}
+def _shape_key(expr: Expr, child_ids: tuple[int, ...]) -> tuple:
+    """Interned structural key; equal keys match ``Expr.canonical()`` equality."""
+    if isinstance(expr, And):
+        return ("and", child_ids)
+    if isinstance(expr, Or):
+        return ("or", child_ids)
+    if isinstance(expr, Compare):
+        return ("cmp", expr.op, child_ids)
+    if isinstance(expr, Arith):
+        return ("arith", expr.op, expr.overflow.value, child_ids)
+    if isinstance(expr, CaseWhen):
+        return ("case", expr.dtype.value, expr.otherwise is not None, child_ids)
+    if isinstance(expr, Cast):
+        return ("cast", expr.dtype.value, expr.overflow.value, child_ids)
+    if isinstance(expr, IsNull):
+        return ("isnull", child_ids)
+    if isinstance(expr, IsNotNull):
+        return ("isnotnull", child_ids)
+    if isinstance(expr, Not):
+        return ("not", child_ids)
+    return ("node", type(expr).__name__, child_ids)
+
+
+def _interned_keys(root: TNode) -> dict[int, int]:
+    """O(N) interned ids for every TNode; DAG copies share an id."""
+    intern: dict[tuple, int] = {}
+    ids: dict[int, int] = {}
+
+    def nid(key: tuple) -> int:
+        found = intern.get(key)
+        if found is not None:
+            return found
+        assigned = len(intern)
+        intern[key] = assigned
+        return assigned
+
+    def leaf_id(node: TNode) -> int:
+        if node.index in ids:
+            return ids[node.index]
+        assigned = nid(("leaf", node.expr.canonical()))
+        ids[node.index] = assigned
+        return assigned
+
+    for node in _post_order(root):
+        child_ids = tuple(
+            ids[child.index] if child.index in ids else leaf_id(child)
+            for child in node.children
+        )
+        ids[node.index] = nid(_shape_key(node.expr, child_ids))
+    if root.index not in ids:
+        ids[root.index] = leaf_id(root)
+    return ids
+
+
+def _key_counts(nodes: Sequence[TNode], keys: dict[int, int]) -> dict[int, int]:
+    counts: dict[int, int] = {}
     for node in nodes:
         if is_leaf(node.expr):
             continue
-        key = node.expr.canonical()
+        key = keys[node.index]
         counts[key] = counts.get(key, 0) + 1
     return counts
 
 
-def _inlined_metric(
-    node: TNode,
-    helper_indices: set[int],
-    *,
-    cost: bool,
-) -> int:
-    total = 0
-    stack = [node]
-    while stack:
-        cur = stack.pop()
-        if is_leaf(cur.expr):
-            continue
-        if cur.index in helper_indices and cur.index != node.index:
-            continue
-        total += proof_cost(cur.expr) if cost else 1
-        stack.extend(cur.children)
-    return total
+def _subtree_metrics(root: TNode) -> tuple[dict[int, int], dict[int, int]]:
+    """Ops and proof-cost of every subtree in one post-order pass.
+
+    ``can_overflow`` is accumulated bottom-up (``can_ovf_map``) so each
+    ``proof_cost`` is O(1) instead of walking the subtree again.
+    """
+    ops: dict[int, int] = {}
+    cost: dict[int, int] = {}
+    can_ovf_map: dict[int, bool] = {}
+    for node in _post_order(root):
+        ovf = _node_can_overflow(node.expr)
+        n_ops = 1
+        n_cost = 0
+        for child in node.children:
+            child_ovf = can_ovf_map.get(child.index)
+            if child_ovf is None:
+                child_ovf = _node_can_overflow(child.expr)
+                can_ovf_map[child.index] = child_ovf
+            ovf = ovf or child_ovf
+            if is_leaf(child.expr):
+                continue
+            n_ops += ops.get(child.index, 1)
+            n_cost += cost.get(child.index, 0)
+        can_ovf_map[node.index] = ovf
+        n_cost += proof_cost(node.expr, overflows=ovf)
+        ops[node.index] = n_ops
+        cost[node.index] = n_cost
+    if is_leaf(root.expr):
+        ops[root.index] = 0
+        cost[root.index] = 0
+    elif root.index not in ops:
+        ovf = _node_can_overflow(root.expr)
+        ops[root.index] = 1
+        cost[root.index] = proof_cost(root.expr, overflows=ovf)
+    return ops, cost
 
 
 def _adaptive_budget(config: DecompositionConfig, depth: int) -> int:
@@ -399,6 +501,8 @@ def _prefer_spec_child(
     config: DecompositionConfig,
     *,
     cost: bool,
+    inlined_ops: dict[int, int],
+    inlined_cost: dict[int, int],
 ) -> TNode | None:
     candidates = _child_candidates(node, helper_indices)
     if not candidates:
@@ -406,16 +510,16 @@ def _prefer_spec_child(
     bounded = [
         child
         for child in candidates
-        if _inlined_metric(child, helper_indices, cost=False) >= config.min_chunk
+        if inlined_ops.get(child.index, 0) >= config.min_chunk
     ]
     pool = bounded or candidates
     spec = [child for child in pool if is_spec_boundary(child.expr)]
     ranked = spec or pool
 
     def key(child: TNode) -> tuple[int, int, int]:
-        ops = _inlined_metric(child, helper_indices, cost=False)
+        ops = inlined_ops.get(child.index, 0)
         fan = len(child.children)
-        metric = _inlined_metric(child, helper_indices, cost=cost)
+        metric = (inlined_cost if cost else inlined_ops).get(child.index, 0)
         return (metric, fan, ops)
 
     return max(ranked, key=key)
@@ -426,14 +530,14 @@ def _largest_child(
     helper_indices: set[int],
     *,
     cost: bool,
+    inlined_ops: dict[int, int],
+    inlined_cost: dict[int, int],
 ) -> TNode | None:
     candidates = _child_candidates(node, helper_indices)
     if not candidates:
         return None
-    return max(
-        candidates,
-        key=lambda child: _inlined_metric(child, helper_indices, cost=cost),
-    )
+    table = inlined_cost if cost else inlined_ops
+    return max(candidates, key=lambda child: table.get(child.index, 0))
 
 
 def _post_order(root: TNode) -> list[TNode]:
@@ -465,6 +569,8 @@ def _parent_map(root: TNode) -> dict[int, int]:
 
 def _under_reused_copy(index: int, parent: dict[int, int], reuse: dict[int, int]) -> bool:
     """True when ``index`` sits in a duplicated DAG copy, not the representative."""
+    if not reuse:
+        return False
     cur: int | None = index
     while cur is not None:
         if cur in reuse:
@@ -487,7 +593,27 @@ def _split_helpers(
     parent = _parent_map(root)
     skip = reuse or {}
     use_cost = strategy is DecompositionStrategy.E_COST_BASED
+    inlined_ops: dict[int, int] = {}
+    inlined_cost: dict[int, int] = {}
+    can_ovf_map: dict[int, bool] = {}
     for node in _post_order(root):
+        ovf = _node_can_overflow(node.expr)
+        n_ops = 1
+        n_cost = 0
+        for child in node.children:
+            child_ovf = can_ovf_map.get(child.index)
+            if child_ovf is None:
+                child_ovf = _node_can_overflow(child.expr)
+                can_ovf_map[child.index] = child_ovf
+            ovf = ovf or child_ovf
+            if is_leaf(child.expr) or child.index in helper_indices:
+                continue
+            n_ops += inlined_ops.get(child.index, 1)
+            n_cost += inlined_cost.get(child.index, 0)
+        can_ovf_map[node.index] = ovf
+        n_cost += proof_cost(node.expr, overflows=ovf)
+        inlined_ops[node.index] = n_ops
+        inlined_cost[node.index] = n_cost
         if _under_reused_copy(node.index, parent, skip):
             continue
         if strategy is DecompositionStrategy.C_SIMPLE_ADAPTIVE:
@@ -496,21 +622,16 @@ def _split_helpers(
             budget = config.chunk_size
         if use_cost:
             # Cost budget is scaled so a typical arith op still maps near K.
-            limit = budget
-            metric = _inlined_metric(node, helper_indices, cost=True)
-            over = metric > limit * 2
+            over = n_cost > budget * 2
         else:
-            metric = _inlined_metric(node, helper_indices, cost=False)
-            over = metric > budget
+            over = n_ops > budget
         if not over:
             continue
         while True:
             if use_cost:
-                cur = _inlined_metric(node, helper_indices, cost=True)
-                still = cur > budget * 2
+                still = inlined_cost[node.index] > budget * 2
             else:
-                cur = _inlined_metric(node, helper_indices, cost=False)
-                still = cur > budget
+                still = inlined_ops[node.index] > budget
             if not still:
                 break
             if strategy in (
@@ -518,19 +639,32 @@ def _split_helpers(
                 DecompositionStrategy.F_REUSABLE_DAG,
             ):
                 pick = _prefer_spec_child(
-                    node, helper_indices, config, cost=use_cost
+                    node,
+                    helper_indices,
+                    config,
+                    cost=use_cost,
+                    inlined_ops=inlined_ops,
+                    inlined_cost=inlined_cost,
                 )
             else:
-                pick = _largest_child(node, helper_indices, cost=use_cost)
+                pick = _largest_child(
+                    node,
+                    helper_indices,
+                    cost=use_cost,
+                    inlined_ops=inlined_ops,
+                    inlined_cost=inlined_cost,
+                )
             if pick is None:
                 break
             if (
-                _inlined_metric(pick, helper_indices, cost=False) < config.min_chunk
+                inlined_ops.get(pick.index, 0) < config.min_chunk
                 and not is_spec_boundary(pick.expr)
             ):
                 # Never emit a tiny helper; stop rather than violate the floor.
                 break
             helper_indices.add(pick.index)
+            inlined_ops[node.index] -= inlined_ops.get(pick.index, 0)
+            inlined_cost[node.index] -= inlined_cost.get(pick.index, 0)
     return helper_indices
 
 
@@ -538,21 +672,25 @@ def _dag_reuse_indices(
     nodes: Sequence[TNode],
     config: DecompositionConfig,
     helper_indices: set[int],
+    keys: dict[int, int],
+    subtree_ops: dict[int, int] | None = None,
 ) -> tuple[set[int], dict[int, int]]:
     """Extract maximal repeated canonical subtrees; map copies onto the first."""
-    counts = _canonical_counts(nodes)
+    counts = _key_counts(nodes, keys)
     parent: dict[int, int] = {}
     for node in nodes:
         for child in node.children:
             parent[child.index] = node.index
+    ops = subtree_ops or {}
 
     candidates: list[TNode] = []
     for node in nodes:
         if is_leaf(node.expr) or node.index == 0:
             continue
-        if op_count(node.expr) < config.min_reuse_ops:
+        n_ops = ops.get(node.index, 0)
+        if n_ops < config.min_reuse_ops:
             continue
-        key = node.expr.canonical()
+        key = keys[node.index]
         if counts.get(key, 0) < 2:
             continue
         candidates.append(node)
@@ -566,14 +704,14 @@ def _dag_reuse_indices(
             cur = parent.get(cur)
         return False
 
-    first: dict[str, int] = {}
+    first: dict[int, int] = {}
     reuse: dict[int, int] = {}
     extra: set[int] = set()
     for node in candidates:
         if nested_in_larger_share(node.index):
             continue
         extra.add(node.index)
-        key = node.expr.canonical()
+        key = keys[node.index]
         if key not in first:
             first[key] = node.index
             continue
@@ -599,22 +737,27 @@ def plan_simd_decomposition(
     if not nodes:
         return SimdDecompPlan(cfg, (), frozenset(), (), (), True, ())
     root = nodes[0]
-    total_ops = op_count(expr)
-    counts = _canonical_counts(nodes)
-    heavy_reuse = any(
-        count >= 2 and op_count(node.expr) >= cfg.min_reuse_ops
-        for node in nodes
-        if not is_leaf(node.expr)
-        for count in [counts.get(node.expr.canonical(), 0)]
-    )
+    subtree_ops, _subtree_cost = _subtree_metrics(root)
+    total_ops = subtree_ops.get(root.index, 0)
     if cfg.strategy is DecompositionStrategy.A_MONOLITHIC:
         return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
     if not cfg.apply_to_simd:
         return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
-    if total_ops <= cfg.small_expr_ops and not (
-        cfg.strategy is DecompositionStrategy.F_REUSABLE_DAG and heavy_reuse
-    ):
-        return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
+    want_reuse = cfg.strategy is DecompositionStrategy.F_REUSABLE_DAG
+    keys: dict[int, int] | None = None
+    if total_ops <= cfg.small_expr_ops:
+        if not want_reuse:
+            return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
+        keys = _interned_keys(root)
+        counts = _key_counts(nodes, keys)
+        heavy_reuse = any(
+            counts.get(keys[node.index], 0) >= 2
+            and subtree_ops.get(node.index, 0) >= cfg.min_reuse_ops
+            for node in nodes
+            if not is_leaf(node.expr)
+        )
+        if not heavy_reuse:
+            return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
 
     depths = _depth_map(nodes)
     reuse: dict[int, int] = {}
@@ -622,7 +765,11 @@ def plan_simd_decomposition(
     # Extract maximal shared subtrees first so later chunking only splits the
     # representative cone (copies become a single helper call).
     if cfg.strategy is DecompositionStrategy.F_REUSABLE_DAG:
-        helper_indices, reuse = _dag_reuse_indices(nodes, cfg, helper_indices)
+        if keys is None:
+            keys = _interned_keys(root)
+        helper_indices, reuse = _dag_reuse_indices(
+            nodes, cfg, helper_indices, keys, subtree_ops=subtree_ops
+        )
     helper_indices |= _split_helpers(
         root, cfg, depths, reuse=reuse, existing=set(helper_indices)
     )
@@ -654,8 +801,8 @@ def plan_simd_decomposition(
                 ident=ident(repr_index if index in reuse else index),
                 site_ident=ident(index),
                 fn_name=fn_by_repr[repr_index],
-                ops=op_count(node.expr),
-                canonical=node.expr.canonical(),
+                ops=subtree_ops.get(node.index, 0),
+                canonical="",
                 repr_index=repr_index,
                 reused=index in reuse,
             )

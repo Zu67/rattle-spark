@@ -13,6 +13,7 @@ from rattle_core.helpers import (
     aligned_plans,
     all_expression_spec_names,
     unfolding_names,
+    _number_process_children,
 )
 from rattle_core.ir import (
     And,
@@ -603,11 +604,41 @@ class _Spec:
         return name
 
     def emit(self, expr: Expr) -> tuple[str, str, str]:
+        """Pre-order idents, post-order abbrevs. Explicit stack; no Python recursion."""
+        frames: list[
+            tuple[Expr, str, tuple[Expr, ...], list[tuple[str, str, str]], int]
+        ] = []
+        node = expr
         ident = self.fresh()
+        children = _number_process_children(node)
+        child_vals: list[tuple[str, str, str]] = []
+        child_i = 0
         binders = self.params.names
         tys = self.params.types
-        val_ty = "Bool" if expr.dtype is DataType.BOOL else "ℤ"
+        while True:
+            if child_i < len(children):
+                frames.append((node, ident, children, child_vals, child_i + 1))
+                node = children[child_i]
+                ident = self.fresh()
+                children = _number_process_children(node)
+                child_vals = []
+                child_i = 0
+                continue
+            result = self._emit_node(ident, node, child_vals, binders, tys)
+            if not frames:
+                return result
+            node, ident, children, child_vals, child_i = frames.pop()
+            child_vals.append(result)
 
+    def _emit_node(
+        self,
+        ident: str,
+        expr: Expr,
+        child_vals: list[tuple[str, str, str]],
+        binders: str,
+        tys: str,
+    ) -> tuple[str, str, str]:
+        val_ty = "Bool" if expr.dtype is DataType.BOOL else "ℤ"
         if isinstance(expr, Column):
             col = col_ident(expr.index)
             self._abbrev(f"{ident}_null", tys, "Bool", binders, f"{col}_null")
@@ -622,12 +653,12 @@ class _Spec:
             self._abbrev(f"{ident}_val", tys, val_ty, binders, _zero(expr.dtype))
             self._abbrev(f"{ident}_over", tys, "Type 0", binders, "⊥")
         elif isinstance(expr, IsNull):
-            child = self.emit(expr.child)
+            child = child_vals[0]
             self._abbrev(f"{ident}_null", tys, "Bool", binders, "false")
             self._abbrev(f"{ident}_val", tys, "Bool", binders, f"{child[0]} {binders}")
             self._abbrev(f"{ident}_over", tys, "Type 0", binders, f"{child[2]} {binders}")
         elif isinstance(expr, IsNotNull):
-            child = self.emit(expr.child)
+            child = child_vals[0]
             self._abbrev(f"{ident}_null", tys, "Bool", binders, "false")
             self._abbrev(
                 f"{ident}_val",
@@ -638,7 +669,7 @@ class _Spec:
             )
             self._abbrev(f"{ident}_over", tys, "Type 0", binders, f"{child[2]} {binders}")
         elif isinstance(expr, Not):
-            child = self.emit(expr.child)
+            child = child_vals[0]
             self._abbrev(f"{ident}_null", tys, "Bool", binders, f"{child[0]} {binders}")
             self._abbrev(
                 f"{ident}_val",
@@ -649,12 +680,11 @@ class _Spec:
             )
             self._abbrev(f"{ident}_over", tys, "Type 0", binders, f"{child[2]} {binders}")
         elif isinstance(expr, And):
-            self._logic(ident, expr, binders, tys, is_and=True)
+            self._logic(ident, expr, binders, tys, True, child_vals[0], child_vals[1])
         elif isinstance(expr, Or):
-            self._logic(ident, expr, binders, tys, is_and=False)
+            self._logic(ident, expr, binders, tys, False, child_vals[0], child_vals[1])
         elif isinstance(expr, Compare):
-            left = self.emit(expr.left)
-            right = self.emit(expr.right)
+            left, right = child_vals[0], child_vals[1]
             self._abbrev(
                 f"{ident}_null",
                 tys,
@@ -679,18 +709,25 @@ class _Spec:
                 f"((({left[0]} {binders}) ≡ false) × ({right[2]} {binders}))",
             )
         elif isinstance(expr, Arith):
-            self._arith(ident, expr, binders, tys)
+            self._arith(ident, expr, binders, tys, child_vals[0], child_vals[1])
         elif isinstance(expr, Cast):
-            self._cast(ident, expr, binders, tys)
+            self._cast(ident, expr, binders, tys, child_vals[0])
         elif isinstance(expr, CaseWhen):
-            self._case(ident, expr, binders, tys, val_ty)
+            self._case(ident, expr, binders, tys, val_ty, child_vals)
         else:
             raise TypeError(type(expr))
         return f"{ident}_null", f"{ident}_val", f"{ident}_over"
 
-    def _logic(self, ident: str, expr: And | Or, binders: str, tys: str, is_and: bool) -> None:
-        left = self.emit(expr.left)
-        right = self.emit(expr.right)
+    def _logic(
+        self,
+        ident: str,
+        expr: And | Or,
+        binders: str,
+        tys: str,
+        is_and: bool,
+        left: tuple[str, str, str],
+        right: tuple[str, str, str],
+    ) -> None:
         # FALSE AND and TRUE OR skip the right operand, matching Spark and the kernel.
         skip = (
             f"cond ({left[0]} {binders}) false (cond ({left[1]} {binders}) false true)"
@@ -734,9 +771,15 @@ class _Spec:
             f"({left[2]} {binders}) ⊎ (({ident}_skip {binders} ≡ false) × ({right[2]} {binders}))",
         )
 
-    def _arith(self, ident: str, expr: Arith, binders: str, tys: str) -> None:
-        left = self.emit(expr.left)
-        right = self.emit(expr.right)
+    def _arith(
+        self,
+        ident: str,
+        expr: Arith,
+        binders: str,
+        tys: str,
+        left: tuple[str, str, str],
+        right: tuple[str, str, str],
+    ) -> None:
         op = {"add": "+ℤ", "sub": "-ℤ", "mul": "*ℤ"}[expr.op]
         bits = 32 if expr.dtype is DataType.INT32 else 64
         raw = f"(({left[1]} {binders}) {op} ({right[1]} {binders}))"
@@ -760,8 +803,14 @@ class _Spec:
             f"((({right[0]} {binders}) ≡ false) × ({over_extra}))))",
         )
 
-    def _cast(self, ident: str, expr: Cast, binders: str, tys: str) -> None:
-        child = self.emit(expr.child)
+    def _cast(
+        self,
+        ident: str,
+        expr: Cast,
+        binders: str,
+        tys: str,
+        child: tuple[str, str, str],
+    ) -> None:
         self._abbrev(f"{ident}_null", tys, "Bool", binders, f"{child[0]} {binders}")
         if expr.dtype is DataType.INT32 and expr.child.dtype is DataType.INT64:
             if expr.overflow.wraps:
@@ -788,24 +837,37 @@ class _Spec:
             )
             self._abbrev(f"{ident}_over", tys, "Type 0", binders, f"{child[2]} {binders}")
 
-    def _case(self, ident: str, expr: CaseWhen, binders: str, tys: str, val_ty: str) -> None:
+    def _case(
+        self,
+        ident: str,
+        expr: CaseWhen,
+        binders: str,
+        tys: str,
+        val_ty: str,
+        child_vals: list[tuple[str, str, str]],
+    ) -> None:
         # Fold branches from the end so each abbreviation names the remaining CASE.
+        # child_vals follows `_number_process_children`: otherwise (if any), then
+        # reversed branches as (cond, value) pairs.
         rest_null = f"{ident}_else_null"
         rest_val = f"{ident}_else_val"
         rest_over = f"{ident}_else_over"
+        pos = 0
         if expr.otherwise is None:
             self._abbrev(rest_null, tys, "Bool", binders, "true")
             self._abbrev(rest_val, tys, val_ty, binders, _zero(expr.dtype))
             self._abbrev(rest_over, tys, "Type 0", binders, "⊥")
         else:
-            otherwise = self.emit(expr.otherwise)
+            otherwise = child_vals[pos]
+            pos += 1
             self._abbrev(rest_null, tys, "Bool", binders, f"{otherwise[0]} {binders}")
             self._abbrev(rest_val, tys, val_ty, binders, f"{otherwise[1]} {binders}")
             self._abbrev(rest_over, tys, "Type 0", binders, f"{otherwise[2]} {binders}")
 
-        for index, (cond, value) in reversed(list(enumerate(expr.branches))):
-            c = self.emit(cond)
-            v = self.emit(value)
+        for index, (_cond, _value) in reversed(list(enumerate(expr.branches))):
+            c = child_vals[pos]
+            v = child_vals[pos + 1]
+            pos += 2
             taken = f"cond ({c[0]} {binders}) false ({c[1]} {binders})"
             prefix = f"{ident}_b{index}"
             self._abbrev(f"{prefix}_taken", tys, "Bool", binders, taken)

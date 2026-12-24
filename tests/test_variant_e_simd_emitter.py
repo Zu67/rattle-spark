@@ -17,6 +17,7 @@ from rattle_spark.simd_lowering import can_lower_project, uses_simd
 from rattle_spark.types import DataType, Field, OverflowMode
 from rattle_spark.variants import SIMD_VARIANT
 from tests.kernels import (
+    add_chain,
     col,
     ext04_live_condition_overflow,
     g1_case_gt100,
@@ -304,6 +305,54 @@ def kleene_or_chain(ops: int) -> Project:
     )
 
 
+def gated_case_inside_compare() -> Project:
+    """AND-gated INT CASE used as the left child of Compare."""
+    a, b = col("a", 0), col("b", 1)
+    inner = CaseWhen(
+        dtype=DataType.INT32,
+        nullable=True,
+        branches=((_gt(b, 0), a),),
+        otherwise=b,
+    )
+    cmp = Compare(DataType.BOOL, True, "gt", inner, lit(0))
+    expr = And(
+        DataType.BOOL,
+        True,
+        _gt(a, 0),
+        cmp,
+    )
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
+def bool_case_inside_kleene_or() -> Project:
+    """BOOL CASE used as an operand of Kleene-OR."""
+    a, b = col("a", 0), col("b", 1)
+    cond = Compare(DataType.BOOL, True, "gt", a, lit(0))
+    then = Compare(DataType.BOOL, True, "gt", b, lit(1))
+    otherwise = Compare(DataType.BOOL, True, "lt", a, lit(5))
+    inner = CaseWhen(
+        dtype=DataType.BOOL,
+        nullable=True,
+        branches=((cond, then),),
+        otherwise=otherwise,
+    )
+    expr = Or(
+        DataType.BOOL,
+        True,
+        inner,
+        Compare(DataType.BOOL, True, "eq", b, lit(0)),
+    )
+    return Project(
+        (Field("a", DataType.INT32, True), Field("b", DataType.INT32, True)),
+        (("result", expr),),
+        OverflowMode.ANSI,
+    )
+
+
 def bool_nested_or_case() -> Project:
     """BOOL nested CASE whose predicates are Kleene-OR."""
     a, b = col("a", 0), col("b", 1)
@@ -571,6 +620,49 @@ class BoolNestedCaseBitFramingTests(unittest.TestCase):
         self.assertNotRegex(tile, r"let hbL : test_bit ")
         self.assertIn("tile_bit_eq _ k", tile)
 
+    def test_bool_case_inside_kleene_or_unfolds_child_case(self):
+        pre = bool_case_inside_kleene_or()
+        source, specs, proofs, _inv = _simd_bundle(pre)
+        _assert_variant_e(pre, source, proofs)
+        self.assertIn("v_kleene_or_post", proofs)
+        self.assertRegex(proofs, r"unfold e\d+_b0_null")
+        self.assertRegex(proofs, r"unfold e\d+_b0_val")
+        self.assertRegex(
+            proofs,
+            r"grind_qf only \(n\d+_valid [^)]*tile_bit_eq _ k\)",
+        )
+        self.assertRegex(
+            proofs,
+            r"grind_qf only \(n\d+_val nlefts hvbit, hvbit, hbit, n\d+_valid nlefts, hvskip, tile_bit_eq _ k\)",
+        )
+        self.assertIn("kleene_or_val", proofs)
+        self.assertIn("kleene_or_valid", proofs)
+        self.assertNotIn("axiom", proofs)
+
+    def test_gated_case_inside_compare_passes_hactive(self):
+        pre = gated_case_inside_compare()
+        source, specs, proofs, _inv = _simd_bundle(pre)
+        _assert_variant_e(pre, source, proofs)
+        self.assertIn("v_kleene_and_post", proofs)
+        self.assertRegex(
+            proofs,
+            r"let n\d+_valid :\s*\(¬ e\d+_b0_over[\s\S]*?\) → "
+            r"\(test_bit known\.s\d+_and_live\.result k ≡ true\) →",
+        )
+        self.assertRegex(
+            proofs,
+            r"grind_qf only \(n\d+_valid nlefts hactive",
+        )
+        self.assertRegex(
+            proofs,
+            r"absurd \(grind only \([^)]*zero-test_bit k",
+        )
+        self.assertRegex(
+            proofs,
+            r"absurd \(grind only \([^)]*known\.s\d+_else\.is",
+        )
+        self.assertNotIn("axiom", proofs)
+
     def test_theorem_does_not_unfold_tile_bit_globally(self):
         proofs = _simd_bundle(nested_bool_case())[2]
         header = proofs.split("eval_tile8-returns known", 1)[0]
@@ -579,6 +671,31 @@ class BoolNestedCaseBitFramingTests(unittest.TestCase):
         last = unfold[-1]
         self.assertNotRegex(last, r"(?<![\w-])tile_bit(?!_eq)")
         self.assertNotRegex(last, r"(?<![\w-])bit_at(?!_eq)")
+
+
+class NullableAnsiArithRwTests(unittest.TestCase):
+    """Nullable ANSI chains peel with `sym (test_bit-bit_and)` then the live crate.
+
+    AnTT `rw (e1, e2) h` applies ``e2`` first. The live crate rewrite must be
+    the last tuple element so `sym (test_bit-bit_and)` still sees `bit_and`.
+    """
+
+    def test_monolithic_chain_live_and_uses_sym_peel(self):
+        pre = add_chain(10)
+        with using_decomposition("A"):
+            source, specs, proofs, _inv = _simd_bundle(pre)
+        _assert_variant_e(pre, source, proofs)
+        self.assertNotIn("fn eval_tile8_part_0(", source)
+        self.assertRegex(
+            proofs,
+            r"rw \(sym \(test_bit-bit_and .+\), sym known\.s\d+_live\.is\)",
+        )
+        self.assertNotRegex(
+            proofs,
+            r"rw \(sym known\.s\d+_live\.is, test_bit-bit_and ",
+        )
+        self.assertIn("e0_over", specs)
+        self.assertIn("pub eval_tile8-returns", proofs)
 
 
 class AnsiCaseOverUnfoldTests(unittest.TestCase):
@@ -627,6 +744,14 @@ class KleeneOrDecomposedBitsTests(unittest.TestCase):
             r"let n0_val :[^=]*tile_bit known\.v_kleene_or-[^.]+\.result\.0 k ≡ \(e0_val ",
         )
         self.assertIn("v_kleene_or_post", proofs)
+        self.assertRegex(
+            proofs,
+            r"rw \(sym \(test_bit-bit_and .+\)\) live_peel",
+        )
+        self.assertRegex(
+            proofs,
+            r"rw \(sym \(test_bit-bit_and .+\)\) off_peel",
+        )
 
     def test_strategy_f_kleene_or_helpers_return_wrap_bits(self):
         pre = kleene_or_chain(50)
@@ -737,6 +862,15 @@ class VariantESimdEmitterTheoremTests(unittest.TestCase):
 
     def test_kleene_or_chain_strategy_f(self):
         self._theorem(kleene_or_chain(50), strategy="F")
+
+    def test_bool_case_inside_kleene_or(self):
+        self._theorem(bool_case_inside_kleene_or())
+
+    def test_gated_case_inside_compare(self):
+        self._theorem(gated_case_inside_compare())
+
+    def test_nullable_ansi_chain_monolithic(self):
+        self._theorem(add_chain(10), strategy="A")
 
 
 if __name__ == "__main__":
