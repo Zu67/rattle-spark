@@ -34,7 +34,19 @@ from enum import Enum
 from typing import Iterator, Sequence
 
 from rattle_core.helpers import TNode, is_leaf, number_nodes, op_count
-from rattle_core.ir import And, Arith, CaseWhen, Compare, Expr, Or, can_overflow
+from rattle_core.ir import (
+    And,
+    Arith,
+    CaseWhen,
+    Cast,
+    Compare,
+    Expr,
+    IsNotNull,
+    IsNull,
+    Not,
+    Or,
+    can_overflow,
+)
 
 # Coarse floor: tiny 1–2 op helpers add ``-O3`` call-boundary cost without
 # helping the checker. Keep SIMD chunks in this band.
@@ -350,12 +362,66 @@ def _depth_map(nodes: Sequence[TNode]) -> dict[int, int]:
     return depth
 
 
-def _canonical_counts(nodes: Sequence[TNode]) -> dict[str, int]:
-    counts: dict[str, int] = {}
+def _shape_key(expr: Expr, child_ids: tuple[int, ...]) -> tuple:
+    """Interned structural key; equal keys match ``Expr.canonical()`` equality."""
+    if isinstance(expr, And):
+        return ("and", child_ids)
+    if isinstance(expr, Or):
+        return ("or", child_ids)
+    if isinstance(expr, Compare):
+        return ("cmp", expr.op, child_ids)
+    if isinstance(expr, Arith):
+        return ("arith", expr.op, expr.overflow.value, child_ids)
+    if isinstance(expr, CaseWhen):
+        return ("case", expr.dtype.value, expr.otherwise is not None, child_ids)
+    if isinstance(expr, Cast):
+        return ("cast", expr.dtype.value, expr.overflow.value, child_ids)
+    if isinstance(expr, IsNull):
+        return ("isnull", child_ids)
+    if isinstance(expr, IsNotNull):
+        return ("isnotnull", child_ids)
+    if isinstance(expr, Not):
+        return ("not", child_ids)
+    return ("node", type(expr).__name__, child_ids)
+
+
+def _interned_keys(root: TNode) -> dict[int, int]:
+    """O(N) interned ids for every TNode; DAG copies share an id."""
+    intern: dict[tuple, int] = {}
+    ids: dict[int, int] = {}
+
+    def nid(key: tuple) -> int:
+        found = intern.get(key)
+        if found is not None:
+            return found
+        assigned = len(intern)
+        intern[key] = assigned
+        return assigned
+
+    def leaf_id(node: TNode) -> int:
+        if node.index in ids:
+            return ids[node.index]
+        assigned = nid(("leaf", node.expr.canonical()))
+        ids[node.index] = assigned
+        return assigned
+
+    for node in _post_order(root):
+        child_ids = tuple(
+            ids[child.index] if child.index in ids else leaf_id(child)
+            for child in node.children
+        )
+        ids[node.index] = nid(_shape_key(node.expr, child_ids))
+    if root.index not in ids:
+        ids[root.index] = leaf_id(root)
+    return ids
+
+
+def _key_counts(nodes: Sequence[TNode], keys: dict[int, int]) -> dict[int, int]:
+    counts: dict[int, int] = {}
     for node in nodes:
         if is_leaf(node.expr):
             continue
-        key = node.expr.canonical()
+        key = keys[node.index]
         counts[key] = counts.get(key, 0) + 1
     return counts
 
@@ -565,10 +631,11 @@ def _dag_reuse_indices(
     nodes: Sequence[TNode],
     config: DecompositionConfig,
     helper_indices: set[int],
+    keys: dict[int, int],
     subtree_ops: dict[int, int] | None = None,
 ) -> tuple[set[int], dict[int, int]]:
     """Extract maximal repeated canonical subtrees; map copies onto the first."""
-    counts = _canonical_counts(nodes)
+    counts = _key_counts(nodes, keys)
     parent: dict[int, int] = {}
     for node in nodes:
         for child in node.children:
@@ -584,7 +651,7 @@ def _dag_reuse_indices(
             n_ops = op_count(node.expr)
         if n_ops < config.min_reuse_ops:
             continue
-        key = node.expr.canonical()
+        key = keys[node.index]
         if counts.get(key, 0) < 2:
             continue
         candidates.append(node)
@@ -598,14 +665,14 @@ def _dag_reuse_indices(
             cur = parent.get(cur)
         return False
 
-    first: dict[str, int] = {}
+    first: dict[int, int] = {}
     reuse: dict[int, int] = {}
     extra: set[int] = set()
     for node in candidates:
         if nested_in_larger_share(node.index):
             continue
         extra.add(node.index)
-        key = node.expr.canonical()
+        key = keys[node.index]
         if key not in first:
             first[key] = node.index
             continue
@@ -638,15 +705,17 @@ def plan_simd_decomposition(
     if not cfg.apply_to_simd:
         return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
     want_reuse = cfg.strategy is DecompositionStrategy.F_REUSABLE_DAG
+    keys: dict[int, int] | None = None
     if total_ops <= cfg.small_expr_ops:
         if not want_reuse:
             return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
-        counts = _canonical_counts(nodes)
+        keys = _interned_keys(root)
+        counts = _key_counts(nodes, keys)
         heavy_reuse = any(
-            count >= 2 and subtree_ops.get(node.index, 0) >= cfg.min_reuse_ops
+            counts.get(keys[node.index], 0) >= 2
+            and subtree_ops.get(node.index, 0) >= cfg.min_reuse_ops
             for node in nodes
             if not is_leaf(node.expr)
-            for count in [counts.get(node.expr.canonical(), 0)]
         )
         if not heavy_reuse:
             return SimdDecompPlan(cfg, tuple(nodes), frozenset(), (), (), True, idents())
@@ -657,8 +726,10 @@ def plan_simd_decomposition(
     # Extract maximal shared subtrees first so later chunking only splits the
     # representative cone (copies become a single helper call).
     if cfg.strategy is DecompositionStrategy.F_REUSABLE_DAG:
+        if keys is None:
+            keys = _interned_keys(root)
         helper_indices, reuse = _dag_reuse_indices(
-            nodes, cfg, helper_indices, subtree_ops=subtree_ops
+            nodes, cfg, helper_indices, keys, subtree_ops=subtree_ops
         )
     helper_indices |= _split_helpers(
         root, cfg, depths, reuse=reuse, existing=set(helper_indices)
@@ -692,7 +763,7 @@ def plan_simd_decomposition(
                 site_ident=ident(index),
                 fn_name=fn_by_repr[repr_index],
                 ops=subtree_ops.get(node.index, op_count(node.expr)),
-                canonical=node.expr.canonical() if want_reuse else "",
+                canonical="",
                 repr_index=repr_index,
                 reused=index in reuse,
             )

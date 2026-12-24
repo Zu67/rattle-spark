@@ -623,9 +623,13 @@ class BoolNestedCaseBitFramingTests(unittest.TestCase):
 
 
 class NullableAnsiArithRwTests(unittest.TestCase):
-    """Nullable ANSI chains rewrite `live` before `test_bit-bit_and`."""
+    """Nullable ANSI chains peel with `sym (test_bit-bit_and)` then the live crate.
 
-    def test_monolithic_chain_live_and_rewrites_crate_first(self):
+    AnTT `rw (e1, e2) h` applies ``e2`` first. The live crate rewrite must be
+    the last tuple element so `sym (test_bit-bit_and)` still sees `bit_and`.
+    """
+
+    def test_monolithic_chain_live_and_uses_sym_peel(self):
         pre = add_chain(10)
         with using_decomposition("A"):
             source, specs, proofs, _inv = _simd_bundle(pre)
@@ -633,11 +637,11 @@ class NullableAnsiArithRwTests(unittest.TestCase):
         self.assertNotIn("fn eval_tile8_part_0(", source)
         self.assertRegex(
             proofs,
-            r"rw \(sym known\.s\d+_live\.is, test_bit-bit_and ",
+            r"rw \(sym \(test_bit-bit_and .+\), sym known\.s\d+_live\.is\)",
         )
         self.assertNotRegex(
             proofs,
-            r"rw \(sym \(test_bit-bit_and [^)]+\), sym known\.s\d+_live\.is\)",
+            r"rw \(sym known\.s\d+_live\.is, test_bit-bit_and ",
         )
         self.assertIn("e0_over", specs)
         self.assertIn("pub eval_tile8-returns", proofs)
@@ -689,6 +693,14 @@ class KleeneOrDecomposedBitsTests(unittest.TestCase):
             r"let n0_val :[^=]*tile_bit known\.v_kleene_or-[^.]+\.result\.0 k ≡ \(e0_val ",
         )
         self.assertIn("v_kleene_or_post", proofs)
+        self.assertRegex(
+            proofs,
+            r"rw \(sym \(test_bit-bit_and .+\)\) live_peel",
+        )
+        self.assertRegex(
+            proofs,
+            r"rw \(sym \(test_bit-bit_and .+\)\) off_peel",
+        )
 
     def test_strategy_f_kleene_or_helpers_return_wrap_bits(self):
         pre = kleene_or_chain(50)

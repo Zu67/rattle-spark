@@ -374,24 +374,29 @@ class DeepChainTests(unittest.TestCase):
         self.assertNotIn("sorry", proofs)
 
     def test_plan_simd_decomposition_scales_on_linear_chains(self):
-        elapsed: list[float] = []
-        for n in (500, 2000, 5000):
-            expr = add_chain(n).outputs[0][1]
-            started = time.perf_counter()
-            with using_decomposition("B", chunk_size=12):
-                plan = plan_simd_decomposition(expr, "B")
-            took = time.perf_counter() - started
-            elapsed.append(took)
-            self.assertFalse(plan.monolithic, n)
-            self.assertGreaterEqual(plan.helper_count, n // 16)
-            for chunk in plan.unique_helpers():
-                self.assertGreaterEqual(chunk.ops, 8, chunk)
-        self.assertLess(elapsed[-1], 3.0, f"5000-op plan took {elapsed[-1]:.3f}s")
-        self.assertLess(
-            elapsed[-1],
-            max(0.05, elapsed[0]) * 30,
-            f"plan times {elapsed} look quadratic",
-        )
+        for strategy in ("B", "F"):
+            elapsed: list[float] = []
+            for n in (500, 2000, 5000):
+                expr = add_chain(n).outputs[0][1]
+                started = time.perf_counter()
+                with using_decomposition(strategy, chunk_size=12):
+                    plan = plan_simd_decomposition(expr, strategy)
+                took = time.perf_counter() - started
+                elapsed.append(took)
+                self.assertFalse(plan.monolithic, n)
+                self.assertGreaterEqual(plan.helper_count, n // 16)
+                for chunk in plan.unique_helpers():
+                    self.assertGreaterEqual(chunk.ops, 8, chunk)
+            self.assertLess(
+                elapsed[-1],
+                3.0,
+                f"5000-op {strategy} plan took {elapsed[-1]:.3f}s",
+            )
+            self.assertLess(
+                elapsed[-1],
+                max(0.05, elapsed[0]) * 30,
+                f"{strategy} plan times {elapsed} look quadratic",
+            )
 
 
 if __name__ == "__main__":
